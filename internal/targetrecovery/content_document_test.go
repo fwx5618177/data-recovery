@@ -6,8 +6,6 @@ import (
 	"context"
 	"fmt"
 	"image"
-	"image/color"
-	"image/draw"
 	"image/png"
 	"os"
 	"runtime"
@@ -121,31 +119,20 @@ func TestDocumentControls(t *testing.T) {
 	}
 }
 
-// Explicitly enabled for hosts with native OCR. The fixture is built in
-// memory, with no local font files, image fixtures or user documents.
+// Use the same synthetic grayscale page for all native engines. Go Regular
+// at 56 px, "ANNUAL REPORT" and "Sales report 2025". No local fonts needed.
 func TestNativeOfflineDocuments(t *testing.T) {
 	if os.Getenv("DR_TEST_DOCUMENT_OCR") != "1" || !slices.Contains([]string{"darwin", "windows", "linux"}, runtime.GOOS) {
 		t.Skip("requires an installed native OCR language")
 	}
-	img := image.NewGray(image.Rect(0, 0, 800, 240))
-	draw.Draw(img, img.Rect, image.White, image.Point{}, draw.Src)
-	// REPORT, black block letters on a white page.
-	for i, letter := range [][7]byte{
-		{30, 17, 17, 30, 20, 18, 17}, {31, 16, 16, 30, 16, 16, 31}, {30, 17, 17, 30, 16, 16, 16},
-		{14, 17, 17, 17, 17, 17, 14}, {30, 17, 17, 30, 20, 18, 17}, {31, 4, 4, 4, 4, 4, 4},
-	} {
-		for y, bits := range letter {
-			for x := 0; x < 5; x++ {
-				if bits&(16>>x) == 0 {
-					continue
-				}
-				r := image.Rect(0, 0, 16, 16).Add(image.Pt(80+i*112+x*16, 64+y*16))
-				draw.Draw(img, r, image.NewUniform(color.Black), image.Point{}, draw.Src)
-			}
-		}
+	pngImage, err := os.ReadFile("testdata/ocr-report.png")
+	must(t, err)
+	decoded, err := png.Decode(bytes.NewReader(pngImage))
+	must(t, err)
+	img, ok := decoded.(*image.Gray)
+	if !ok || img.Rect != image.Rect(0, 0, 800, 240) || img.Stride != 800 {
+		t.Fatal("unexpected OCR test page format")
 	}
-	var pngImage bytes.Buffer
-	must(t, png.Encode(&pngImage, img))
 	photoPDF := syntheticPDF(t, "q 800 0 0 240 0 0 cm /Im0 Do Q", false, "", img.Pix)
 	nativePDF := syntheticPDF(t, "BT /F1 72 Tf 40 100 Td (REPORT 2025) Tj ET", false, "", nil)
 	for _, tc := range []struct {
@@ -155,7 +142,7 @@ func TestNativeOfflineDocuments(t *testing.T) {
 	}{
 		{"pdf", "pdf", "matched", false, nativePDF},
 		{"pdf", "pdf", "unknown", false, photoPDF},
-		{"png", "ocr", "matched", true, pngImage.Bytes()},
+		{"png", "ocr", "matched", true, pngImage},
 		{"pdf", "pdf-ocr", "matched", true, photoPDF},
 	} {
 		b := contentBudget{ocr: tc.ocr, read: maxBodies, expanded: maxExpanded, helperTime: 10 * time.Second}

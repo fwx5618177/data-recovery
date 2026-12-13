@@ -31,7 +31,7 @@ func localDocument(ctx context.Context, raw []byte, pdf, ocr bool) (documentPage
 	if err != nil || !info.Mode().IsRegular() {
 		return documentPages{}, errNoDocumentHelper
 	}
-	cmd := exec.CommandContext(ctx, tool, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", windowsRecognition)
+	cmd := exec.CommandContext(ctx, tool, "-Mta", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", windowsRecognition)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	cmd.Dir = system
 	cmd.Env = []string{

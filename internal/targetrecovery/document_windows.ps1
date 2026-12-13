@@ -3,7 +3,9 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 Set-StrictMode -Version 2.0
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
+# Avoid module discovery under the intentionally minimal child environment.
+Import-Module ($PSHOME + '\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1')
+$null = [Reflection.Assembly]::Load('System.Runtime.WindowsRuntime, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089')
 $null = [Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Storage.Streams, ContentType=WindowsRuntime]
 $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
 $null = [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
@@ -93,6 +95,13 @@ if ([Text.Encoding]::ASCII.GetString($header) -eq '%PDF-') {
   $kind = 'pdf'
   $null = [Windows.Data.Pdf.PdfDocument, Windows.Data.Pdf, ContentType=WindowsRuntime]
   $null = [Windows.Data.Pdf.PdfPageRenderOptions, Windows.Data.Pdf, ContentType=WindowsRuntime]
+  # PowerShell 5.1 cannot resolve the non-generic overload from the COM
+  # wrapper returned by RenderToStreamAsync. Select IAsyncAction explicitly.
+  $asAction = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and -not $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and
+      $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction'
+  } | Select-Object -First 1
+  if ($null -eq $asAction) { throw 'WinRT rendering unavailable' }
   $doc = Get-WinRTResult ([Windows.Data.Pdf.PdfDocument]::LoadFromStreamAsync($source)) ([Windows.Data.Pdf.PdfDocument])
   $pageCount = [int]$doc.PageCount
   if ($doc.IsPasswordProtected -or $pageCount -lt 1 -or $pageCount -gt 8) { throw 'PDF limit' }
@@ -108,7 +117,8 @@ if ([Text.Encoding]::ASCII.GetString($header) -eq '%PDF-') {
       $options.DestinationWidth = [uint32][Math]::Max(1.0, [Math]::Round($width * $scale))
       $options.DestinationHeight = [uint32][Math]::Max(1.0, [Math]::Round($height * $scale))
       $action = $page.RenderToStreamAsync($stream, $options)
-      $null = [System.WindowsRuntimeSystemExtensions]::AsTask($action).GetAwaiter().GetResult()
+      $renderTask = $asAction.Invoke($null, [object[]]@($action))
+      $null = $renderTask.GetAwaiter().GetResult()
       $pages.Add((Read-BitmapText $stream))
     } finally {
       $stream.Dispose()
