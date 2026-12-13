@@ -151,16 +151,22 @@ func publish(ctx context.Context, parts []string, config string, password []byte
 	defer client.CloseIdleConnections()
 	report.Status = "incomplete"
 	for i, p := range receipt.Parts {
+		if err = ctx.Err(); err != nil {
+			return report, err
+		}
 		item := &report.Parts[i]
 		if item.SegmentBytes != 0 {
 			item.Status, err = uploadMultipart(ctx, client, auth[i], journal, p, item.SegmentBytes)
 		} else {
 			item.Status, err = upload(ctx, client, p, targets[i].URL+item.Name, auth[i])
 		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return report, ctx.Err()
+		if canceled := ctx.Err(); canceled != nil {
+			if err == nil {
+				item.Status = "unverified"
 			}
+			return report, canceled
+		}
+		if err != nil {
 			return report, err
 		}
 	}

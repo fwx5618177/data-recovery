@@ -319,6 +319,38 @@ func TestPublishValidation(t *testing.T) {
 	}
 }
 
+func TestPublishCancelOnFinalReadback(t *testing.T) {
+	parts, config, receipt := fixture(t)
+	preview, err := Run(t.Context(), parts, config, []byte(password), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	index := 0
+	rt := route(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodGet || index >= len(receipt.Parts) {
+			t.Fatal("unexpected remote operation")
+		}
+		p := receipt.Parts[index]
+		index++
+		f, err := os.Open(p.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp := &http.Response{StatusCode: http.StatusOK, Body: f, ContentLength: p.Bytes}
+		if index == len(receipt.Parts) {
+			resp.Body = cancelOnClose{f, cancel}
+		}
+		return resp, nil
+	})
+	got, err := run(ctx, parts, config, []byte(password), preview.Approval, rt, envValue)
+	if !errors.Is(err, context.Canceled) || got == nil || got.Status != "incomplete" ||
+		got.Parts[1].Status != "already_verified" || got.Parts[2].Status != "unverified" {
+		t.Fatal(got, err)
+	}
+}
+
 func TestPublishCancelDuringPutKeepsPartialReport(t *testing.T) {
 	parts, config, receipt := fixture(t)
 	preview, err := Run(t.Context(), parts, config, []byte(password), "")

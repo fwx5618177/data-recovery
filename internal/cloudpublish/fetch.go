@@ -268,5 +268,8 @@ func download(ctx context.Context, c *http.Client, root *os.Root, name, endpoint
 	if err = f.Close(); err != nil || syncErr != nil {
 		return errDestination
 	}
-	return nil
+	// The transport may have buffered a complete response before cancellation.
+	// Commit the downloaded status only after the final local write succeeds
+	// and the caller still wants the result.
+	return ctx.Err()
 }

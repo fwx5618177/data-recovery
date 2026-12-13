@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -204,6 +205,37 @@ func TestFetchApprovalAndInputBoundary(t *testing.T) {
 	result, err := fetch(t.Context(), ready, f.remote, envValue)
 	if err != nil || result.Status != "verified" {
 		t.Fatal(result, err)
+	}
+}
+
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b cancelOnClose) Close() error {
+	b.cancel()
+	return b.ReadCloser.Close()
+}
+
+// A buffered response can be read and hashed in full even after cancellation.
+// Cancel at Close so this race does not depend on HTTP transport scheduling.
+func TestFetchCancellationOnBodyClose(t *testing.T) {
+	f := newFetchFixture(t, 3)
+	req := f.approve(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	rt := route(func(r *http.Request) (*http.Response, error) {
+		resp, err := f.remote.RoundTrip(r)
+		if err == nil && r.Host == "two.example" {
+			resp.Body = cancelOnClose{resp.Body, cancel}
+		}
+		return resp, err
+	})
+	got, err := fetch(ctx, req, rt, envValue)
+	if !errors.Is(err, context.Canceled) || got == nil || got.Status != "incomplete" ||
+		got.Parts[0].Status != "downloaded" || got.Parts[1].Status != "unverified" || got.Parts[2].Status != "planned" {
+		t.Fatal(got, err)
 	}
 }
 
