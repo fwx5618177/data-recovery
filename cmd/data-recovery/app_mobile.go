@@ -232,6 +232,11 @@ func (a *App) MTPPullDirectoryAndScan(serial, srcPath, destDir, mode string) err
 
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.mu.Lock()
+	if a.installing || a.mtpPullCancel != nil {
+		a.mu.Unlock()
+		cancel()
+		return errUpdateBusy
+	}
 	a.mtpPullCancel = cancel
 	a.mu.Unlock()
 
@@ -346,6 +351,11 @@ func (a *App) AndroidDumpPartitionAndScan(serial, blockNode, outImgPath, mode st
 
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.mu.Lock()
+	if a.installing || a.mtpDumpCancel != nil {
+		a.mu.Unlock()
+		cancel()
+		return errUpdateBusy
+	}
 	a.mtpDumpCancel = cancel
 	a.mu.Unlock()
 	go func() {
@@ -439,6 +449,11 @@ func (a *App) PTPPullAllAndScan(port, destDir, mode string) error {
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.mu.Lock()
+	if a.installing || a.ptpPullCancel != nil {
+		a.mu.Unlock()
+		cancel()
+		return errUpdateBusy
+	}
 	a.ptpPullCancel = cancel
 	a.mu.Unlock()
 	go func() {
@@ -532,6 +547,11 @@ func (a *App) IOSTriggerBackupAndScan(udid, destDir, password string) error {
 		a.mu.Unlock()
 		cancel()
 		return fmt.Errorf("已有 iOS 备份任务正在进行")
+	}
+	if a.installing || a.iosBackupCancel != nil {
+		a.mu.Unlock()
+		cancel()
+		return errUpdateBusy
 	}
 	a.iosBackupCancel = cancel
 	a.mu.Unlock()

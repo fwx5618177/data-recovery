@@ -4,6 +4,16 @@ build/bin/
 /drift-check
 /data-recovery
 /data-recovery-cli
+/update-control
+/update-manifest
+/update-delta
+
+# Local signing keys and rollout state from the deployment examples
+/control-secrets/
+/control-data/
+/control.key
+/release.key
+/release_private.pem
 
 # Frontend
 frontend/node_modules/

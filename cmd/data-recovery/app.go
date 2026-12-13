@@ -58,7 +58,12 @@ type App struct {
 
 	// 下载是否进行中 —— 防止 autoCheckForUpdate 静默下载后，用户点"下载"
 	// 按钮又触发一次，两个下载并发写同 pending 目录 → 进度回退 bug
-	downloadActive bool
+	downloadCancel  context.CancelFunc
+	downloadDone    chan struct{}
+	downloadVersion string
+	installing      bool
+	updateWake      chan struct{}
+	updateStop      context.CancelFunc
 
 	// NAS 扫描的 cancel 函数（Batch 2）；一次只有一个 SMB/NFS 扫描在跑
 	smbScanCancel context.CancelFunc
@@ -293,7 +298,10 @@ func (a *App) startup(ctx context.Context) {
 
 	// 启动后台版本检查 + 静默自动更新（下载 + 下次启动自动替换）
 	// 注意：故意不阻塞启动，不报错干扰用户
-	go a.autoCheckForUpdate()
+	a.updateWake = make(chan struct{}, 1)
+	updateCtx, stop := context.WithCancel(ctx)
+	a.updateStop = stop
+	go a.autoCheckForUpdate(updateCtx)
 
 	appLogger.Info("应用启动完成", "version", updater.Version)
 }
@@ -325,6 +333,14 @@ func (a *App) bindFileDrop(ctx context.Context) {
 func (a *App) shutdown(ctx context.Context) {
 	appLogger.Info("应用关闭中")
 
+	if a.updateStop != nil {
+		a.updateStop()
+	}
+	a.mu.Lock()
+	if a.downloadCancel != nil {
+		a.downloadCancel()
+	}
+	a.mu.Unlock()
 	a.CancelParallelScan()
 	a.StopSurfaceAudit()
 	a.shutdownWish()

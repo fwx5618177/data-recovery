@@ -92,7 +92,7 @@ func (a *App) reserveParallelScan() (context.Context, func(), error) {
 	a.parallelMu.Lock()
 	defer a.parallelMu.Unlock()
 	a.mu.Lock()
-	active := a.surfaceTask.active() || a.wishState.running != nil
+	active := a.installing || a.surfaceTask.active() || a.wishState.running != nil
 	a.mu.Unlock()
 	if active {
 		return nil, nil, fmt.Errorf("扫盘或存储助手任务进行中，请先停止")

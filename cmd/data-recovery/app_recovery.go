@@ -175,7 +175,7 @@ func (a *App) DumpDisk(srcDevicePath string, dstImagePath string) error {
 
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.mu.Lock()
-	if a.surfaceTask.active() || a.wishState.running != nil {
+	if a.installing || a.surfaceTask.active() || a.wishState.running != nil {
 		a.mu.Unlock()
 		cancel()
 		imagingMu.Unlock()

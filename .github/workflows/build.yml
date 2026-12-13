@@ -41,6 +41,14 @@ jobs:
           python scripts/verify-surface.py "$cli"
           python scripts/verify-wish.py "$cli"
           python scripts/verify-local.py "$cli"
+      - name: Verify updater, signed policies and independent installation
+        shell: bash
+        run: |
+          go test -count=1 -timeout=5m ./internal/updater ./internal/updatecontrol ./cmd/update-control ./cmd/update-manifest ./cmd/update-delta
+      - name: Check Windows GUI process handshakes
+        if: runner.os == 'Windows'
+        shell: bash
+        run: go test -count=1 -timeout=4m -ldflags='-H=windowsgui' ./internal/updater -run 'TestInstallerHealth|TestSignedIndependentInstaller|TestWindows'
       - name: Verify Windows WinRT image and scanned PDF recognition when available
         if: runner.os == 'Windows'
         shell: pwsh
@@ -57,6 +65,34 @@ jobs:
           go build -trimpath -ldflags="-H windowsgui" -o build/bin/capture-host.exe .
           if ($LASTEXITCODE -ne 0) { throw "Desktop capture host build failed" }
           ./scripts/test-capture-disk-window.ps1 -Cli "$PWD/build/bin/capture-host.exe" -RequirePDF
+
+  update-service:
+    name: Rollout service and deployment templates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Test signed offers and aggregated events on loopback
+        run: |
+          go build -o "$RUNNER_TEMP/update-control" ./cmd/update-control
+          python3 deploy/update-control/smoke.py --binary "$RUNNER_TEMP/update-control"
+      - name: Validate the unit and proxy using a disposable certificate
+        run: |
+          set -euo pipefail
+          if ! command -v nginx >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends nginx
+          fi
+          d=$(mktemp -d)
+          sed "s|/usr/local/bin/update-control|$RUNNER_TEMP/update-control|" deploy/update-control/dr-update-control.service > "$d/dr-update-control.service"
+          systemd-analyze verify "$d/dr-update-control.service"
+          openssl req -new -newkey rsa:2048 -nodes -x509 -days 1 -subj /CN=updates.example.org -keyout "$d/privkey.pem" -out "$d/fullchain.pem"
+          sed "s|/etc/letsencrypt/live/updates.example.org/|$d/|g" deploy/update-control/nginx.conf > "$d/site.conf"
+          printf 'events {} http { include %s/site.conf; }\n' "$d" > "$d/nginx.conf"
+          sudo nginx -t -p "$d" -c "$d/nginx.conf"
 
   # 快速的 Go 侧体检 —— 不跑 wails，只跑单元测试 + 交叉编译冒烟
   go-check:
@@ -193,7 +229,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.0-dev
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.0-dev xvfb xauth
 
       - name: Install frontend deps
         working-directory: frontend
@@ -205,6 +241,17 @@ jobs:
       - name: Verify desktop artifact
         shell: bash
         run: test -e "${{ matrix.source }}"
+
+      - name: Confirm the native desktop health handshake
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          case "${{ matrix.platform }}" in
+            windows/amd64) python scripts/verify-desktop-updater.py build/bin/DataRecovery.exe ;;
+            darwin/arm64) python3 scripts/verify-desktop-updater.py build/bin/data-recovery.app/Contents/MacOS/DataRecovery ;;
+            linux/amd64) xvfb-run -a python3 scripts/verify-desktop-updater.py build/bin/DataRecovery ;;
+          esac
 
       # 平台差异 debug：确认产物是否在预期路径；万一 wails 输出路径变了不用盲调 yaml
       - name: List build output

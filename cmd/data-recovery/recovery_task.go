@@ -78,6 +78,10 @@ func (a *App) launchRecovery(ids []string, out string, opts recovery.RecoverOpti
 		}
 	}
 	a.mu.Lock()
+	if a.installing {
+		a.mu.Unlock()
+		return "", errUpdateBusy
+	}
 	if a.surfaceTask.active() {
 		a.mu.Unlock()
 		return "", fmt.Errorf("扫盘任务进行中，请先停止扫盘")

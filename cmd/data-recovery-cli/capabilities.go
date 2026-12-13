@@ -13,7 +13,7 @@ var commandNames = []string{
 	"drives", "smart", "surface", "surface-report", "surface-capture", "surface-hdtune", "local", "files", "surface-import", "surface-log-check", "surface-verify", "surface-audit",
 	"wish", "grade", "grade-calibrate", "compare", "task-start", "task-wait", "task-list",
 	"task-status", "task-pause", "task-resume", "task-cancel", "scan", "scan-resume", "recover",
-	"scan-and-recover", "clone", "usn-list", "bitlocker-detect", "mcp", "evidence", "evidence-verify", "capabilities",
+	"scan-and-recover", "clone", "usn-list", "bitlocker-detect", "mcp", "evidence", "evidence-verify", "capabilities", "update",
 }
 var wishNames = []string{
 	"plan", "find", "content", "recover", "storage", "monitor", "trend", "market", "archive", "verify", "restore", "publish", "fetch",
@@ -35,9 +35,10 @@ func cliCapabilities() object {
 		}
 	}
 	return object{
+		"update": updateNames,
 		"desktopOnly": object{
 			"ui":              []string{"ConfirmExit", "MinimizeWindow", "SelectDirectory", "SelectFile", "SelectImageFile", "SelectImageSavePath", "SelectOutputDir", "SelectAndroidBackup", "OpenFolder", "ShowInFolder", "OpenSurfaceReport"},
-			"localManagement": []string{"DownloadUpdate", "ApplyPendingUpdate", "CancelPendingUpdate", "RequestAdminElevation", "OpenDiskPermissionSettings", "DiscardSession", "DeleteFile", "UnlockBitLockerWithMemoryImage"},
+			"localManagement": []string{"ApplyIdleUpdate", "GetUpdateStatus", "SetUpdateSettings", "RollbackUpdate", "ConfirmUpdateHealth", "DownloadUpdate", "ApplyPendingUpdate", "CancelPendingUpdate", "RequestAdminElevation", "OpenDiskPermissionSettings", "DiscardSession", "DeleteFile", "UnlockBitLockerWithMemoryImage"},
 		},
 		"localRequiresApproval": approvals,
 		"localSessions":         sessions, "sessionSchema": localSessionSchema,
@@ -63,6 +64,8 @@ func commandHelp(name string, args []string) (string, bool) {
 	var usage string
 	var names []string
 	switch name {
+	case "update":
+		usage, names = updateUsage, updateNames
 	case "files":
 		usage, names = filesUsage, filesNames
 	case "local":

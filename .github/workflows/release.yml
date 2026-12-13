@@ -1,26 +1,39 @@
 name: Release
 
-# 业界主流做法：tag 驱动发版（语义化版本），main 推送只跑 CI 不发 Release
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
-# Node.js 20 deprecation 迁移：actions 自身的 JS 在 Node 24 上跑
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
-  # =============================================================
-  # 并行构建所有平台产物
-  # Wails v2 的 macOS 构建必须在 macos runner 上跑（需要 Apple 工具链）；
-  # Windows / Linux 用各自的原生 runner。
-  # macOS 拆两个架构单独构建，避免 darwin/universal 在新 macOS 上偶发的合并异常。
-  # =============================================================
+  preflight:
+    runs-on: ubuntu-22.04
+    outputs:
+      channel: ${{ steps.validate.outputs.channel }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - id: validate
+        name: Check tag, public key and optional control-plane configuration
+        env:
+          RELEASE_PUBKEY_B64: ${{ secrets.RELEASE_PUBKEY_B64 }}
+          UPDATE_CONTROL_URL: ${{ vars.UPDATE_CONTROL_URL }}
+          UPDATE_CONTROL_PUBKEY_B64: ${{ secrets.UPDATE_CONTROL_PUBKEY_B64 }}
+        run: |
+          set -euo pipefail
+          channel=$(go run ./cmd/update-manifest --check --repository "$GITHUB_REPOSITORY" --version "$GITHUB_REF_NAME")
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          go test -short -count=1 ./cmd/update-manifest ./internal/updater
+
   build:
+    needs: preflight
     name: Build ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -29,39 +42,37 @@ jobs:
           - name: windows-amd64
             runner: windows-latest
             platform: windows/amd64
-            artifactSuffix: windows-amd64.exe
+            artifactSuffix: pc-amd64.exe
             source: build/bin/DataRecovery.exe
             archive: copy
           - name: windows-arm64
             runner: windows-latest
             platform: windows/arm64
-            artifactSuffix: windows-arm64.exe
+            artifactSuffix: pc-arm64.exe
             source: build/bin/DataRecovery.exe
             archive: copy
           - name: darwin-arm64
             runner: macos-latest
             platform: darwin/arm64
             source: build/bin/data-recovery.app
-            artifactSuffix: darwin-arm64.zip
+            artifactSuffix: mac-arm64.zip
             archive: zip
           - name: darwin-amd64
             runner: macos-latest
             platform: darwin/amd64
             source: build/bin/data-recovery.app
-            artifactSuffix: darwin-amd64.zip
+            artifactSuffix: mac-amd64.zip
             archive: zip
           # ubuntu-22.04 仍带 libwebkit2gtk-4.0-dev；ubuntu-latest（24.04）已废弃该包
           - name: linux-amd64
             runner: ubuntu-22.04
             platform: linux/amd64
-            artifactSuffix: linux-amd64.tar.gz
+            artifactSuffix: gnu-amd64.tar.gz
             source: build/bin/DataRecovery
             archive: tar
     runs-on: ${{ matrix.runner }}
-    # v2.8.18: 产物文件名带版本号 —— 用户从浏览器下载多个版本时不会撞名
-    # （之前都叫 DataRecovery-windows-amd64.exe，下两个 release 的会变成 (1).exe / (2).exe，无法识别版本）
-    # github.ref_name 是触发本 workflow 的 tag 名，比如 "v2.8.18"。
     env:
+      CHANNEL: ${{ needs.preflight.outputs.channel }}
       ARTIFACT_NAME: DataRecovery-${{ github.ref_name }}-${{ matrix.artifactSuffix }}
     steps:
       - uses: actions/checkout@v4
@@ -74,7 +85,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Install pnpm
         run: npm install -g pnpm@10.33.2
@@ -92,59 +103,39 @@ jobs:
         working-directory: frontend
         run: pnpm install --frozen-lockfile
 
-      - name: Wails build
-        # 显式用 bash；Windows runner 的默认 shell 是 PowerShell，不认 bash 的 "\"
-        # 续行，会把 -ldflags 当成独立命令报 "'-ldflags' is not recognized"。
-        #
-        # `sed '/.../d'` 过滤掉 Wails 生成 bindings 时对 time.Time 的无害提示
-        # "Not found: time.Time"；Wails 对这种类型生成 TypeScript `any` + RFC3339
-        # 字符串，前端用 new Date(str) 处理。`set -o pipefail` 让 wails 的 exit code
-        # 能穿透管道传到 step（不然 sed 成功就 mask 掉 build 失败）。
+      - name: Build desktop and CLI with the same pinned update policy
         shell: bash
         env:
-          # 代码内 pin 公钥 —— 外部审计关键项：防止攻击者替换 release 里的 release_pubkey.pem
-          # 未配置时 EmbeddedPublicKey 为空，binary 退到"从 release 下载公钥"模式（开发期 OK）
-          PUBKEY_B64: ${{ secrets.RELEASE_PUBKEY_B64 }}
+          RELEASE_PUBKEY_B64: ${{ secrets.RELEASE_PUBKEY_B64 }}
+          UPDATE_CONTROL_URL: ${{ vars.UPDATE_CONTROL_URL }}
+          UPDATE_CONTROL_PUBKEY_B64: ${{ secrets.UPDATE_CONTROL_PUBKEY_B64 }}
+          PLATFORM: ${{ matrix.platform }}
         run: |
-          set -o pipefail
-
-          # 动态拼 ldflags：基础 repo 信息 + 可选的 EmbeddedPublicKey（base64 PEM）
-          # v2.8.47 后 updateRepoOwner/updateRepoName 已迁至 data-recovery/cmd/data-recovery 包
-          LDFLAGS="-X data-recovery/cmd/data-recovery.updateRepoOwner=${{ github.repository_owner }} -X data-recovery/cmd/data-recovery.updateRepoName=${{ github.event.repository.name }} -X data-recovery/internal/updater.Version=${{ github.ref_name }}"
-          if [ -n "$PUBKEY_B64" ]; then
-            # 直接把 base64 作为 ldflags 值（无 newline，ldflags 友好）
-            # 客户端 verify_release.go 在使用时 base64 decode 回 PEM
-            LDFLAGS="$LDFLAGS -X data-recovery/internal/updater.EmbeddedPublicKey=$PUBKEY_B64"
-            echo "::notice::EmbeddedPublicKey 已 pin 进 binary (base64 编码)"
-          else
-            echo "::warning::RELEASE_PUBKEY_B64 未配置，binary 没 pin 公钥（生产发布前必填）"
+          set -euo pipefail
+          # Wails uses a numeric product version for the Windows resource.
+          # The updater uses the complete signed tag, including any suffix.
+          node -e 'const fs=require("node:fs"); const p=JSON.parse(fs.readFileSync("wails.json","utf8")); p.info.productVersion=process.env.GITHUB_REF_NAME.slice(1).split("-")[0]; fs.writeFileSync("wails.json",JSON.stringify(p,null,2)+"\n")'
+          validated=$(go run ./cmd/update-manifest --check --repository "$GITHUB_REPOSITORY" --version "$GITHUB_REF_NAME")
+          test "$validated" = "$CHANNEL"
+          flags="-X data-recovery/cmd/data-recovery.updateRepoOwner=$GITHUB_REPOSITORY_OWNER -X data-recovery/cmd/data-recovery.updateRepoName=${GITHUB_REPOSITORY#*/}"
+          flags="$flags -X data-recovery/internal/updater.Version=$GITHUB_REF_NAME -X data-recovery/internal/updater.DefaultChannel=$CHANNEL -X data-recovery/internal/updater.EmbeddedPublicKey=$RELEASE_PUBKEY_B64"
+          if [[ -n "$UPDATE_CONTROL_URL" ]]; then
+            flags="$flags -X data-recovery/internal/updater.ControlURL=$UPDATE_CONTROL_URL -X data-recovery/internal/updater.ControlPublicKey=$UPDATE_CONTROL_PUBKEY_B64"
           fi
-
-          wails build -platform ${{ matrix.platform }} \
-            -ldflags "$LDFLAGS" \
-            2>&1 | sed '/Not found: time\.Time/d'
-
-      - name: Build headless CLI
-        shell: bash
-        env:
-          PUBKEY_B64: ${{ secrets.RELEASE_PUBKEY_B64 }}
-        run: |
-          export GOOS="${{ matrix.platform }}"
-          export GOARCH="${GOOS#*/}"
-          export GOOS="${GOOS%/*}"
+          wails build -platform "$PLATFORM" -ldflags "$flags" 2>&1 | sed '/Not found: time\.Time/d'
+          export GOOS="${PLATFORM%/*}" GOARCH="${PLATFORM#*/}"
           CLI="data-recovery-cli$(go env GOEXE)"
-          LDFLAGS="-X data-recovery/cmd/data-recovery.updateRepoOwner=$GITHUB_REPOSITORY_OWNER -X data-recovery/cmd/data-recovery.updateRepoName=${GITHUB_REPOSITORY#*/} -X data-recovery/internal/updater.Version=$GITHUB_REF_NAME"
-          if [ -n "$PUBKEY_B64" ]; then
-            LDFLAGS="$LDFLAGS -X data-recovery/internal/updater.EmbeddedPublicKey=$PUBKEY_B64"
-          fi
-          go build -trimpath -ldflags "$LDFLAGS" -o "$CLI" ./cmd/data-recovery-cli
-          echo "CLI_NAME=$CLI" >> "$GITHUB_ENV"
+          go build -trimpath -ldflags "$flags" -o "$CLI" ./cmd/data-recovery-cli
           case "$GOOS" in
             windows) KIND=pc ;;
             darwin) KIND=mac ;;
             linux) KIND=gnu ;;
+            *) exit 1 ;;
           esac
-          echo "CLI_ASSET=disk-cli-$GITHUB_REF_NAME-$KIND-$GOARCH.zip" >> "$GITHUB_ENV"
+          {
+            echo "CLI_NAME=$CLI"
+            echo "CLI_ASSET=disk-cli-$GITHUB_REF_NAME-$KIND-$GOARCH.zip"
+          } >> "$GITHUB_ENV"
 
       - name: Sign and notarize macOS binaries
         if: runner.os == 'macOS'
@@ -189,7 +180,7 @@ jobs:
       - name: Package (Windows exe)
         if: matrix.archive == 'copy'
         shell: bash
-        run: cp "${{ matrix.source }}" "${{ env.ARTIFACT_NAME }}"
+        run: cp "${{ matrix.source }}" "$ARTIFACT_NAME"
 
       - name: Package (macOS .app → zip)
         if: matrix.archive == 'zip'
@@ -201,7 +192,7 @@ jobs:
         if: matrix.archive == 'tar'
         run: |
           chmod +x "${{ matrix.source }}"
-          tar -czf "${{ env.ARTIFACT_NAME }}" -C build/bin "$(basename "${{ matrix.source }}")"
+          tar -czf "$ARTIFACT_NAME" -C build/bin "$(basename "${{ matrix.source }}")"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -226,18 +217,18 @@ jobs:
       - name: Download linux artifact
         uses: actions/download-artifact@v4
         with:
-          name: DataRecovery-${{ github.ref_name }}-linux-amd64.tar.gz
+          name: DataRecovery-${{ github.ref_name }}-gnu-amd64.tar.gz
           path: linux-bin
       - name: Extract binary
         run: |
           mkdir -p package-staging/usr/bin
-          tar -xzf linux-bin/DataRecovery-${{ github.ref_name }}-linux-amd64.tar.gz -C package-staging/usr/bin
+          tar -xzf "linux-bin/DataRecovery-$GITHUB_REF_NAME-gnu-amd64.tar.gz" -C package-staging/usr/bin
           chmod +x package-staging/usr/bin/DataRecovery
-      - name: Install nfpm
-        run: |
-          curl -sLo nfpm.tar.gz https://github.com/goreleaser/nfpm/releases/download/v2.39.0/nfpm_2.39.0_Linux_x86_64.tar.gz
-          tar -xzf nfpm.tar.gz nfpm
-          chmod +x nfpm
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install pinned nfpm
+        run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.39.0
       - name: Generate nfpm config
         run: |
           VERSION=${GITHUB_REF_NAME#v}
@@ -261,9 +252,9 @@ jobs:
             - libwebkit2gtk-4.0-37
           EOF
       - name: Build .deb
-        run: ./nfpm package -p deb -t "data-recovery_${GITHUB_REF_NAME#v}_amd64.deb"
+        run: nfpm package -p deb -t "data-recovery_${GITHUB_REF_NAME#v}_amd64.deb"
       - name: Build .rpm
-        run: ./nfpm package -p rpm -t "data-recovery-${GITHUB_REF_NAME#v}-1.x86_64.rpm"
+        run: nfpm package -p rpm -t "data-recovery-${GITHUB_REF_NAME#v}-1.x86_64.rpm"
       - name: Upload .deb / .rpm
         uses: actions/upload-artifact@v4
         with:
@@ -274,145 +265,138 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # =============================================================
-  # 汇总到 GitHub Release —— 单独一个 job 下载所有 artifact 再统一创建，
-  # 避免多个 build job 并发写同一个 Release 的竞态。
-  # =============================================================
   release:
-    name: Publish Release
-    needs: [build, linux-package]
+    name: Sign packages and advance the channel
+    needs: [preflight, build, linux-package]
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-${{ needs.preflight.outputs.channel }}
+      cancel-in-progress: false
+    env:
+      CHANNEL: ${{ needs.preflight.outputs.channel }}
+      RELEASE_PUBKEY_B64: ${{ secrets.RELEASE_PUBKEY_B64 }}
+      UPDATE_CONTROL_URL: ${{ vars.UPDATE_CONTROL_URL }}
+      UPDATE_CONTROL_PUBKEY_B64: ${{ secrets.UPDATE_CONTROL_PUBKEY_B64 }}
     steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+      - name: Compile local release tool
+        run: go build -trimpath -o "$RUNNER_TEMP/update-manifest" ./cmd/update-manifest
 
-      - name: List artifacts
-        run: ls -lh dist/
-
-      # ===============================================================
-      # 供应链完整性：SHA256SUMS.txt + Ed25519 签名
-      #
-      # 目的（符合 Chromium Omaha / TUF 设计原则）：
-      #   1. SHA256SUMS.txt 记录每个 artifact 的 sha256 —— 客户端下载后比对
-      #   2. SHA256SUMS.txt.sig 用 Ed25519 签 checksum 文件本身
-      #      （防攻击者替换 SHA256SUMS.txt 后 hash 仍"对上"）
-      #   3. 公钥 release_pubkey.pem 也随 release 发，允许离线验证
-      #
-      # 签名密钥来源：GitHub Secrets: RELEASE_SIGNING_KEY （PEM 格式 Ed25519 私钥）
-      #   未配置时：仍生成 SHA256SUMS.txt，但不签名（warning；老 release 兼容）
-      # ===============================================================
-      - name: Generate SHA256SUMS.txt
-        shell: bash
-        run: |
-          cd dist
-          # 仅对顶层文件（排除 directory）算 hash
-          find . -maxdepth 1 -type f ! -name 'SHA256SUMS*' | \
-            sort | \
-            xargs -I {} sh -c 'sha256sum "{}"' | \
-            sed 's|\./||' > SHA256SUMS.txt
-          echo "=== SHA256SUMS.txt ==="
-          cat SHA256SUMS.txt
-
-      - name: Sign SHA256SUMS.txt with Ed25519
-        shell: bash
+      - name: Authenticate the previous channel before selecting any base assets
+        id: previous
         env:
-          SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          ENABLE_DELTAS: ${{ vars.UPDATE_DELTAS }}
         run: |
-          cd dist
-          if [ -z "$SIGNING_KEY" ]; then
-            echo "::warning::RELEASE_SIGNING_KEY 未配置，跳过签名（老 release 兼容模式）"
+          set -euo pipefail
+          case "$ENABLE_DELTAS" in true|false|'') ;; *) exit 1 ;; esac
+          pointer="updates-$CHANNEL"
+          file="update-$CHANNEL.json"
+          prev="$RUNNER_TEMP/previous"
+          # A failed API request must never appear to be a first release.
+          pointers=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if ! grep -Fxq "$pointer" <<< "$pointers"; then
+            echo "source=initial" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          test "$(gh release view "$pointer" --json isDraft,isPrerelease --jq '.isPrerelease and (.isDraft | not)')" = true
+          mkdir "$prev"
+          gh release download "$pointer" -p "$file" -p "$file.sig" -D "$prev"
+          "$RUNNER_TEMP/update-manifest" --repository "$GITHUB_REPOSITORY" --version "$GITHUB_REF_NAME" \
+            --list-base --previous "$prev" > "$RUNNER_TEMP/verified-base"
+          mapfile -t assets < "$RUNNER_TEMP/verified-base"
+          if [[ "$ENABLE_DELTAS" == true && "${#assets[@]}" -gt 1 ]]; then
+            test "${#assets[@]}" -eq 11
+            for asset in "${assets[@]:1}"; do
+              gh release download "${assets[0]}" -p "$asset" -D "$prev"
+            done
+            echo "source=delta" >> "$GITHUB_OUTPUT"
+          else
+            echo "source=complete" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Validate ten assets, bind the public key and sign raw bytes
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          INITIAL_ROLLOUT: ${{ vars.UPDATE_INITIAL_ROLLOUT }}
+          BASE: ${{ steps.previous.outputs.source }}
+        run: |
+          set -euo pipefail
           umask 077
-          key_file="$(mktemp)"
-          trap 'rm -f "$key_file"' EXIT
-          printf '%s\n' "$SIGNING_KEY" > "$key_file"
-          unset SIGNING_KEY
+          rollout="${INITIAL_ROLLOUT:-100}"
+          [[ "$rollout" =~ ^(0|[1-9][0-9]?|100)$ ]]
+          args=(--repository "$GITHUB_REPOSITORY" --version "$GITHUB_REF_NAME" --dir dist --rollout "$rollout")
+          case "$BASE" in
+            initial) ;;
+            complete) args+=(--previous "$RUNNER_TEMP/previous") ;;
+            delta) args+=(--previous "$RUNNER_TEMP/previous" --deltas) ;;
+            *) exit 1 ;;
+          esac
+          "$RUNNER_TEMP/update-manifest" "${args[@]}"
 
-          # OpenSSL 1.1.1+ 支持 Ed25519：pkeyutl -sign
-          openssl pkeyutl -sign \
-            -inkey "$key_file" \
-            -rawin \
-            -in SHA256SUMS.txt \
-            -out SHA256SUMS.txt.sig
-          # 提取对应公钥一并发布，允许离线验证
-          openssl pkey -in "$key_file" -pubout -out release_pubkey.pem
+      - name: Independently verify the signatures and package hashes
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          for file in "update-$CHANNEL.json" SHA256SUMS.txt; do
+            openssl pkeyutl -verify -pubin -inkey release_pubkey.pem -rawin -in "$file" -sigfile "$file.sig"
+          done
+          sha256sum --strict --check SHA256SUMS.txt
 
-          echo "=== 签名生成 ==="
-          ls -lh SHA256SUMS.txt*
+      - name: Publish versioned assets first
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ "$CHANNEL" != stable ]]; then flags+=(--prerelease --latest=false); fi
+          cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
+          桌面端下载 DataRecovery 发行包，命令行和 AI 扫盘工具下载 disk-cli 压缩包。
 
-          # 现场自测：用公钥验签自己刚签的文件
-          openssl pkeyutl -verify \
-            -pubin -inkey release_pubkey.pem \
-            -rawin \
-            -in SHA256SUMS.txt \
-            -sigfile SHA256SUMS.txt.sig
-          echo "::notice::签名自测通过"
+          | 系统 | 架构 | 桌面发行文件末尾 |
+          | --- | --- | --- |
+          | Windows | amd64、arm64 | pc-amd64.exe、pc-arm64.exe |
+          | macOS | amd64、arm64 | mac-amd64.zip、mac-arm64.zip |
+          | Linux | amd64 | gnu-amd64.tar.gz |
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          name: 数据恢复大师 ${{ github.ref_name }}
-          body: |
-            ## 数据恢复大师 ${{ github.ref_name }}
+          Linux 另附 .deb 和 .rpm，交给系统包管理器安装。CLI 的 pc、mac 和 gnu 含义相同。压缩包中附使用说明和技能。
 
-            ### 本版更新
+          首次升级到签名渠道需手动安装。请用事先确认的 Ed25519 发行公钥校验 SHA256SUMS.txt.sig，再核对下载文件的 SHA-256。详见项目 SIGNING.md。差分文件由更新器使用。
+          NOTES
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "数据恢复大师 $GITHUB_REF_NAME" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" "${flags[@]}" dist/*
 
-            - 新增只读扫盘、批量定级、断点续扫和单盘及汇总 PDF 报告。
-            - 支持 CLI 和 MCP 调用，提供 disk-surface 与 storage-wish 两套 AI 技能。
-            - Windows 可连续采集 HD Tune 和 Victoria 窗口，等待指定日志并核验归档。HD Tune Pro 自动只读检测为实验功能，Victoria 需手动发起检测。
-            - 新增报表正文搜索、特殊来源预览与恢复、存储规划和加密分片归档。
-            - 修复来源替换、局部恢复失败、Windows 物理盘枚举和扫描进度识别问题。
-
-            ### 命令行扫盘
-
-            下载 disk-cli 压缩包。pc 对应 Windows，gnu 对应 Linux，mac 对应 macOS。内含命令行工具、使用说明和 AI 技能。
-
-            ### 按平台下载
-
-            | 平台 | 架构 | 文件 |
-            | --- | --- | --- |
-            | Windows | Intel/AMD 64位 | `DataRecovery-${{ github.ref_name }}-windows-amd64.exe` |
-            | Windows | ARM64 | `DataRecovery-${{ github.ref_name }}-windows-arm64.exe` |
-            | Linux | amd64 | `DataRecovery-${{ github.ref_name }}-linux-amd64.tar.gz` |
-            | macOS | Apple Silicon | `DataRecovery-${{ github.ref_name }}-darwin-arm64.zip` |
-            | macOS | Intel | `DataRecovery-${{ github.ref_name }}-darwin-amd64.zip` |
-
-            ### 使用方法
-
-            - **Windows**：双击 exe 运行（会自动请求管理员权限）
-            - **macOS**：解压 zip 后打开 data-recovery.app
-            - **Linux**：`tar -xzf DataRecovery-${{ github.ref_name }}-linux-amd64.tar.gz && sudo ./DataRecovery`（读块设备需要 root）
-
-            ### 注意事项
-
-            - 推荐把恢复目录选在**与源盘不同的磁盘**上（同盘时可勾选"我已了解风险"强制继续，但可能覆盖待恢复扇区）
-            - SSD 被重置后 TRIM 可能已擦除数据，HDD 的恢复率通常更高
-            - 越早执行恢复越好，源盘后续写入会持续覆盖旧扇区
-
-            ### 完整性验证（可选，但推荐）
-
-            下载后可校验文件未被篡改。工具自动更新也会用同套流程做供应链校验。
-
-            ```bash
-            # 1. 核对 sha256
-            sha256sum -c SHA256SUMS.txt
-
-            # 2. 核对 SHA256SUMS.txt 本身的 Ed25519 签名
-            #    （需要 OpenSSL 1.1.1+；Windows 用 git-bash / WSL）
-            openssl pkeyutl -verify \
-              -pubin -inkey release_pubkey.pem \
-              -rawin \
-              -in SHA256SUMS.txt \
-              -sigfile SHA256SUMS.txt.sig
-            ```
-
-            三个验证文件和 artifact 一起下载即可：
-            - `SHA256SUMS.txt`
-            - `SHA256SUMS.txt.sig` (Ed25519 签名)
-            - `release_pubkey.pem` (签名公钥，也可从 [项目公钥 pin](../../blob/main/SIGNING.md) 固定)
-          files: dist/**/*
-          fail_on_unmatched_files: true
+      - name: Advance the signed channel pointer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ steps.previous.outputs.source }}
+        run: |
+          set -euo pipefail
+          pointer="updates-$CHANNEL"
+          file="dist/update-$CHANNEL.json"
+          if [[ "$BASE" == initial ]]; then
+            gh release create "$pointer" --prerelease --latest=false --target "$GITHUB_SHA" \
+              --title "更新渠道 $CHANNEL" --notes "由更新器读取的签名清单。安装包见带版本号的发布页。" "$file" "$file.sig"
+          else
+            mkdir "$RUNNER_TEMP/current"
+            gh release download "$pointer" -D "$RUNNER_TEMP/current" -p "update-$CHANNEL.json" -p "update-$CHANNEL.json.sig"
+            for item in "update-$CHANNEL.json" "update-$CHANNEL.json.sig"; do
+              cmp "$RUNNER_TEMP/previous/$item" "$RUNNER_TEMP/current/$item"
+            done
+            gh release upload "$pointer" "$file" "$file.sig" --clobber
+          fi
+          mkdir "$RUNNER_TEMP/published"
+          gh release download "$pointer" -D "$RUNNER_TEMP/published" -p "update-$CHANNEL.json" -p "update-$CHANNEL.json.sig"
+          cmp "$file" "$RUNNER_TEMP/published/update-$CHANNEL.json"
+          cmp "$file.sig" "$RUNNER_TEMP/published/update-$CHANNEL.json.sig"

@@ -1,12 +1,4 @@
-// Package updater 向 GitHub Releases API 查询是否有新版。
-//
-// 故意**不做**全自动替换二进制：
-//   - Windows 上运行中的 exe 不能被替换（需辅助进程 / 重启生效），工程复杂度高
-//   - 数据恢复工具在扫描/恢复过程中替换进程会让用户丢数据，风险远大于便利
-//   - 业界同类工具（DMDE / R-Studio）都是"检测 + 提示用户"，不是静默更新
-//
-// 本包只负责"有没有新版 + 下载页链接"。真正的下载由用户浏览器完成。
-// 校验下载包的 SHA256 是后续加强的点（GitHub Release 本身走 HTTPS，已有基础安全保障）。
+// Package updater verifies signed update policies and installs matched packages.
 package updater
 
 import (
@@ -22,7 +14,7 @@ import (
 
 // Version 当前构建的版本号。
 // 正式发版时通过 ldflags 注入：go build -ldflags "-X data-recovery/internal/updater.Version=v1.3.1"
-// 未注入时保持 "dev"，checker 会把任何非 dev 的 upstream 版本都视为"新版"。
+// 未注入时保持 "dev"，开发构建不自动更新。
 var Version = "dev"
 
 // githubRelease 是 GitHub API 原始响应结构（字段名与 API 契约绑定），
@@ -55,6 +47,12 @@ type Asset struct {
 // CheckResult 是 CheckLatest 的返回体，明确表达"是否有更新"。
 // JSON 标签采用 camelCase 与前端其他类型保持一致。
 type CheckResult struct {
+	Channel        string  `json:"channel,omitempty"`
+	Required       bool    `json:"required"`
+	Rollback       bool    `json:"rollback"`
+	Reason         string  `json:"reason,omitempty"`
+	Rollout        int     `json:"rollout"`
+	Sequence       int64   `json:"sequence"`
 	HasUpdate      bool    `json:"hasUpdate"`
 	CurrentVersion string  `json:"currentVersion"`
 	LatestVersion  string  `json:"latestVersion"`
@@ -70,8 +68,7 @@ var httpClient = &http.Client{
 
 // CheckLatest 查询 github.com/<owner>/<repo> 的 latest release，比较版本号。
 //
-// 调用方：app 启动后起一个 goroutine 调用，不阻塞主流程；
-// ctx 可用于取消（例如扫描中用户不想让更新检查干扰网络）。
+// 仅用于旧版发布信息查询。可安装更新必须使用 Client.Check 和 Client.Stage。
 func CheckLatest(ctx context.Context, owner, repo string) (*CheckResult, error) {
 	owner = strings.TrimSpace(owner)
 	repo = strings.TrimSpace(repo)

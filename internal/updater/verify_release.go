@@ -1,24 +1,9 @@
 package updater
 
-// 从 GitHub Release 取 SHA256SUMS.txt + 其 Ed25519 签名 + 公钥，做端到端完整性验证。
-//
-// 流程（符合外部安全审计 checklist）：
-//   1. HTTPS 下载 SHA256SUMS.txt                → 内容
-//   2. HTTPS 下载 SHA256SUMS.txt.sig             → 签名
-//   3. 公钥：优先用代码内 pin（EmbeddedPublicKey），退到 release 里的 release_pubkey.pem
-//   4. Ed25519 verify(内容, 签名, 公钥) → 判真伪
-//
-// 为什么需要"代码内 pin"？
-//   如果攻击者能替换 release 里的 release_pubkey.pem 同时替换 .sig，就绕过了校验。
-//   代码内 pin 才是 root-of-trust —— 攻击者要改就得先 compromise 我们的代码仓库。
-//
-// 为什么也保留 release 公钥的 fallback？
-//   当前 EmbeddedPublicKey 为空（build time -ldflags 可注入）；空时走 release 公钥
-//   让 MVP 阶段 flow 跑通，生产发布前会把真实公钥 pin 进 build。
-
+// Legacy SHA256SUMS verification also requires an independently pinned key.
+// Installation uses the signed release manifest and VerifyPending.
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,7 +12,7 @@ import (
 )
 
 // EmbeddedPublicKey 是编译时通过 -ldflags 注入的 **代码内 pin** 的 Ed25519 公钥（PEM）。
-// 空值 → 走 release 附带的 release_pubkey.pem 兜底（开发期）。
+// 缺少公钥时拒绝验签。
 // 生产发布前 build 命令：
 //
 //	go build -ldflags "-X data-recovery/internal/updater.EmbeddedPublicKey=$(base64 < pubkey.pem)"
@@ -57,21 +42,9 @@ func VerifySumsSignatureFromRelease(ctx context.Context, owner, repo, version st
 	if err != nil {
 		return fmt.Errorf("获取签名: %w", err)
 	}
-	// 3. 选公钥
-	var pubBytes []byte
-	if EmbeddedPublicKey != "" {
-		// ldflags 注入的是 base64 编码的 PEM（避免 newline 在 ldflags 里的转义问题）
-		// 先尝试 base64 decode；失败则当 PEM 原文
-		if decoded, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(EmbeddedPublicKey)); decErr == nil {
-			pubBytes = decoded
-		} else {
-			pubBytes = []byte(EmbeddedPublicKey)
-		}
-	} else {
-		pubBytes, err = fetchFile(ctx, baseURL+"/release_pubkey.pem")
-		if err != nil {
-			return fmt.Errorf("获取公钥: %w（生产请用 -ldflags 嵌入 EmbeddedPublicKey）", err)
-		}
+	pubBytes, err := pinnedKey(EmbeddedPublicKey)
+	if err != nil {
+		return err
 	}
 	// 4. 验签
 	if err := VerifySHA256SUMSSignature(sumsBytes, sigBytes, pubBytes); err != nil {

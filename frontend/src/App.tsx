@@ -17,7 +17,7 @@ import {
   DiskDumpModal,
   TasksSidebar,
 } from './components/MobileToolsModals'
-import { CloseConfirmModal, UpdateBanner, pickAssetForPlatform } from './components/AppChrome'
+import { CloseConfirmModal, UpdateBanner } from './components/AppChrome'
 import { TopBar } from './components/shell/TopBar'
 import { Sidebar, type AppPage } from './components/shell/Sidebar'
 import { AppFooter } from './components/shell/AppFooter'
@@ -62,6 +62,7 @@ import {
 } from './tool-actions'
 import { toast } from './toast'
 import { useDesktopBridge } from './hooks/useDesktopBridge'
+import { useDesktopUpdates } from './hooks/useDesktopUpdates'
 import { useScanFiles } from './hooks/useScanFiles'
 import { useRecoveryTask } from './hooks/useRecoveryTask'
 import type { ScanSnapshot, ScanResult, ScanProgress, RecoveredFile, WailsApp } from './types/wails'
@@ -208,14 +209,13 @@ export default function App() {
   } = useRecoveryTask(wailsApp, wailsRuntime, outputDir, showRecovery)
   const recoveryRecords = task?.records ?? []
 
-  // ------------------------- update state -------------------------
-  const [updateInfo, setUpdateInfo] = useState<any>(null)
-  const [updateDismissed, setUpdateDismissed] = useState(false)
-  const [downloadState, setDownloadState] = useState<'idle' | 'downloading' | 'done' | 'error'>(
-    'idle',
+  const updates = useDesktopUpdates(
+    wailsApp,
+    wailsRuntime,
+    locale,
+    platform,
+    scanActive || recoveryActive || surfaceActive,
   )
-  const [downloadProgress, setDownloadProgress] = useState<any>(null)
-  const [pendingUpdate, setPendingUpdate] = useState<any>(null)
 
   // ------------------------- background tasks -------------------------
   const [mobileTasks, setMobileTasks] = useState(() => new Map<string, any>())
@@ -362,17 +362,6 @@ export default function App() {
         if (wailsApp.ListShadowCopies) {
           const list = await wailsApp.ListShadowCopies()
           if (Array.isArray(list)) setShadows(list)
-        }
-      } catch {
-        /* noop */
-      }
-      try {
-        if (wailsApp.GetPendingUpdate) {
-          const p = await wailsApp.GetPendingUpdate()
-          if (p && p.version) {
-            setPendingUpdate(p)
-            setDownloadState('done')
-          }
         }
       } catch {
         /* noop */
@@ -539,21 +528,6 @@ export default function App() {
       setShowCloseConfirm(true)
     })
 
-    const offUpdate = wailsRuntime.EventsOn('update:available', (payload: any) => {
-      if (payload?.hasUpdate) setUpdateInfo(payload)
-    })
-    const offDownloadProg = wailsRuntime.EventsOn('update:downloadProgress', (p: any) => {
-      setDownloadProgress(p)
-    })
-    const offDownloaded = wailsRuntime.EventsOn('update:downloaded', (p: any) => {
-      setDownloadState('done')
-      setPendingUpdate(p)
-    })
-    const offDownloadErr = wailsRuntime.EventsOn('update:downloadError', (msg: any) => {
-      setDownloadState('error')
-      toast.error('下载更新失败：' + (msg?.message || msg || '未知错误'))
-    })
-
     const offMobile = [
       ...['ios:passwordRequired', 'android:passwordRequired'].map((event) =>
         wailsRuntime.EventsOn(event, () => {
@@ -661,10 +635,6 @@ export default function App() {
         offBLDerive,
         offBLUnlocked,
         offCloseReq,
-        offUpdate,
-        offDownloadProg,
-        offDownloaded,
-        offDownloadErr,
         ...offMobile,
       ]
         .filter((fn) => typeof fn === 'function')
@@ -1221,57 +1191,7 @@ export default function App() {
         />
 
         <main className="drm-main">
-          <UpdateBanner
-            updateInfo={updateInfo}
-            updateDismissed={updateDismissed}
-            setUpdateDismissed={setUpdateDismissed}
-            downloadState={downloadState}
-            downloadProgress={downloadProgress}
-            pendingUpdate={pendingUpdate}
-            busy={scanActive || recoveryActive || surfaceActive}
-            onDownload={() => {
-              if (!updateInfo) return
-              const asset = pickAssetForPlatform(updateInfo.assets || [], platform || 'windows')
-              if (!asset) {
-                toast.warning('未找到适合当前平台的更新资源，请访问发布页手动下载')
-                return
-              }
-              setDownloadState('downloading')
-              setDownloadProgress(null)
-              wailsApp
-                ?.DownloadUpdate?.(
-                  updateInfo.latestVersion,
-                  asset.downloadUrl || '',
-                  asset.name || '',
-                  asset.size || 0,
-                )
-                .catch((err: any) => {
-                  setDownloadState('error')
-                  toast.error('启动下载失败：' + (err?.message || err))
-                })
-            }}
-            onRestart={() => {
-              if (!globalThis.confirm?.('应用即将关闭并以新版本重启，继续吗？')) return
-              wailsApp?.ApplyPendingUpdate?.().catch((err: any) => {
-                toast.error('应用更新失败：' + (err?.message || err))
-              })
-            }}
-            onCancelPending={() => {
-              wailsApp?.CancelPendingUpdate?.().catch(() => {})
-              setPendingUpdate(null)
-              setDownloadState('idle')
-            }}
-            onOpenRelease={() => {
-              if (!updateInfo?.downloadPage) return
-              wailsApp?.OpenFolder?.(updateInfo.downloadPage).catch(() => {
-                globalThis.navigator?.clipboard?.writeText?.(updateInfo.downloadPage)
-                toast.success({
-                  title: '下载页已复制到剪贴板',
-                  description: updateInfo.downloadPage,
-                })
-              })
-            }}
-          />
+          <UpdateBanner {...updates.banner} />
 
           <div
             style={{
@@ -1481,10 +1401,7 @@ export default function App() {
         resolvedTheme={resolvedTheme}
         locale={locale}
         onClose={() => setShowAboutModal(false)}
-        onUpdateFound={(info) => {
-          setUpdateInfo(info)
-          setUpdateDismissed(false)
-        }}
+        onUpdateFound={updates.onChecked}
       />
 
       <OnboardingOverlay

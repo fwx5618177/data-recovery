@@ -38,6 +38,9 @@ Usage:
 `
 
 func main() {
+	if handleInstaller() {
+		return
+	}
 	logging.L()
 	if len(os.Args) < 2 {
 		fmt.Fprint(os.Stderr, cliUsage, extraUsage())
@@ -49,6 +52,11 @@ func main() {
 		return
 	}
 	switch command {
+	case "update":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		code := updateCommand(ctx, args, os.Stdout, os.Stderr)
+		stop()
+		os.Exit(code)
 	case "drives", "smart", "surface", "surface-report":
 		os.Exit(diagnosticCommand(command, args))
 	case "scan", "scan-resume", "recover", "scan-and-recover", "bitlocker-detect", "usn-list", "clone":

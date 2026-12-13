@@ -1,0 +1,129 @@
+name: Signed update policy
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Existing release channel
+        type: choice
+        options: [stable, beta, canary]
+        required: true
+      action:
+        description: Change to the current signed channel pointer
+        type: choice
+        options: [rollout, pause, resume, withdraw, rollback]
+        required: true
+      expect:
+        description: Exact sequence in the current signed channel index
+        type: string
+        required: true
+      rollout:
+        description: Percentage from 0 through 100 for rollout only
+        type: string
+      minimum:
+        description: Optional minimum version tag, or none to clear it
+        type: string
+      bad_version:
+        description: Exact current version for withdraw and rollback only
+        type: string
+      target_version:
+        description: Earlier signed tag for rollback only
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  change:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    environment: update-policy
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-${{ inputs.channel }}
+      cancel-in-progress: false
+    env:
+      GH_REPO: ${{ github.repository }}
+      CHANNEL: ${{ inputs.channel }}
+      OPERATION: ${{ inputs.action }}
+      EXPECT: ${{ inputs.expect }}
+      ROLLOUT: ${{ inputs.rollout }}
+      MINIMUM: ${{ inputs.minimum }}
+      BAD: ${{ inputs.bad_version }}
+      TARGET: ${{ inputs.target_version }}
+      UPDATE_CONTROL_URL: ${{ vars.UPDATE_CONTROL_URL }}
+      UPDATE_CONTROL_PUBKEY_B64: ${{ secrets.UPDATE_CONTROL_PUBKEY_B64 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check manual inputs and build policy signer
+        run: |
+          set -euo pipefail
+          if [[ -n "$UPDATE_CONTROL_URL$UPDATE_CONTROL_PUBKEY_B64" ]]; then
+            echo "::error::Use update-control on the configured policy service. See UPDATER-CONTROL.md."
+            exit 1
+          fi
+          case "$CHANNEL" in stable|beta|canary) ;; *) exit 1 ;; esac
+          case "$OPERATION" in rollout|pause|resume|withdraw|rollback) ;; *) exit 1 ;; esac
+          [[ "$EXPECT" =~ ^[1-9][0-9]{0,18}$ ]]
+          if [[ "$OPERATION" == rollout ]]; then
+            [[ "$ROLLOUT" =~ ^(0|[1-9][0-9]?|100)$ ]]
+          else
+            test -z "$ROLLOUT"
+          fi
+          if [[ "$OPERATION" == rollback ]]; then
+            [[ "$TARGET" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(beta|canary|rc)\.[0-9]+)?$ ]]
+          else
+            test -z "$TARGET"
+          fi
+          go test -count=1 ./cmd/update-manifest
+          go build -trimpath -o "$RUNNER_TEMP/update-manifest" ./cmd/update-manifest
+      - name: Retrieve the signed pointer and optional immutable rollback source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          mkdir current rollback next
+          file="update-$CHANNEL.json"
+          gh release download "updates-$CHANNEL" -D current -p "$file" -p "$file.sig"
+          if [[ "$OPERATION" == rollback ]]; then
+            gh release download "$TARGET" -D rollback -p "$file" -p "$file.sig"
+          fi
+      - name: Verify current signature and exact sequence before signing
+        env:
+          RELEASE_PUBKEY_B64: ${{ secrets.RELEASE_PUBKEY_B64 }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          args=(--policy "$OPERATION" --repository "$GITHUB_REPOSITORY" --channel "$CHANNEL"
+                --expect "$EXPECT" --previous current --dir next --minimum "$MINIMUM" --bad-version "$BAD")
+          if [[ "$OPERATION" == rollback ]]; then args+=(--target-dir rollback --target-version "$TARGET"); fi
+          if [[ "$OPERATION" == rollout ]]; then args+=(--rollout "$ROLLOUT"); fi
+          ./update-manifest "${args[@]}"
+      - name: Recheck current bytes and publish only the channel JSON and signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          file="update-$CHANNEL.json"
+          pointer="updates-$CHANNEL"
+          mkdir before after
+          gh release download "$pointer" -D before -p "$file" -p "$file.sig"
+          cmp "before/$file" "current/$file"
+          cmp "before/$file.sig" "current/$file.sig"
+          gh release upload "$pointer" "next/$file" "next/$file.sig" --clobber
+          gh release download "$pointer" -D after -p "$file" -p "$file.sig"
+          cmp "after/$file" "next/$file"
+          cmp "after/$file.sig" "next/$file.sig"
+          jq -r '"Published \(.channel) \(.version), sequence \(.sequence), rollout \(.rollout)%, paused \(.paused)."' "next/$file" >> "$GITHUB_STEP_SUMMARY"

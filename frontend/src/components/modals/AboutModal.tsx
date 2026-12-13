@@ -3,17 +3,19 @@ import { X, Database, CheckCircle, RefreshCw } from 'lucide-react'
 import type { Locale } from '../../catalog'
 import { getThemeTokens, type ResolvedTheme } from '../../theme'
 import { toast } from '../../toast'
+import { UpdateManagement } from './UpdateManagement'
+import type { UpdateCheckResult, WailsApp } from '../../types/wails'
 
 export interface AboutModalProps {
   open: boolean
-  wailsApp: any
+  wailsApp: WailsApp | null
   appVersion: string
   platform: string
   isAdmin: boolean
   resolvedTheme: ResolvedTheme
   locale: Locale
   onClose: () => void
-  onUpdateFound?: (info: any) => void
+  onUpdateFound?: (info: UpdateCheckResult) => void
 }
 
 const CAPABILITIES = [
@@ -66,15 +68,27 @@ export function AboutModal({
     setCheckMsg('')
     try {
       const info = await wailsApp.CheckForUpdate()
-      if (info?.hasUpdate) {
+      onUpdateFound?.(info)
+      if (info.hasUpdate) {
         setCheckMsg(
-          isEn
-            ? `New version available: ${info.latestVersion}`
-            : `发现新版本：${info.latestVersion}`,
+          info.rollback
+            ? isEn
+              ? `Rollback available · ${info.latestVersion}`
+              : `可回退至 ${info.latestVersion}`
+            : isEn
+              ? `Update available · ${info.latestVersion}`
+              : `可更新至 ${info.latestVersion}`,
         )
-        onUpdateFound?.(info)
       } else {
-        setCheckMsg(isEn ? 'Data Recovery Master is up to date.' : '当前已是最新版本。')
+        setCheckMsg(
+          info.reason === 'current'
+            ? isEn
+              ? 'This version is up to date.'
+              : '当前版本已是最新。'
+            : isEn
+              ? 'No eligible updates on this channel.'
+              : '当前渠道暂无适用更新。',
+        )
       }
     } catch (err: any) {
       setCheckMsg(
@@ -142,6 +156,7 @@ export function AboutModal({
           </h2>
           <button
             onClick={onClose}
+            aria-label={isEn ? 'Close' : '关闭'}
             style={{
               width: 26,
               height: 26,
@@ -217,8 +232,8 @@ export function AboutModal({
               </div>
               <div style={{ fontSize: 11, color: tk.textSecondary, marginTop: 2 }}>
                 {isEn
-                  ? 'All scanning & decryption run strictly locally with zero telemetry.'
-                  : '所有扫描与解密均在本机离线完成，除主动点击「检查更新」外零外网请求。'}
+                  ? 'Disk scans and decryption run locally. Update checks, downloads and optional online services use the network.'
+                  : '本机扫盘与解密在本地执行。更新检查、下载以及按需启用的在线服务会访问网络。'}
               </div>
             </div>
             <button
@@ -247,6 +262,8 @@ export function AboutModal({
               </span>
             </button>
           </div>
+
+          <UpdateManagement app={wailsApp} en={isEn} />
 
           {/* Runtime Environment */}
           <div

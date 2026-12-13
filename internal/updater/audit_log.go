@@ -1,122 +1,83 @@
 package updater
 
-// 外部审计 trail —— 更新事件可追溯日志。
-//
-// 目的（审计要求）：
-//   出事后（用户报 "自动更新后我打不开应用了"）能追溯：
-//     - 何时 check
-//     - 下载哪个 version
-//     - SHA 对比结果
-//     - apply 是否成功 / 为什么失败 / 有没有 rollback
-//
-// 日志位置（固定在用户配置目录，与 pending manifest 同目录）：
-//   macOS:  ~/Library/Application Support/DataRecoveryMaster/update_audit.log
-//   Linux:  ~/.config/DataRecoveryMaster/update_audit.log
-//   Win:    %APPDATA%/DataRecoveryMaster/update_audit.log
-//
-// 格式：每行一个 event，JSON Lines（便于 grep + 机器解析）
-//   {"time":"2026-04-23T15:04:05Z","event":"apply-start","old":"/Applications/..","new":"..."}
-//
-// 保留策略：文件 > 1MB 时截断前半；避免无限增长（真实用户机器盘位紧）。
-
 import (
+	"bytes"
+	"crypto/rand"
 	"encoding/json"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"time"
 )
 
-const auditMaxSize int64 = 1 << 20 // 1 MB
+const auditMaxSize int64 = 1 << 20
 
-// auditLog 追加一条审计事件到 update_audit.log
+// Hosts and the independent installer share a bounded JSONL journal. Never
+// open the previous path for writing, even if a local link is substituted.
 func auditLog(event string, kvPairs ...string) {
-	path, err := auditLogPath()
-	if err != nil {
-		return // 无 config dir → 静默 skip
+	path, e := AuditLogPath()
+	if e != nil {
+		return
 	}
-
-	// 日志超限 → 保留后半（丢弃前半）
-	_ = rotateIfLarge(path)
-
-	entry := map[string]string{
-		"time":  time.Now().UTC().Format(time.RFC3339),
-		"event": event,
+	dir := filepath.Dir(path)
+	unlock, e := lockInDirectory(dir, "update-audit.lock")
+	if e != nil {
+		return
 	}
+	defer unlock()
+	root, e := payloadDirectory(dir)
+	if e != nil {
+		return
+	}
+	defer root.Close()
+	var history []byte
+	if f, err := payloadOpen(path); err == nil {
+		defer f.Close()
+		st, err := f.Stat()
+		if err != nil {
+			return
+		}
+		start := max(st.Size()-auditMaxSize/2, 0)
+		history, err = io.ReadAll(io.NewSectionReader(f, start, auditMaxSize))
+		_ = f.Close()
+		if err != nil {
+			return
+		}
+		if start > 0 {
+			_, history, _ = bytes.Cut(history, []byte("\n"))
+		}
+	} else if !os.IsNotExist(err) {
+		return
+	}
+	entry := map[string]string{"event": event, "time": time.Now().UTC().Format(time.RFC3339Nano)}
 	for i := 0; i+1 < len(kvPairs); i += 2 {
 		entry[kvPairs[i]] = kvPairs[i+1]
 	}
-	line, err := json.Marshal(entry)
-	if err != nil {
+	line, e := json.Marshal(entry)
+	if e != nil || int64(len(line)) >= auditMaxSize/2 {
 		return
 	}
-
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
+	name := ".update-audit-" + rand.Text()
+	f, e := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if e != nil {
 		return
 	}
-	defer f.Close()
-	_, _ = f.Write(line)
-	_, _ = f.Write([]byte("\n"))
+	defer func() { _ = root.Remove(name) }()
+	_, e = f.Write(append(append(history, line...), '\n'))
+	if f.Close() != nil || e != nil {
+		return
+	}
+	_ = root.Rename(name, filepath.Base(path))
 }
 
-// AuditLogPath 导出给外部（app.go / 诊断工具）让用户能导出 log
 func AuditLogPath() (string, error) {
-	return auditLogPath()
-}
-
-func auditLogPath() (string, error) {
-	// 复用 pending.go 的 configDir 约定（已被真实用户用起来，不改）
-	base, err := configDir()
-	if err != nil {
-		return "", err
+	base, e := configDir()
+	if e != nil {
+		return "", e
 	}
-	dir := filepath.Join(base, "data-recovery")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
+	dir, e := ensurePrivateDir(filepath.Join(base, "data-recovery"))
+	if e != nil {
+		return "", e
 	}
 	return filepath.Join(dir, "update_audit.log"), nil
-}
-
-// rotateIfLarge 当日志 > auditMaxSize 时，保留尾部 1/2，丢弃前半
-func rotateIfLarge(path string) error {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil // 不存在 OK
-	}
-	if info.Size() < auditMaxSize {
-		return nil
-	}
-	// 读后半
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	if _, err := f.Seek(info.Size()/2, io.SeekStart); err != nil {
-		return err
-	}
-	// 丢弃到下一个 \n，避免截断一行 JSON
-	buf := make([]byte, 1024)
-	n, _ := f.Read(buf)
-	startIdx := 0
-	for startIdx < n && buf[startIdx] != '\n' {
-		startIdx++
-	}
-	if startIdx < n {
-		startIdx++
-	}
-	// 拼：buf[startIdx:n] + 后续
-	rest, _ := io.ReadAll(f)
-	tail := append(buf[startIdx:n], rest...)
-	// 覆写
-	nf, err := os.Create(path)
-	if err != nil {
-		return err
-	}
-	defer nf.Close()
-	_, _ = nf.Write([]byte(fmt.Sprintf("# rotated at %s\n", time.Now().UTC().Format(time.RFC3339))))
-	_, _ = nf.Write(tail)
-	return nil
 }

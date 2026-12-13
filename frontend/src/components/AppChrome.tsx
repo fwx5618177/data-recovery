@@ -1,4 +1,7 @@
 import React from 'react'
+import type { Locale } from '../catalog'
+import { releasePage, type UpdateState } from '../updates'
+export { pickAssetForPlatform } from '../updates'
 
 /**
  * CloseConfirmModal v2.8.16: 关闭按钮二次确认
@@ -56,108 +59,118 @@ export function CloseConfirmModal({
   )
 }
 
-/* ======================================================================
-   UpdateBanner —— 三态顶栏：
-     - 发现新版（点击“下载”）
-     - 下载中（显示进度）
-     - 已下载好（点击“立即重启应用”）
-   在扫描 / 恢复期间自动隐藏，避免干扰长任务
-   ====================================================================== */
-export function UpdateBanner({
-  updateInfo,
-  updateDismissed,
-  setUpdateDismissed,
-  downloadState,
-  downloadProgress,
-  pendingUpdate,
-  busy,
-  onDownload,
-  onRestart,
-  onCancelPending,
-  onOpenRelease,
-}: any) {
-  if (busy) return null
-
-  if (pendingUpdate && pendingUpdate.version) {
-    return (
-      <div className="update-banner update-banner--ready">
-        <span>
-          新版 <b>{pendingUpdate.version}</b> 已下载完成，重启后生效
-        </span>
-        <button className="btn btn--sm btn--primary" onClick={onRestart}>
-          立即重启应用
-        </button>
-        <button className="btn btn--sm btn--ghost" onClick={onCancelPending}>
-          放弃更新
-        </button>
-      </div>
-    )
-  }
-
-  if (downloadState === 'downloading') {
-    const pct =
-      downloadProgress && downloadProgress.bytesTotal > 0
-        ? Math.round((downloadProgress.bytesDone / downloadProgress.bytesTotal) * 100)
-        : 0
-    const speed = downloadProgress?.speed || 0
-    const speedTxt = speed > 0 ? `${(speed / 1024 / 1024).toFixed(1)} MB/s` : ''
-    return (
-      <div className="update-banner update-banner--downloading">
-        <span>
-          正在下载新版 {updateInfo?.latestVersion}：<b>{pct}%</b> {speedTxt}
-        </span>
-      </div>
-    )
-  }
-
-  if (updateInfo && updateInfo.hasUpdate && !updateDismissed) {
-    return (
-      <div className="update-banner update-banner--available">
-        <span>
-          新版 <b>{updateInfo.latestVersion}</b> 可用
-          {updateInfo.currentVersion && (
-            <span className="muted">（当前 {updateInfo.currentVersion}）</span>
-          )}
-        </span>
-        <button
-          className="btn btn--sm btn--primary"
-          onClick={onDownload}
-          disabled={downloadState === 'downloading'}
-        >
-          后台下载，下次重启自动应用
-        </button>
-        <button className="btn btn--sm" onClick={onOpenRelease}>
-          查看发布说明
-        </button>
-        <button className="btn btn--sm btn--ghost" onClick={() => setUpdateDismissed(true)}>
-          稍后
-        </button>
-      </div>
-    )
-  }
-
-  return null
+type BannerProps = {
+  locale: Locale
+  state: UpdateState
+  busy: boolean
+  acting: boolean
+  onDownload: () => void
+  onRestart: () => void
+  onCancel: () => void
+  onDismiss: () => void
+  onOpenRelease: () => void
 }
 
-// pickAssetForPlatform 根据平台名从 release assets 里挑最匹配的那个。
-export function pickAssetForPlatform(assets: any[] | undefined, platform: string) {
-  if (!Array.isArray(assets) || assets.length === 0) return null
-  const plat = String(platform || '').toLowerCase()
-  const priorityKeywords =
-    plat === 'windows'
-      ? ['windows-amd64', 'windows-arm64', 'win-', '.exe']
-      : plat === 'darwin'
-        ? ['darwin', 'macos', '.dmg', 'mac-']
-        : plat === 'linux'
-          ? ['linux-amd64', 'linux-arm64', '.tar.gz', '.AppImage']
-          : []
-  for (const kw of priorityKeywords) {
-    const match = assets.find((a) =>
-      String(a.name || '')
-        .toLowerCase()
-        .includes(kw),
-    )
-    if (match) return match
-  }
-  return assets[0]
+export function UpdateBanner({
+  state,
+  locale,
+  busy,
+  acting,
+  onDownload,
+  onRestart,
+  onCancel,
+  onDismiss,
+  onOpenRelease,
+}: BannerProps) {
+  const en = locale === 'en'
+  const { pending, info, downloading, progress, dismissed } = state
+  const required = pending?.required ?? info?.required ?? false
+  const rollback = pending?.rollback ?? info?.rollback ?? false
+  const version = pending?.version ?? info?.latestVersion
+  if (!downloading && !pending && (!info?.hasUpdate || (dismissed && !required))) return null
+  if (busy && !downloading && !required) return null
+
+  const label = rollback ? (en ? 'Rollback' : '版本回退') : en ? 'Update' : '软件更新'
+  const pct =
+    progress && progress.bytesTotal > 0
+      ? Math.max(0, Math.min(100, Math.round((progress.bytesDone / progress.bytesTotal) * 100)))
+      : null
+  const speed = progress?.speed ?? 0
+  const variant = downloading ? 'downloading' : pending ? 'ready' : 'available'
+  return (
+    <div
+      role="status"
+      className={`update-banner update-banner--${variant}${required ? ' update-banner--required' : ''}`}
+    >
+      <span>
+        {required && <strong>{en ? 'Required · ' : '必须安装 · '}</strong>}
+        {label} <b>{version}</b>{' '}
+        {downloading ? (
+          <>
+            {en ? 'Downloading' : '正在下载'} {pct !== null ? `${pct}%` : '…'}
+            {speed > 0 && <small className="muted"> · {(speed / 1048576).toFixed(1)} MiB/s</small>}
+          </>
+        ) : pending ? (
+          en ? (
+            'Verified and ready to install'
+          ) : (
+            '已验证，可安装'
+          )
+        ) : en ? (
+          'Available'
+        ) : (
+          '可用'
+        )}
+        {busy && !downloading && (
+          <small> · {en ? 'Waiting for tasks to finish' : '等待当前任务结束'}</small>
+        )}
+      </span>
+      {downloading ? (
+        <button className="btn btn--sm btn--ghost" disabled={acting} onClick={onCancel}>
+          {en ? 'Cancel download' : '取消下载'}
+        </button>
+      ) : pending ? (
+        <>
+          <button
+            className="btn btn--sm btn--primary"
+            disabled={busy || acting}
+            onClick={onRestart}
+          >
+            {rollback
+              ? en
+                ? 'Restart and roll back'
+                : '重启并回退'
+              : en
+                ? 'Restart and install'
+                : '重启并安装'}
+          </button>
+          {!required && (
+            <button className="btn btn--sm btn--ghost" disabled={acting} onClick={onCancel}>
+              {en ? 'Discard' : '放弃更新'}
+            </button>
+          )}
+        </>
+      ) : (
+        <>
+          <button
+            className="btn btn--sm btn--primary"
+            disabled={busy || acting}
+            onClick={onDownload}
+          >
+            {en ? 'Download' : '下载'}
+          </button>
+          {releasePage(info?.downloadPage) && (
+            <button className="btn btn--sm" onClick={onOpenRelease}>
+              {en ? 'Release notes' : '查看发布说明'}
+            </button>
+          )}
+          {!required && (
+            <button className="btn btn--sm btn--ghost" onClick={onDismiss}>
+              {en ? 'Later' : '稍后'}
+            </button>
+          )}
+        </>
+      )}
+    </div>
+  )
 }

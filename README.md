@@ -57,18 +57,15 @@ AI 可通过本地 CLI 或 stdio MCP 启动后台任务、查询状态和离线�
 
 ## 下载安装
 
-**Windows / Linux**：[Releases 页面](../../releases) 下对应平台。
+从 [Releases 页面](../../releases) 选择带版本号的 Windows、macOS 或 Linux 发行包。按 [签名说明](SIGNING.md) 使用独立确认的发行公钥，先验证签名，再核对下载文件摘要。
 
-首次运行需管理员权限（读原始磁盘扇区必需）：
-- **Windows**：双击 exe，接受 UAC
-- **Linux**：`sudo ./DataRecovery-linux-amd64`
+```bash
+openssl pkeyutl -verify -pubin -inkey release_pubkey.pem \
+  -rawin -in SHA256SUMS.txt -sigfile SHA256SUMS.txt.sig
+sha256sum --check --ignore-missing SHA256SUMS.txt
+```
 
-> 验证下载文件完整性（推荐）：
-> ```bash
-> sha256sum -c SHA256SUMS.txt
-> openssl pkeyutl -verify -pubin -inkey release_pubkey.pem \
->   -rawin -in SHA256SUMS.txt -sigfile SHA256SUMS.txt.sig
-> ```
+默认以普通用户权限启动。扫描物理盘需要额外权限，可在首页按需提权。首次迁移请阅读[更新手册](UPDATES.md)。
 
 ---
 
@@ -209,30 +206,13 @@ CLI 的 `evidence` 和 `evidence-verify` 用法见 [取证命令与独立校验]
 
 ---
 
-## 自动更新（外部审计级）
+## 自动更新与灰度发布
 
-每次发布新版本，已安装用户自动获取更新，**完全静默**：
+桌面端在「关于」中管理更新，可选择稳定版、测试版或金丝雀版。默认在后台下载，下一次启动前重新核对签名渠道和撤回状态。可以改成仅通知、只下载、空闲安装或关闭。CLI 默认关闭，通过 `data-recovery-cli update --help` 查看独立的自升级命令。
 
-```
-启动 → 检测 pending（上次下载好的新版）→ 替换 exe → 拉起新版
-↓
-3 秒后后台 check GitHub → 新版本？
-  ├─ rollback 防护（IsVersionNewer 严格单调）
-  ├─ 自动下载新版 binary
-  ├─ 验证 SHA256 对比 SHA256SUMS.txt
-  ├─ 验证 Ed25519 签名（代码内 pin 公钥）
-  └─ 写 pending，下次启动时替换
-```
+**从 v2.10.0 或更早版本迁移，需要先手动安装一次新版。** 旧的待安装记录不会执行。新安装器按系统、架构和产品选择已签名包，支持断点续传、差分、整包回退和启动异常自动还原。设置环境变量 `DATA_RECOVERY_NO_AUTO_UPDATE=1` 可禁用自动更新与结果上报。
 
-安全保障（完整威胁模型见 [SIGNING.md](./SIGNING.md)）：
-- TLS + HTTPS
-- SHA256 比对
-- Ed25519 签 SHA256SUMS.txt
-- 公钥 build-time pin（防攻击者替换公钥）
-- Rollback 攻击防护
-- Apply 失败自动回滚（保留旧版 backup）
-- JSONLines 审计日志 `$CONFIG/data-recovery/update_audit.log`
-- `DATA_RECOVERY_NO_AUTO_UPDATE=1` 可 opt-out
+参阅[升级与迁移手册](UPDATES.md)、[发布签名](SIGNING.md)、[动态灰度和故障回退](UPDATER-CONTROL.md)。
 
 ---
 

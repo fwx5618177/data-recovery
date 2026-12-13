@@ -48,7 +48,7 @@ data-recovery-cli local backup-plan --source /data/recovered --output /mnt/backu
 | local diagnostics | ExportDiagnosticBundle | 导出当前 CLI 诊断包，桌面进程内日志和会话仍由桌面端导出 |
 | local update-check | CheckForUpdate | 仅配置了发布仓库的构建可查询 |
 | local update-pending | GetPendingUpdate | 读取待更新状态 |
-| 本机管理 | DownloadUpdate ApplyPendingUpdate CancelPendingUpdate | 修改桌面程序和待安装文件 |
+| 本机管理 | DownloadUpdate ApplyPendingUpdate CancelPendingUpdate ApplyIdleUpdate GetUpdateStatus SetUpdateSettings RollbackUpdate ConfirmUpdateHealth | 修改桌面程序和待安装文件 |
 | local install-tool | InstallADBViaWinget InstallTesseractViaWinget | Windows 经预览与授权后使用 WinGet 安装 adb 或 tesseract。安装会联网、接受协议并可能触发系统授权。摘要绑定安装器、参数和包 ID，远端包版本可变 |
 | 本机管理 | RequestAdminElevation OpenDiskPermissionSettings | 显式提权和系统权限设置 |
 | 界面 | ConfirmExit MinimizeWindow | 桌面窗口生命周期 |

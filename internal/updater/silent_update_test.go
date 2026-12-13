@@ -1,88 +1,63 @@
 package updater
 
 import (
+	"runtime"
+	"strings"
 	"testing"
 )
 
-// 模拟 app.go 里 pickPlatformAsset 的核心匹配逻辑（单独独立测试）。
-// 这里复刻策略保持 updater 包自测没依赖 app 层 —— 测试规则本身。
-//
-// 实际实现在 app.go::pickPlatformAsset，两处要保持一致。
+// The signed metadata, not filename substrings, determines compatibility.
 func TestAssetMatching_Rules(t *testing.T) {
-	cases := []struct {
-		name   string
-		assets []string
-		os     string
-		arch   string
-		want   string // 期望命中的 asset name；"" = 都不匹配
-	}{
-		{"windows amd64 基础", []string{"data-recovery-windows-amd64.exe", "data-recovery-darwin-arm64.tar.gz"},
-			"windows", "amd64", "data-recovery-windows-amd64.exe"},
-		{"macOS universal", []string{"data-recovery-darwin-universal.tar.gz", "data-recovery-windows-amd64.exe"},
-			"darwin", "arm64", "data-recovery-darwin-universal.tar.gz"},
-		{"仅 OS 匹配 fallback", []string{"data-recovery-linux.deb"}, "linux", "amd64", "data-recovery-linux.deb"},
-		{"无匹配", []string{"data-recovery-freebsd-amd64.tar.gz"}, "windows", "amd64", ""},
+	m := Manifest{Assets: []ReleaseAsset{
+		{Product: "cli", OS: runtime.GOOS, Arch: runtime.GOARCH, Name: "desktop-universal.zip"},
+		{Product: "desktop", OS: runtime.GOOS, Arch: "wrong", Name: "desktop-" + runtime.GOOS + "-" + runtime.GOARCH + ".zip"},
+		{Product: "desktop", OS: "other", Arch: runtime.GOARCH, Name: "desktop-" + runtime.GOOS + ".zip"},
+	}}
+	if _, err := releaseTarget(m, "desktop"); err == nil {
+		t.Fatal("fallback crossed a platform or product boundary")
 	}
-
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			var assets []Asset
-			for _, n := range c.assets {
-				assets = append(assets, Asset{Name: n})
-			}
-			got := pickAssetForTest(assets, c.os, c.arch)
-			if got == "" && c.want == "" {
-				return
-			}
-			if got != c.want {
-				t.Errorf("got %q want %q", got, c.want)
-			}
-		})
+	m.Assets = append(m.Assets, ReleaseAsset{Product: "desktop", OS: runtime.GOOS, Arch: runtime.GOARCH, Name: "package.zip"})
+	got, err := releaseTarget(m, "desktop")
+	if err != nil || got.Name != "package.zip" {
+		t.Fatal(got, err)
 	}
 }
 
-// pickAssetForTest 复刻 app.go 里 pickPlatformAsset 的规则（保持单测独立）
-// 真实代码在 app.go；这里是**规则副本**做契约测试
-func pickAssetForTest(assets []Asset, osName, arch string) string {
-	osName = lower(osName)
-	arch = lower(arch)
-	// 优先：name 含 os + (arch 或 "universal")
-	for _, a := range assets {
-		n := lower(a.Name)
-		if contains(n, osName) && (contains(n, arch) || contains(n, "universal")) {
-			return a.Name
+func TestCohortThresholdAndOverrides(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	for channel, bucket := range map[string]int{"stable": 62, "beta": 84, "canary": 44} {
+		if got := cohort(id, channel); got != bucket {
+			t.Fatalf("changed cohort %s %d", channel, got)
+		}
+		m := Manifest{Channel: channel, Version: "v2.0.0"}
+		for m.Rollout = 0; m.Rollout <= 100; m.Rollout++ {
+			got, required, rollback, _ := decision(m, "v1.0.0", id)
+			if got != (m.Rollout > bucket) || required || rollback {
+				t.Fatalf("%s rollout %d", channel, m.Rollout)
+			}
 		}
 	}
-	// Fallback：仅 os 匹配
-	for _, a := range assets {
-		n := lower(a.Name)
-		if contains(n, osName) {
-			return a.Name
+	m := Manifest{Channel: "stable", Version: "v2.0.0", Allow: []string{id}}
+	expect := func(current, reason string, required, rollback bool) {
+		t.Helper()
+		yes, force, back, why := decision(m, current, id)
+		if yes != (reason == "available") || force != required || back != rollback || why != reason {
+			t.Fatalf("unexpected decision %v %v %v %s", yes, force, back, why)
 		}
 	}
-	return ""
-}
-
-func lower(s string) string {
-	out := make([]byte, len(s))
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 32
-		}
-		out[i] = c
-	}
-	return string(out)
-}
-
-func contains(s, sub string) bool {
-	if len(sub) > len(s) {
-		return false
-	}
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
-		}
-	}
-	return false
+	expect("v1.0.0", "available", false, false)
+	m.MinimumVersion = "v1.9.0"
+	m.Allow = nil
+	expect("v1.0.0", "available", true, false)
+	m.Deny = []string{id}
+	expect("v1.0.0", "denied", false, false)
+	m.Deny = nil
+	expect("v3.0.0", "older", false, false)
+	m.Revoked = []string{"v3.0.0"}
+	expect("v3.0.0", "available", true, true)
+	m.Paused = true
+	expect("v3.0.0", "paused", false, false)
+	m.Paused = false
+	m.Revoked = append(m.Revoked, m.Version)
+	expect("v3.0.0", "revoked", false, false)
 }

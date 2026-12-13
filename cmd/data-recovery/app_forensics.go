@@ -30,6 +30,10 @@ func (a *App) FindDuplicateImages(outputDir string, threshold int) ([][]string, 
 	// CancelFindDuplicateImages —— 触发本 ctx，让 Walk 回调和 hash 循环
 	// 立刻 return ErrCanceled，停止吃 IO。
 	a.dedupMu.Lock()
+	if a.updateInstalling() {
+		a.dedupMu.Unlock()
+		return nil, errUpdateBusy
+	}
 	if a.dedupCancel != nil {
 		a.dedupCancel() // 上一次还没结束就被新任务抢走 → 老任务先结束
 	}

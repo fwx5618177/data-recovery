@@ -132,6 +132,9 @@ func (run *scanRun) finish(result *types.ScanResult, err error) {
 func (a *App) checkRecovery() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.installing {
+		return errUpdateBusy
+	}
 	if a.wishState.running != nil {
 		return fmt.Errorf("存储助手正在执行任务，请先等待或取消")
 	}

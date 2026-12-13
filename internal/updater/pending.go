@@ -1,120 +1,324 @@
 package updater
 
 import (
+	"bytes"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+
+	"data-recovery/internal/safefile"
 )
 
-// Pending 保存一次"已下载，等下次启动时应用"的更新信息。
-// manifest.json 放在用户配置目录下 `<config>/data-recovery/update.pending/manifest.json`。
+// Pending describes a signed package, never an executable to launch directly.
+// No keys or caller-supplied installation targets are trusted from this file.
 type Pending struct {
-	Version    string `json:"version"`    // 目标版本（e.g. "v1.4.0"）
-	BinaryPath string `json:"binaryPath"` // 下载好的新 exe 完整路径
-	SHA256     string `json:"sha256"`     // 下载时计算的 SHA-256
+	Version    string `json:"version"`
+	BinaryPath string `json:"binaryPath"`
+	SHA256     string `json:"sha256"`
 	SizeBytes  int64  `json:"sizeBytes"`
-	StagedAt   string `json:"stagedAt"` // ISO-8601
+	StagedAt   string `json:"stagedAt"`
+	Product    string `json:"product"`
+	AssetName  string `json:"assetName"`
+	OS         string `json:"os"`
+	Arch       string `json:"arch"`
+	URL        string `json:"url"`
+	Manifest   string `json:"manifest"`
+	Signature  string `json:"signature"`
+	Channel    string `json:"channel"`
+	BasePath   string `json:"basePath,omitempty"`
+	Delta      *Delta `json:"delta,omitempty"`
 }
 
-// PendingDir 返回本平台下 pending 目录的路径。
-// 不存在时调用方应自行 MkdirAll。
-func PendingDir() (string, error) {
+const (
+	pendingName    = "pending.json"
+	stateName      = "installation.json"
+	maxRecordBytes = 16 << 20
+)
+
+var (
+	errInvalidUpdate = errors.New("无效的更新包、产品或本地更新记录")
+	errUnsafePath    = errors.New("更新路径包含链接、未知所有者或不安全的权限，请从发布页手动安装")
+)
+
+func validComponent(s string) bool {
+	return safeName.MatchString(s) && filepath.IsLocal(s) && !strings.HasSuffix(s, ".")
+}
+func configDir() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return "", errUnsafePath
+	}
+	return dir, nil
+}
+
+// Use a distinct namespace. The pre-v2, unsigned update.pending/manifest.json
+// is never loaded, migrated or executed.
+func PendingDirFor(product string) (string, error) {
+	if !validProduct(product) {
+		return "", errInvalidUpdate
+	}
 	base, err := configDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(base, "data-recovery", "update.pending"), nil
+	return ensurePrivateDir(filepath.Join(base, "data-recovery", "updates-v2", product))
 }
-
-// ManifestPath 返回 manifest.json 完整路径
-func ManifestPath() (string, error) {
-	dir, err := PendingDir()
+func ManifestPathFor(product string) (string, error) {
+	dir, err := PendingDirFor(product)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "manifest.json"), nil
+	return filepath.Join(dir, pendingName), nil
+}
+func PendingDir() (string, error)    { return PendingDirFor("desktop") }
+func ManifestPath() (string, error)  { return ManifestPathFor("desktop") }
+func LoadPending() (*Pending, error) { return LoadPendingFor("desktop") }
+func ClearPending() error            { return ClearPendingFor("desktop") }
+
+func PackageDir(product, version string) (string, error) {
+	if !versionPattern.MatchString(version) {
+		return "", errInvalidUpdate
+	}
+	dir, err := PendingDirFor(product)
+	if err != nil {
+		return "", err
+	}
+	return ensurePrivateDir(filepath.Join(dir, version))
 }
 
-// SavePending 把 pending 信息落盘
-func SavePending(p Pending) error {
-	dir, err := PendingDir()
-	if err != nil {
-		return err
+func OpenPackage(p Pending) (*os.File, error) {
+	if !validProduct(p.Product) || !versionPattern.MatchString(p.Version) || !validComponent(p.AssetName) {
+		return nil, errInvalidUpdate
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("创建 pending 目录失败: %w", err)
-	}
-	mp, _ := ManifestPath()
-	data, err := json.MarshalIndent(p, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(mp, data, 0o644)
-}
-
-// LoadPending 尝试读出 pending；返回 (nil, nil) 表示无 pending。
-// 会做基础一致性校验：manifest 里的 BinaryPath 必须仍然存在且文件大小匹配，
-// 否则视为陈旧状态返回 nil 让调用方当"没有 pending"处理。
-func LoadPending() (*Pending, error) {
-	mp, err := ManifestPath()
+	base, err := PendingDirFor(p.Product)
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(mp)
+	expected := filepath.Join(base, p.Version, p.AssetName)
+	if p.BinaryPath != expected {
+		return nil, errInvalidUpdate
+	}
+	if _, err = secureDirectory(filepath.Dir(expected)); err != nil {
+		return nil, err
+	}
+	return payloadOpen(expected)
+}
+
+// Normalize only OS aliases. Do not silently turn a link or a reparse point
+// into permission to update a different directory.
+func secureDirectory(path string) (string, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return "", errUnsafePath
+	}
+	expected, err := safefile.ExpandLocalName(path)
 	if err != nil {
+		return "", err
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	if resolved != expected && !(runtime.GOOS == "windows" && strings.EqualFold(resolved, expected)) {
+		return "", errUnsafePath
+	}
+	st, err := os.Lstat(resolved)
+	if err != nil {
+		return "", err
+	}
+	if !st.IsDir() || !trustedDirectory(resolved, st) {
+		return "", errUnsafePath
+	}
+	return resolved, nil
+}
+
+func ensurePrivateDir(path string) (string, error) {
+	dir, err := secureDirectory(path)
+	if !os.IsNotExist(err) {
+		return dir, err
+	}
+	parent := filepath.Dir(path)
+	if parent == path {
+		return "", errUnsafePath
+	}
+	parent, err = ensurePrivateDir(parent)
+	if err != nil {
+		return "", err
+	}
+	root, err := payloadDirectory(parent)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	name := filepath.Base(path)
+	if err = root.Mkdir(name, 0700); err != nil && !os.IsExist(err) {
+		return "", err
+	}
+	return secureDirectory(filepath.Join(parent, name))
+}
+
+func writeRecord(product, name string, value any) error {
+	if !validComponent(name) || !strings.HasSuffix(name, ".json") {
+		return errInvalidUpdate
+	}
+	dir, err := PendingDirFor(product)
+	if err != nil {
+		return err
+	}
+	root, err := payloadDirectory(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	data, err := json.Marshal(value)
+	if err != nil || len(data) > maxRecordBytes {
+		return errInvalidUpdate
+	}
+	tmp := ".writing-" + rand.Text()
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Remove(tmp) }()
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	if st, e := root.Lstat(name); e == nil && !st.Mode().IsRegular() || e != nil && !os.IsNotExist(e) {
+		return errUnsafePath
+	}
+	return root.Rename(tmp, name)
+}
+func readRecord(product, name string, value any) error {
+	if !validComponent(name) || !strings.HasSuffix(name, ".json") {
+		return errInvalidUpdate
+	}
+	dir, err := PendingDirFor(product)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(dir, name)
+	if _, err = os.Lstat(path); err != nil {
+		return err
+	}
+	f, err := payloadOpen(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxRecordBytes+1))
+	if err != nil || len(data) > maxRecordBytes {
+		return errInvalidUpdate
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if d.Decode(value) != nil || d.Decode(new(any)) != io.EOF {
+		return errInvalidUpdate
+	}
+	return nil
+}
+
+func validateRecord(p Pending) error {
+	if p.Manifest == "" || p.Signature == "" || p.SizeBytes <= 0 || len(p.SHA256) != 64 {
+		return errInvalidUpdate
+	}
+	file, err := OpenPackage(p)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || info.Size() != p.SizeBytes {
+		return errInvalidUpdate
+	}
+	return nil
+}
+func SavePending(p Pending) error {
+	if err := validateRecord(p); err != nil {
+		return fmt.Errorf("保存更新: %w", err)
+	}
+	return writeRecord(p.Product, pendingName, p)
+}
+func LoadPendingFor(product string) (*Pending, error) {
+	var p Pending
+	err := readRecord(product, pendingName, &p)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if p.Product != product {
+		return nil, errInvalidUpdate
+	}
+	if err = validateRecord(p); err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, errPayload
 		}
 		return nil, err
 	}
-	var p Pending
-	if err := json.Unmarshal(data, &p); err != nil {
-		return nil, fmt.Errorf("manifest 解析失败: %w", err)
-	}
-	// 一致性校验：binary 文件是否还在 + 大小是否匹配
-	if p.BinaryPath == "" {
-		return nil, nil
-	}
-	info, err := os.Stat(p.BinaryPath)
-	if err != nil || info.IsDir() {
-		return nil, nil
-	}
-	if p.SizeBytes > 0 && info.Size() != p.SizeBytes {
-		return nil, nil
-	}
 	return &p, nil
 }
-
-// ClearPending 把 pending 状态整个清掉（更新已应用 / 用户取消）
-func ClearPending() error {
-	dir, err := PendingDir()
+func ClearPendingFor(product string) error {
+	dir, err := PendingDirFor(product)
 	if err != nil {
 		return err
 	}
-	return os.RemoveAll(dir)
+	root, err := payloadDirectory(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err = root.Remove(pendingName); os.IsNotExist(err) {
+		return nil
+	}
+	return err
 }
 
-// configDir 挑一个本平台"用户配置目录"作为 pending 存放根。
-// Windows: %APPDATA%；macOS: ~/Library/Application Support；Linux: ~/.config
-func configDir() (string, error) {
-	// Go 1.13+ 的 os.UserConfigDir 已经处理好跨平台
-	d, err := os.UserConfigDir()
-	if err == nil && d != "" {
-		return d, nil
+// lockUpdate is released by closing the handle, including on process death.
+// Never unlink a lock file: a second opener must lock the same object.
+func lockUpdate(product, name string) (func(), error) {
+	if !validComponent(name) || !strings.HasSuffix(name, ".lock") {
+		return nil, errInvalidUpdate
 	}
-	// 兜底：$HOME
-	home, _ := os.UserHomeDir()
-	if home == "" {
-		return "", fmt.Errorf("找不到用户配置目录")
+	dir, err := PendingDirFor(product)
+	if err != nil {
+		return nil, err
 	}
-	switch runtime.GOOS {
-	case "windows":
-		return filepath.Join(home, "AppData", "Roaming"), nil
-	case "darwin":
-		return filepath.Join(home, "Library", "Application Support"), nil
-	default:
-		return filepath.Join(home, ".config"), nil
+	return lockInDirectory(dir, name)
+}
+func lockInDirectory(dir, name string) (func(), error) {
+	root, err := payloadDirectory(dir)
+	if err != nil {
+		return nil, err
 	}
+	defer root.Close()
+	f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if os.IsExist(err) {
+		f, err = safefile.OpenNoFollow(filepath.Join(dir, name))
+	}
+	if err != nil {
+		return nil, err
+	}
+	closeFile := func() { _ = f.Close() }
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || !payloadSingleLink(f) {
+		closeFile()
+		return nil, errUnsafePath
+	}
+	if err = acquireInstallLock(f); err != nil {
+		closeFile()
+		return nil, fmt.Errorf("另一个更新任务正在运行: %w", err)
+	}
+	now, err := root.Lstat(name)
+	if err != nil || !os.SameFile(now, st) {
+		closeFile()
+		return nil, errUnsafePath
+	}
+	return closeFile, nil
 }

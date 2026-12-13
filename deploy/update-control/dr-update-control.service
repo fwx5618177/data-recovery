@@ -1,0 +1,36 @@
+[Unit]
+Description=Data Recovery signed rollout service
+After=network.target
+
+[Service]
+Type=exec
+User=dr-update
+Group=dr-update
+UMask=0077
+StateDirectory=dr-update
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/dr-update
+LoadCredential=control.key:/etc/dr-update/private/control.key
+UnsetEnvironment=DR_CONTROL_KEY
+ExecStart=/usr/local/bin/update-control serve --state /var/lib/dr-update/store --key %d/control.key --listen 127.0.0.1:8787
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

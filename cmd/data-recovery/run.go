@@ -41,38 +41,32 @@ func Run(assets embed.FS) int {
 
 	bootLogger := logging.L().With("component", "boot")
 
-	// 检测"自动更新 helper 模式"：由主程序 fork 自己时带上 --apply-update，
-	// 本模式不启动 Wails UI，只负责替换 exe 然后启动新版。
-	if updater.IsApplyMode(os.Args) {
-		parentPID, oldExe, newExe := updater.ParseApplyArgs(os.Args)
-		bootLogger.Info("进入更新 helper 模式",
-			"parent_pid", parentPID, "old_exe", oldExe, "new_exe", newExe)
-		if err := updater.RunApplyHelper(parentPID, oldExe, newExe); err != nil {
-			bootLogger.Error("更新 helper 执行失败", "err", err)
+	if handled, err := updater.RunHelper("desktop"); handled {
+		if err != nil {
+			bootLogger.Error("更新进程失败", "err", err)
 			return 1
 		}
 		return 0
 	}
-
-	relaunched, err := ensureAdminPrivileges()
-	if err != nil {
-		bootLogger.Error("无法获取管理员权限", "err", err)
-		return 1
+	if !updater.InHealthCheck() {
+		if ApplyPendingUpdateOnStartup() {
+			return 0
+		}
+		// 使用普通用户权限更新，磁盘操作仍可由用户显式提权。
+		if os.Getenv("DATA_RECOVERY_AUTO_ELEVATE") == "1" {
+			relaunched, err := ensureAdminPrivileges()
+			if err != nil {
+				bootLogger.Error("无法获取管理员权限", "err", err)
+				return 1
+			}
+			if relaunched {
+				return 0
+			}
+		}
 	}
-	if relaunched {
-		return 0
-	}
-
-	// 静默自动更新：检测到上次下载好的 pending 新版本，spawn helper 替换 exe，
-	// 本进程立即退出让 helper 接管（再以新版 exe 重启应用）
-	if ApplyPendingUpdateOnStartup() {
-		bootLogger.Info("静默更新已派发 helper，当前进程退出让新版替换")
-		return 0
-	}
-
 	app := NewApp()
 
-	err = wails.Run(&options.App{
+	err := wails.Run(&options.App{
 		Title:     "数据恢复大师",
 		Width:     1280,
 		Height:    800,

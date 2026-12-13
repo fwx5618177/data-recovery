@@ -18,6 +18,7 @@ declare global {
       EventsOn: (event: string, callback: (data: any) => void) => () => void
       EventsEmit: (event: string, ...args: any[]) => void
       WindowReload?: () => void
+      BrowserOpenURL?: (url: string) => void | Promise<void>
       Quit?: () => void
     }
     // v2.8.47 后端 package main → package appcore，wails 生成的命名空间
@@ -131,13 +132,70 @@ export interface FileRecoveryRecord {
   completedAt?: string
 }
 
+export type UpdateChannel = 'stable' | 'beta' | 'canary'
+export type UpdateMode = 'off' | 'notify' | 'download' | 'silent' | 'idle'
+
+export interface UpdatePreferences {
+  channel: UpdateChannel
+  mode: UpdateMode
+  intervalMinutes: number
+  telemetry: boolean
+}
+
+export interface UpdateStatus {
+  settings: UpdatePreferences
+  version: string
+  product: 'desktop' | 'cli'
+  deviceId: string
+  bucket: number
+  managed: boolean
+  disabled: boolean
+  rollbackAvailable: boolean
+  rollbackDownload?: string
+  pendingInvalid?: boolean
+  pendingVersion?: string
+  lastInstall?: {
+    product: string
+    status: 'installing' | 'installed' | 'failed' | 'rolled-back' | 'rollback-failed'
+    previousVersion: string
+    version: string
+    time: string
+  }
+}
+
+export interface UpdateAsset {
+  name: string
+  size: number
+  downloadUrl: string
+}
+
 export interface UpdateCheckResult {
   hasUpdate: boolean
   currentVersion: string
   latestVersion: string
+  channel: UpdateChannel
+  required: boolean
+  rollback: boolean
+  reason?: string
+  rollout: number
+  sequence: number
   downloadPage?: string
   releaseNotes?: string
-  assets?: Array<{ name: string; size: number; downloadURL: string }>
+  assets: UpdateAsset[]
+}
+
+export interface StagedUpdate {
+  version: string
+  channel: UpdateChannel
+  required: boolean
+  rollback: boolean
+}
+
+export interface UpdateProgress {
+  bytesDone: number
+  bytesTotal: number
+  speed: number
+  etaSec: number
 }
 
 export interface IOSBackupInfo {
@@ -433,7 +491,12 @@ export interface WailsApp {
     assetSize: number,
   ): Promise<void>
   ApplyPendingUpdate(): Promise<void>
-  GetPendingUpdate(): Promise<{ version: string } | null>
+  GetPendingUpdate(): Promise<StagedUpdate | null>
+  GetUpdateStatus(): Promise<UpdateStatus>
+  SetUpdateSettings(preferences: UpdatePreferences): Promise<void>
+  ConfirmUpdateHealth(): Promise<void>
+  ApplyIdleUpdate(): Promise<void>
+  RollbackUpdate(): Promise<void>
   CancelPendingUpdate(): Promise<void>
 
   // ---- 移动端 / 备份 ----

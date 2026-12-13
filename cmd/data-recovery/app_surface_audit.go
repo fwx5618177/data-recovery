@@ -20,7 +20,7 @@ type SurfaceAuditSummary struct {
 
 func (a *App) AuditSurfaceBatch(dir, digest string) (*SurfaceAuditSummary, error) {
 	a.mu.Lock()
-	if a.auditCancel != nil || a.surfaceTask.active() {
+	if a.installing || a.auditCancel != nil || a.surfaceTask.active() {
 		a.mu.Unlock()
 		return nil, errors.New("检测或核验任务正在进行")
 	}

@@ -7,6 +7,11 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 def archive(binary: Path, output: Path) -> None:
     guides = [
+        Path("UPDATES.md"),
+        Path("UPDATER-INSTALL.md"),
+        Path("UPDATER-CONTROL.md"),
+        Path("UPDATER-PAYLOAD.md"),
+        Path("SIGNING.md"),
         Path("WISH.md"),
         Path("NATIVE-AUDIT.md"),
         Path("CONTENT-SEARCH.md"),

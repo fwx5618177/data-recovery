@@ -2131,3 +2131,63 @@ body { word-break: break-word; overflow-wrap: anywhere; }
 .toast--warning .toast__icon { background: var(--warning-soft); color: var(--warning); }
 .toast--error   { border-color: var(--danger-border); }
 .toast--error   .toast__icon { background: var(--danger-soft); color: var(--danger); }
+
+/* About / desktop updates */
+.update-banner--required { background: var(--warning-soft); }
+.update-banner--required strong { color: var(--warning); }
+.update-panel {
+  padding: 14px 16px;
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  font-size: var(--text-sm);
+  color: var(--text);
+}
+.update-panel__title, .update-panel__actions, .update-panel__id, .update-panel__telemetry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.update-panel__title, .update-panel__actions { justify-content: space-between; }
+.update-panel__title span, .update-panel p, .update-panel__id {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+.update-panel p { margin: 7px 0 0; line-height: 1.55; overflow-wrap: anywhere; }
+.update-panel p[role="alert"], .update-panel .update-panel__alert { color: var(--warning); }
+.update-panel__fields {
+  display: grid;
+  grid-template-columns: 2fr 1fr 1.15fr;
+  gap: 10px;
+  margin-top: 14px;
+}
+.update-panel__fields label { min-width: 0; font-size: var(--text-xs); color: var(--text-muted); }
+.update-panel__fields select, .update-panel__fields input {
+  display: block;
+  margin-top: 5px;
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 7px;
+  font: inherit;
+  color: var(--text);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+}
+.update-panel__telemetry { margin-top: 12px; }
+.update-panel__telemetry input { accent-color: var(--accent); }
+.update-panel__id { margin-top: 8px; white-space: nowrap; }
+.update-panel__id code {
+  user-select: text;
+  font-family: var(--font-mono);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.update-panel__actions { margin-top: 16px; }
+.update-panel :disabled { opacity: .55; cursor: not-allowed; }
+@media (max-width: 550px) {
+  .update-panel__fields { grid-template-columns: 1fr; }
+  .update-banner { flex-wrap: wrap; }
+}
