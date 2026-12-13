@@ -7,6 +7,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+const blockedAttributes = windows.FILE_ATTRIBUTE_REPARSE_POINT | windows.FILE_ATTRIBUTE_OFFLINE | windows.FILE_ATTRIBUTE_RECALL_ON_OPEN | windows.FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+
 func OpenNoFollow(path string) (*os.File, error) {
 	if parent, err := os.Lstat(filepath.Dir(path)); err != nil || !parent.IsDir() {
 		return nil, os.ErrInvalid
@@ -20,10 +22,9 @@ func OpenNoFollow(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	const blocked = windows.FILE_ATTRIBUTE_REPARSE_POINT | windows.FILE_ATTRIBUTE_OFFLINE | windows.FILE_ATTRIBUTE_RECALL_ON_OPEN | windows.FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
 	var info windows.ByHandleFileInformation
 	if typ, e := windows.GetFileType(h); e != nil || typ != windows.FILE_TYPE_DISK ||
-		windows.GetFileInformationByHandle(h, &info) != nil || info.FileAttributes&blocked != 0 {
+		windows.GetFileInformationByHandle(h, &info) != nil || info.FileAttributes&blockedAttributes != 0 {
 		_ = windows.CloseHandle(h)
 		return nil, os.ErrInvalid
 	}

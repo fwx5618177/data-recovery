@@ -38,14 +38,15 @@ func checkPath(name string) error {
 	if err != nil {
 		return err
 	}
-	if runtime.GOOS == "darwin" && (strings.HasPrefix(abs, "/var/") || strings.HasPrefix(abs, "/tmp/")) {
-		abs = "/private" + abs
+	expected, err := safefile.ExpandLocalName(abs)
+	if err != nil {
+		return errUnsafe
 	}
 	resolved, err := filepath.EvalSymlinks(abs)
 	if err != nil {
 		return err
 	}
-	if resolved != abs && !(runtime.GOOS == "windows" && strings.EqualFold(abs, resolved)) {
+	if resolved != expected && !(runtime.GOOS == "windows" && strings.EqualFold(expected, resolved)) {
 		return errUnsafe
 	}
 	return nil

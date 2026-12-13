@@ -32,9 +32,17 @@ jobs:
           go-version-file: go.mod
       - name: Install local OCR and sandbox dependencies
         run: |
+          # Hosted Ubuntu images make /usr/share world-writable in
+          # runner-images' configure-system.sh. Secure just this parent before
+          # installing the language model so the normal trust checks apply.
+          test ! -L /usr/share
+          test "$(stat -c %u /usr/share)" = 0
+          sudo chmod go-w /usr/share
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             bubblewrap tesseract-ocr tesseract-ocr-eng poppler-utils util-linux
+          namei -l /usr/bin/{bwrap,prlimit,tesseract,pdftoppm} /usr/lib \
+            "$(dpkg-query -L tesseract-ocr-eng | grep '/eng[.]traineddata$')"
       - name: Test sandboxed OCR with synthetic PNG and PDF inputs
         run: DR_TEST_DOCUMENT_OCR=1 go test -count=1 ./internal/targetrecovery
 

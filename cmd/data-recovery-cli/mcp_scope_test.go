@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"data-recovery/internal/surface"
@@ -92,6 +94,24 @@ func TestMCPGrantBoundBeforeFirstRequest(t *testing.T) {
 	}
 }
 
+// Windows refuses reads of a locked byte range even on an empty file. Copy
+// each empty lock as an ordinary file, without transferring the live lock.
+type taskSnapshotFS struct{ fs.FS }
+
+func (s taskSnapshotFS) Open(name string) (fs.File, error) {
+	if filepath.Base(name) == ".surface.lock" {
+		info, err := fs.Stat(s.FS, name)
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() || info.Size() != 0 {
+			return nil, fs.ErrInvalid
+		}
+		return fstest.MapFS{name: {Mode: info.Mode()}}.Open(name)
+	}
+	return s.FS.Open(name)
+}
+
 func TestMCPControlsRequireAllActiveSources(t *testing.T) {
 	f := mcpTestSession(t)
 	dir := filepath.Join(f.root, "running")
@@ -145,7 +165,7 @@ func TestMCPControlsRequireAllActiveSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A copied directory and an alias must not stand in for the live task.
-	if err := os.CopyFS(filepath.Join(f.root, "copy"), os.DirFS(dir)); err != nil {
+	if err := os.CopyFS(filepath.Join(f.root, "copy"), taskSnapshotFS{os.DirFS(dir)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.call("task_pause", json.RawMessage(`{"batch":"copy"}`)); err == nil {

@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"data-recovery/internal/disk"
+	"data-recovery/internal/safefile"
 )
 
 const (
@@ -320,8 +321,8 @@ func portable(name string) bool {
 	return true
 }
 
-// Require real, non-device directories. Accept only the macOS system aliases
-// used for /var and /tmp, never links inside the user's selected tree.
+// Require real, non-device directories. Normalize only platform aliases
+// before comparing with the link-resolved path.
 func directory(path string) (string, error) {
 	if strings.TrimSpace(path) == "" || runtime.GOOS == "windows" && strings.HasPrefix(filepath.ToSlash(path), "//") || disk.IsDevicePath(path) || !utf8.ValidString(path) {
 		return "", errors.New("请选择本地目录")
@@ -330,14 +331,15 @@ func directory(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	expected, err := safefile.ExpandLocalName(abs)
+	if err != nil {
+		return "", err
+	}
 	resolved, err := filepath.EvalSymlinks(abs)
 	if err != nil {
 		return "", err
 	}
-	if runtime.GOOS == "darwin" && (strings.HasPrefix(abs, "/var/") || strings.HasPrefix(abs, "/tmp/") || abs == "/tmp" || abs == "/var") {
-		abs = "/private" + abs
-	}
-	if !samePath(abs, resolved) || disk.IsDevicePath(resolved) {
+	if !samePath(expected, resolved) || disk.IsDevicePath(resolved) {
 		return "", errors.New("不接受目录链接或设备")
 	}
 	info, err := os.Lstat(resolved)

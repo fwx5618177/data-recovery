@@ -35,7 +35,7 @@ jobs:
         env:
           DR_SURFACE_STRESS: '1'
         run: |
-          go test -count=1 -timeout=5m ./internal/surface... ./internal/windowcapture ./internal/wish ./internal/cloudpublish ./internal/storageplan ./internal/targetrecovery ./internal/volumeload ./cmd/data-recovery-cli
+          go test -count=1 -timeout=5m ./internal/surface... ./internal/imagefile ./internal/windowcapture ./internal/wish ./internal/cloudpublish ./internal/storageplan ./internal/targetrecovery ./internal/volumeload ./cmd/data-recovery-cli
           cli="build/bin/data-recovery-cli$(go env GOEXE)"
           go build -trimpath -o "$cli" ./cmd/data-recovery-cli
           python scripts/verify-surface.py "$cli"
