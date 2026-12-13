@@ -1,6 +1,7 @@
 """Exercise the production Wails health handshake with a disposable user profile."""
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -9,6 +10,27 @@ import secrets
 import subprocess
 import tempfile
 from threading import Event, Thread
+import time
+
+
+@contextmanager
+def isolated_profile():
+    profile = tempfile.TemporaryDirectory(prefix="desktop-update-test-")
+    try:
+        yield profile.name
+    finally:
+        # WebView2 processes can briefly keep writing cache files after the
+        # Wails process exits. Retry only transient Windows filesystem errors.
+        deadline = time.monotonic() + 20
+        while True:
+            try:
+                profile.cleanup()
+                break
+            except OSError as exc:
+                if (getattr(exc, "winerror", None) not in {2, 3, 5, 32, 33, 145}
+                        or time.monotonic() >= deadline):
+                    raise
+                time.sleep(0.25)
 
 
 def verify(binary: Path, version: str) -> None:
@@ -17,7 +39,7 @@ def verify(binary: Path, version: str) -> None:
     response = hashlib.sha256(
         f"data-recovery/health/v2\0desktop\0{version}\0{challenge}".encode()
     ).hexdigest().encode()
-    with tempfile.TemporaryDirectory(prefix="desktop-update-test-") as root:
+    with isolated_profile() as root:
         env = os.environ.copy()
         for key in ("HOME", "XDG_CONFIG_HOME", "APPDATA", "LOCALAPPDATA", "USERPROFILE"):
             env[key] = root
@@ -47,7 +69,7 @@ def verify(binary: Path, version: str) -> None:
                 try:
                     app.wait(5)
                 except subprocess.TimeoutExpired:
-                    print("PASS: desktop UI confirmed the installed version and stayed running")
+                    pass
                 else:
                     raise RuntimeError("Unexpected exit after startup confirmation")
             finally:
@@ -57,6 +79,7 @@ def verify(binary: Path, version: str) -> None:
                     app.kill()
                 app.wait(10)
                 reader.join(2)
+    print("PASS: desktop UI confirmed the installed version and stayed running")
 
 
 if __name__ == "__main__":

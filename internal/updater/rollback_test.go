@@ -72,7 +72,10 @@ func TestFirstUpgradeRestoresAuthenticatedArchive(t *testing.T) {
 		if RollbackAvailable("cli") {
 			t.Fatal("minimum version bypass")
 		}
-		if e = l.client.Rollback(t.Context()); !errors.Is(e, ErrPolicyChanged) {
+		// Exercise the installer's policy gate without depending on whether
+		// the temporary go test executable has a trusted installation ACL.
+		rollback := job{Product: l.client.Product, Rollback: "previous"}
+		if _, e = rollback.candidate(); !errors.Is(e, ErrPolicyChanged) {
 			t.Fatal("rollback with raised minimum", e)
 		}
 	}
