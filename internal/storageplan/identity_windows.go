@@ -56,13 +56,18 @@ func identity(path string, _ os.FileInfo, f *os.File) (string, error) {
 	if st.FileIndexHigh|st.FileIndexLow == 0 || st.FileAttributes&excludedAttrs != 0 || st.NumberOfLinks != 1 {
 		return "", errors.New("无法核对文件身份或存在硬链接")
 	}
-	// FILE_BASIC_INFO contains CreationTime, LastAccessTime, LastWriteTime
-	// and ChangeTime (four little-endian int64s), followed by file attributes.
-	var data [40]byte
-	if err := windows.GetFileInformationByHandleEx(h, windows.FileBasicInfo, &data[0], uint32(len(data))); err != nil {
-		return "", err
+	// FILE_BASIC_INFO starts with four LARGE_INTEGER timestamps. A plain
+	// byte array can be placed at an unaligned stack address, which Windows
+	// rejects with ERROR_NOACCESS. Keep the buffer naturally aligned.
+	var basic struct {
+		_    [0]uint64
+		data [40]byte
 	}
-	return fmt.Sprintf("%x/%x/%x/%x", st.VolumeSerialNumber, st.FileIndexHigh, st.FileIndexLow, binary.LittleEndian.Uint64(data[24:32])), nil
+	if err := windows.GetFileInformationByHandleEx(h, windows.FileBasicInfo, &basic.data[0], uint32(len(basic.data))); err != nil {
+		return "", fmt.Errorf("GetFileInformationByHandleEx(FileBasicInfo): %w", err)
+	}
+	changeTime := binary.LittleEndian.Uint64(basic.data[24:32])
+	return fmt.Sprintf("%x/%x/%x/%x", st.VolumeSerialNumber, st.FileIndexHigh, st.FileIndexLow, changeTime), nil
 }
 
 func dirID(f *os.File) (string, error) {
