@@ -148,7 +148,7 @@ type fseEntry struct {
 // Apple lzfse 的 state 分配用 spread-symbols 函数（state 在 numStates 里均匀铺开），
 // 这里实现一份简化但语义正确的版本。
 func buildFSETable(frequencies []int, numStates int) ([]fseEntry, error) {
-	if numStates == 0 || (numStates&(numStates-1)) != 0 {
+	if numStates <= 0 || (numStates&(numStates-1)) != 0 {
 		return nil, fmt.Errorf("numStates 必须 >0 且是 2 的幂: %d", numStates)
 	}
 	total := 0
@@ -174,9 +174,6 @@ func buildFSETable(frequencies []int, numStates int) ([]fseEntry, error) {
 			table[pos].symbol = int16(sym)
 			pos = (pos + step) & mask
 		}
-	}
-	if pos != 0 {
-		// spread 后期望回到 0；不是的话说明 step 选错；容忍 (不 fatal)
 	}
 
 	// 填每个 state 的 (nbits, deltaState)

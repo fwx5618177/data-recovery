@@ -27,11 +27,21 @@ var appLogger = logging.L().With("component", "app")
 // App 是 Wails 绑定的核心结构体，作为前端和后端之间的桥梁。
 // 它负责暴露方法供前端 JS 调用，并通过 Wails runtime events 向前端推送实时进度。
 type App struct {
-	ctx    context.Context
-	engine *recovery.Engine
-	store  *session.Store
+	headless    bool
+	localResult *types.ScanResult
+	ctx         context.Context
+	engine      *recovery.Engine
+	store       *session.Store
 
-	mu sync.Mutex
+	mu            sync.Mutex
+	capturePlan   *capturePlan
+	wishState     wishState          // guarded by mu
+	auditCancel   context.CancelFunc // guarded by mu
+	surfaceTask   *surfaceTask       // guarded by mu
+	recoveryTask  *recoveryTask      // guarded by mu
+	scanLifecycle sync.Mutex         // serializes source changes and recovery registration
+	scanCancel    context.CancelFunc // for non-block sources, guarded by scanLifecycle
+	diskScanDone  chan struct{}      // closed after final checkpoint and UI events
 
 	// 当前扫描上下文（供会话持久化使用）
 	currentDrive types.DriveInfo
@@ -64,19 +74,13 @@ type App struct {
 	// 多盘并行扫描的 cancel（v2.8.5）—— 同时只允许一个 multi-disk 任务
 	parallelMu     sync.Mutex
 	parallelCancel context.CancelFunc
+	parallelDone   chan struct{}
 
 	// 查找重复图片的 cancel（v2.8.39）—— 用户关闭"正在扫描"toast 时调
 	// CancelFindDuplicateImages，让后台 filepath.Walk + hash 立刻退出，
 	// 不再继续吃 IO。
 	dedupMu     sync.Mutex
 	dedupCancel context.CancelFunc
-
-	// scan:fileFound 后台批量发送（v2.8.40 加 / v2.8.46 抽到 scanevent 包）。
-	// 之前每文件一次 IPC + 整个 RecoveredFile JSON (~200B)，100K 文件 = 100K
-	// IPC + 20MB 序列化纯浪费（前端早就 200ms batch render）。
-	// 新方案：积攒到 200 条 OR 100ms 触发一次 EventsEmit，payload 是
-	// []*RecoveredFile（前端兼容单条/数组）。取消 / 完成时强制 flush 剩余。
-	fileFoundBatcher *scanevent.FileFoundBatcher
 
 	// Android backup 扫描 cancel（Batch 4）
 	androidScanCancel context.CancelFunc
@@ -245,7 +249,7 @@ func (a *App) emitHeartbeatTick(startTime time.Time, state *heartbeatState) bool
 			state.slowSampleCount++
 			if state.slowSampleCount >= slowSamplesBeforeNotify && !state.slowDriveNotified {
 				state.slowDriveNotified = true
-				wailsRuntime.EventsEmit(a.ctx, "scan:slowDrive", map[string]any{
+				a.emitEvent("scan:slowDrive", map[string]any{
 					"speedBytesPerSec":     p.Speed,
 					"thresholdBytesPerSec": int64(slowDriveBytesPerSec),
 					"hint": "盘速持续低于 200 KB/s。USB 3.0 桥接 / 坏盘 / 控制器限速属硬件极限，" +
@@ -258,7 +262,7 @@ func (a *App) emitHeartbeatTick(startTime time.Time, state *heartbeatState) bool
 		}
 	}
 
-	wailsRuntime.EventsEmit(a.ctx, "scan:progress", p)
+	a.emitEvent("scan:progress", p)
 	return true
 }
 
@@ -304,7 +308,7 @@ func (a *App) GetAppVersion() string {
 func (a *App) QueryDiskHealth(devicePath string) (*disk.SmartHealth, error) {
 	ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
 	defer cancel()
-	return disk.QuerySmart(ctx, devicePath)
+	return disk.QueryDetailedSmart(ctx, devicePath)
 }
 
 // bindFileDrop 注册 OS-level 文件拖拽 → 前端事件 "files:dropped" 的桥。
@@ -321,10 +325,14 @@ func (a *App) bindFileDrop(ctx context.Context) {
 func (a *App) shutdown(ctx context.Context) {
 	appLogger.Info("应用关闭中")
 
-	// 如果扫描正在进行，最后再存一次，丢失窗口降到秒级
-	a.flushSessionIfActive()
-
+	a.CancelParallelScan()
+	a.StopSurfaceAudit()
+	a.shutdownWish()
+	a.shutdownSurface()
+	a.shutdownRecovery()
 	if a.engine != nil {
+		// 先等最后一批文件及其断点写入，再释放引擎。
+		a.StopScan()
 		a.engine.Shutdown()
 	}
 	appLogger.Info("资源清理完成")
@@ -602,79 +610,4 @@ func (a *App) OpenFolder(path string) error {
 	}
 
 	return nil
-}
-
-// ensureFileFoundBatcher 懒构造批量器（首次 scan 用到时才建）。
-// 用 emit closure 把 wails IPC 注入；scanevent 包不依赖 wails。
-//
-// v2.8.50: emit closure 同时做 wails IPC + session log append。
-// v2.8.51: 关键修复 —— 把 emit 跑到独立 goroutine，避免 wails IPC
-// 反压传到 collector。
-//
-// 用户场景: 200GB 漫画盘扫到 10K+ 文件后，前端 React 渲染 100K 行列表
-// 慢，wails 内部 channel 满 → EventsEmit BLOCK → batcher.Add (in collector
-// goroutine) BLOCK → matchCh 满 → workers BLOCK → chunkCh 满 → IO BLOCK。
-// 表现：扫描速度 10 MB/s 衰减到 60 KB/s（170× 下降）。
-//
-// Fix: emit 走容量 64 batch 的 buffered channel + 单独 emitter goroutine。
-// channel 不满 → collector 零等待。channel 满 → 退化到同步 emit（罕见，
-// 此时确实是 frontend 来不及处理，至少不丢数据）。
-// session log append 同样挪入 emitter goroutine，避免文件 IO 卡 collector。
-func (a *App) ensureFileFoundBatcher() *scanevent.FileFoundBatcher {
-	if a.fileFoundBatcher == nil {
-		// 容量 64 个批次 (~12K 文件 inflight buffer)，足够吸收前端短期渲染卡顿。
-		emitCh := make(chan []*types.RecoveredFile, 64)
-		go a.runFileFoundEmitter(emitCh)
-		a.fileFoundBatcher = scanevent.NewFileFoundBatcher(func(batch []*types.RecoveredFile) {
-			select {
-			case emitCh <- batch:
-				// 入队成功 → collector 立刻返回
-			default:
-				// channel 满了 (前端慢到 12K 文件都没消化)：退化到同步 emit
-				// 这是兜底，不能丢数据。同步 emit 会阻塞 collector 但至少
-				// 保证 IPC 顺序 + 不丢文件。
-				a.directEmitBatch(batch)
-			}
-		})
-	}
-	return a.fileFoundBatcher
-}
-
-// runFileFoundEmitter 后台 goroutine 顺序消费 emit channel。
-// scan 完成时 channel 自然 drain（FileFoundBatcher.Flush 后调用方等待），
-// 进程退出时让 GC 收 (goroutine 漏一个不影响行为)。
-func (a *App) runFileFoundEmitter(ch <-chan []*types.RecoveredFile) {
-	for batch := range ch {
-		a.directEmitBatch(batch)
-	}
-}
-
-// directEmitBatch 真正调 wails IPC + session 持久化，可能阻塞。
-// 同步路径（队列满）和 emitter goroutine（正常路径）共用。
-func (a *App) directEmitBatch(batch []*types.RecoveredFile) {
-	wailsRuntime.EventsEmit(a.ctx, "scan:fileFound", batch)
-	if a.store != nil {
-		if err := a.store.AppendFiles(batch); err != nil {
-			appLogger.Warn("追加 session log 失败（不影响扫描）", "err", err)
-		}
-	}
-}
-
-// emitFileFoundBatched 是 scan:fileFound 的批量入口。所有扫描代码不再直接
-// EventsEmit("scan:fileFound", f)，统一走这个 helper。委托给 scanevent.FileFoundBatcher。
-func (a *App) emitFileFoundBatched(f *types.RecoveredFile) {
-	a.ensureFileFoundBatcher().Add(f)
-}
-
-// emitScanCompleted / emitScanError 是 scan 结束事件的包装，保证 fileFound
-// 批量队列在结束前 flush 干净（否则用户最后几十条文件看不到）。所有 scan
-// 结束的代码统一走这俩 helper，不再直接 EventsEmit。
-func (a *App) emitScanCompleted(result any) {
-	a.ensureFileFoundBatcher().Flush()
-	wailsRuntime.EventsEmit(a.ctx, "scan:completed", result)
-}
-
-func (a *App) emitScanError(errMsg string) {
-	a.ensureFileFoundBatcher().Flush()
-	wailsRuntime.EventsEmit(a.ctx, "scan:error", errMsg)
 }

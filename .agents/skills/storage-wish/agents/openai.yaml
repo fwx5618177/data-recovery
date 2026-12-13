@@ -1,0 +1,4 @@
+interface:
+  display_name: "存储助手"
+  short_description: "用本地受限工具检索误删文件、分析容量与负载，审核后恢复或加密归档"
+  default_prompt: "请用 $storage-wish 解析我的存储需求，列出范围和证据，恢复文件或上传前先让我核对。"

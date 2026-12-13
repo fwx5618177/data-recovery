@@ -27,15 +27,21 @@ func writeFixtureAB(t *testing.T, dir string, password string, files map[string]
 	var tarBuf bytes.Buffer
 	tw := tar.NewWriter(&tarBuf)
 	for name, data := range files {
-		tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(data)), Typeflag: tar.TypeReg})
-		tw.Write(data)
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(data); err != nil {
+			t.Fatal(err)
+		}
 	}
 	tw.Close()
 
 	// 2) zlib 压缩
 	var zBuf bytes.Buffer
 	zw := zlib.NewWriter(&zBuf)
-	zw.Write(tarBuf.Bytes())
+	if _, err := zw.Write(tarBuf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
 	zw.Close()
 
 	// 3) AES-CBC 加密 master_key+IV
@@ -159,8 +165,12 @@ func TestSession_PlainTar(t *testing.T) {
 	// 写一个 不加密 + 不压缩 的最简 .ab
 	var tarBuf bytes.Buffer
 	tw := tar.NewWriter(&tarBuf)
-	tw.WriteHeader(&tar.Header{Name: "x.txt", Mode: 0o644, Size: 5, Typeflag: tar.TypeReg})
-	tw.Write([]byte("hello"))
+	if err := tw.WriteHeader(&tar.Header{Name: "x.txt", Mode: 0o644, Size: 5, Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
 	tw.Close()
 
 	header := "ANDROID BACKUP\n4\n0\nnone\n"
@@ -177,7 +187,9 @@ func TestSession_PlainTar(t *testing.T) {
 	defer b.Close()
 
 	var found ABEntry
-	b.EnumerateFiles(context.Background(), func(e ABEntry) { found = e })
+	if err := b.EnumerateFiles(context.Background(), func(e ABEntry) { found = e }); err != nil {
+		t.Fatal(err)
+	}
 	if found.Name != "x.txt" || found.Size != 5 {
 		t.Errorf("entry 错: %+v", found)
 	}

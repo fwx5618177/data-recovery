@@ -27,11 +27,12 @@ import (
 // DecryptedReader 把 [start, start+size) 区间里的密文按 sectorIndex 解密后
 // 暴露成偏移从 0 开始的虚拟磁盘。
 type DecryptedReader struct {
-	underlying  disk.DiskReader
-	cipher      SectorCipher
-	payloadOff  int64  // 密文起点（在 underlying 上的字节偏移）
-	payloadSize int64  // 解密后可见的总字节数（dynamic 时传 0 表示直到 underlying 末尾）
-	devicePath  string // 透传，便于上层提示"现在扫的是 unlocked-XXX"
+	underlying     disk.DiskReader
+	ownsUnderlying bool
+	cipher         SectorCipher
+	payloadOff     int64  // 密文起点（在 underlying 上的字节偏移）
+	payloadSize    int64  // 解密后可见的总字节数（dynamic 时传 0 表示直到 underlying 末尾）
+	devicePath     string // 透传，便于上层提示"现在扫的是 unlocked-XXX"
 	// sector_size：512 (LUKS1 / 老 LUKS2) 或 4096 (现代 LUKS2 + Advanced Format / NVMe)
 	// 由 cipher.SectorSize() 决定，与 SectorCipher 的 4K-aware 实现联动
 	sectorSize int
@@ -59,7 +60,7 @@ type DecryptedReaderConfig struct {
 }
 
 // NewDecryptedReader 构造一个解密视图 reader。
-// underlying 必须已经 Open()；本 reader 的 Open() / Close() 透传到底层。
+// underlying 必须已经 Open()；底层句柄仍归调用方管理。
 func NewDecryptedReader(cfg DecryptedReaderConfig) (*DecryptedReader, error) {
 	if cfg.Underlying == nil {
 		return nil, errors.New("DecryptedReader: underlying 为 nil")
@@ -115,8 +116,13 @@ func NewDecryptedReader(cfg DecryptedReaderConfig) (*DecryptedReader, error) {
 // Open / Close 透传 ——
 // 上层期望 DiskReader 是"自管理生命周期"的；这里我们不关闭 underlying（它的所有权
 // 在调用方，可能还要被别的代码用），只做 no-op。
-func (d *DecryptedReader) Open() error  { return nil }
-func (d *DecryptedReader) Close() error { return nil }
+func (d *DecryptedReader) Open() error { return nil }
+func (d *DecryptedReader) Close() error {
+	if d.ownsUnderlying {
+		return d.underlying.Close()
+	}
+	return nil
+}
 
 // Cancel 把"取消"信号透传给 underlying，让 Engine.Stop 能毒化 reader。
 //
@@ -236,3 +242,19 @@ func (d *DecryptedReader) ReadAt(buf []byte, offset int64) (int, error) {
 }
 
 var _ disk.DiskReader = (*DecryptedReader)(nil)
+
+// Reopen preserves the cipher and logical offsets but uses a new backing handle.
+// A scan's sector cache may contain stale bytes and must not be reused.
+func (r *DecryptedReader) Reopen() (disk.DiskReader, error) {
+	base, err := disk.OpenFresh(r.underlying)
+	if err != nil {
+		return nil, err
+	}
+	clone := *r
+	clone.underlying = base
+	clone.cache = nil
+	clone.ownsUnderlying = true
+	return &clone, nil
+}
+
+func (r *DecryptedReader) SourcePaths() []string { return disk.SourcePaths(r.underlying) }

@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>{{.ID}} · 磁盘读测报告</title>
+<style>
+@page {size:A4;margin:14mm 16mm}
+*{box-sizing:border-box}body{font:13px/1.55 "PingFang SC","Microsoft YaHei",sans-serif;color:#172f42;max-width:760px;margin:auto;padding:24px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+header,footer,.scale,.row{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
+header{font-weight:600;color:#167269;letter-spacing:1.6px;border-bottom:2px solid #167269;padding-bottom:8px}
+h1{font-weight:650;font-size:29px;letter-spacing:1px;line-height:1.25;margin:20px 0 5px}h2{font-size:16px;margin:19px 0 7px}p{margin:6px 0}
+small,footer,.scale{font-size:11px;color:#51697a}footer{margin-top:16px;border-top:1px solid #cad9de;padding-top:8px}
+.tag{font-size:15px;color:#076a60}.warn{color:#ad4417}.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:7px;margin:15px 0}
+.cards div{background:#eef5f5;padding:11px}b{font-weight:600}strong{display:block;font-size:23px;letter-spacing:-.5px}
+table{border-collapse:collapse;width:100%;font-size:12px}td,th{padding:4px 8px;text-align:right;border-bottom:1px solid #dce5e9}
+th{white-space:nowrap;background:#edf3f5;color:#35566b}td:first-child,th:first-child{text-align:left}
+.chart{height:108px;display:flex;align-items:flex-end;gap:2px;border-bottom:1px solid #78959e;background:repeating-linear-gradient(to top,transparent 0 26px,#e3ebee 26px 27px)}
+.chart i{background:#24857a;flex:1}.muted{font-size:12px;color:#455f71}.scale{margin-top:4px}
+.details{margin-top:32px}.details table{font-size:11px}.details tr{break-inside:avoid}.details td:nth-child(2),.details th:nth-child(2){text-align:left}
+@media print{body{padding:0;print-color-adjust:exact;-webkit-print-color-adjust:exact}body{line-height:1.42}td,th{padding:3px 8px}h2{margin:14px 0 6px}h1{margin-top:15px}.chart{height:96px}.cards{margin:12px 0}.details{break-before:page;margin-top:0}footer{margin-top:12px}}
+.map{display:grid;grid-template-columns:repeat(64,1fr);gap:1px;margin:12px 0}.map i{height:9px;background:#d9dfe0}.map .c0{background:#358372}.map .c1{background:#7cae97}.map .c2{background:#b8bb6c}.map .c3{background:#dfaa48}.map .c4{background:#d96b2c}.map .c5{background:#a9373c}
+.grade{padding:10px 14px;background:#edf3f5;border-left:3px solid #216e66;margin:13px 0;break-inside:avoid}.grade b{font-size:16px}.grade p{margin:2px 0}tr{break-inside:avoid}
+</style>
+<header><span>磁盘检测 &nbsp; / &nbsp; {{if eq .Options.Mode "random"}}随机读测{{else if eq .Options.Mode "deep"}}深度读测{{else if eq .Options.Mode "quick"}}快速读测{{else}}顺序读测{{end}}</span><span>{{.ID}}</span></header>
+<div class="row"><h1>{{if .IsDevice}}设备{{else}}镜像{{end}}读测报告</h1><b class="tag {{if or (not .FullRead) .Risk (index .Bins 4)}}warn{{end}}">{{.Summary}}</b></div>
+<p class="muted">{{.Source}} · {{.Platform}}<br>{{date .Started}} 至 {{date .Finished}}　用时 {{duration .Started .Finished}}</p>
+{{with .Health}}<p>型号 {{display .Model}}　序列号 {{display .Serial}}　固件 {{display .Firmware}}</p>{{end}}
+{{with .Error}}<p class="warn">{{.}}</p>{{end}}
+{{with .Assess}}<div class="grade"><b>{{.Level}}　{{.Action}}</b>{{range .Reasons}}<p>{{.}}</p>{{end}}{{range .Changes}}<p>{{.}}</p>{{end}}</div>{{end}}
+<div class="cards">
+<div>实际读取占比<strong>{{percent .Read .Size}}</strong></div>
+<div>错误块<strong>{{.Errors}}</strong></div>
+<div>慢块 ≥ 1 s<strong>{{index .Bins 4}}</strong></div>
+<div>平均 MB/s<strong>{{if .Duration}}{{decimal .Speed}}{{else}}—{{end}}</strong></div>
+</div>
+<p>总容量 {{.Size}} B　计划 {{.Planned}} B　已尝试 {{.Attempted}} B　实读 {{.Read}} B</p>
+<h2>01　读取延迟</h2>
+<table><thead><tr><th>单次读取耗时</th><th>块数</th><th>占已尝试块</th></tr></thead>
+{{range $i,$n:=.Bins}}<tr><td>{{label $i}}</td><td>{{$n}}</td><td>{{percent $n $.Blocks}}</td></tr>{{end}}
+<tr><td>错误或短读</td><td>{{.Errors}}</td><td>{{percent .Errors .Blocks}}</td></tr></table>
+<div class="row"><h2>02　分段吞吐率</h2>{{if .Duration}}<span>最低 {{decimal .Min}}　最高 {{decimal .Max}} MB/s</span>{{end}}</div>
+{{if .Duration}}<div class="chart">{{range $i,$v:=.Heights}}<i style="height:{{$v}}%" title="{{decimal (index $.Segments $i).Speed}} MB/s"></i>{{end}}</div>
+<div class="scale"><span>0 B</span><span>{{len .Segments}} 个区间 · 按读取顺序</span><span>{{.Attempted}} B</span></div>{{else}}尚无读测数据{{end}}
+<h2>03　SMART 与检测范围</h2>
+{{if .IsDevice}}
+<p>读测前　{{with .Before}}{{.Source}} · {{if .Available}}{{if .HasCriticalIssue}}风险{{else}}未报告异常{{end}}{{else}}不可用{{end}}{{else}}未查询{{end}}　
+读测后　{{with .After}}{{.Source}} · {{if .Available}}{{if .HasCriticalIssue}}风险{{else}}未报告异常{{end}}{{else}}不可用{{end}}{{else}}未查询{{end}}</p>
+<table><thead><tr><th>采集时间</th><th>通电 h</th><th>温度</th><th>重映射</th><th>待映射</th><th>不可校正</th><th>接口 CRC</th></tr></thead>
+<tr><td>读测前</td><td>{{metric .Before 9}}</td><td>{{metric .Before 194}}</td><td>{{metric .Before 5}}</td><td>{{metric .Before 197}}</td><td>{{metric .Before 198}}</td><td>{{metric .Before 199}}</td></tr>
+<tr><td>读测后</td><td>{{metric .After 9}}</td><td>{{metric .After 194}}</td><td>{{metric .After 5}}</td><td>{{metric .After 197}}</td><td>{{metric .After 198}}</td><td>{{metric .After 199}}</td></tr></table>
+<small>— 表示未获取。重映射与待映射按 ATA 属性计，NVMe 不可校正项取介质与数据完整性错误。</small>
+{{else}}<p>镜像没有硬件 SMART 数据。读测结果仅反映此文件与当前存储环境。</p>{{end}}
+<p class="muted">{{if and .IsDevice .Sector}}读取器扇区 {{.Sector}} B，{{end}}每块 {{.Options.BlockBytes}} B，末块按剩余长度读取。读超时 {{.Options.Timeout}}，累计 {{.Options.MaxErrors}} 个错误停止。{{if eq .Options.Mode "deep"}}复测结果单独记录。{{end}}只读检测，未补零。错误块单列，无法据此推断坏扇区数。</p>
+<p class="muted">速度为实读字节除以读取耗时，按十进制 MB/s 计，受缓存与接口影响。设备范围可能仅含分区。未执行写入测试，结果无法保证未来可靠性。</p>
+<footer><span>原始记录　result.json · 异常明细见原始批次 anomalies.jsonl</span><span>DATA RECOVERY　/　SURFACE V1</span></footer>
+<section class="details">
+<header><span>读测分析 &nbsp; / &nbsp; 范围与判定依据</span><span>{{.ID}}</span></header>
+{{with .Map}}<h2>04　各区间响应时间</h2>
+<div class="map">{{range .}}<i class="c{{.}}"></i>{{end}}</div>
+<small>按物理偏移排列，每格显示该区间已测块中最差的结果。深绿 &lt;25 ms，浅绿 &lt;100 ms，黄绿 &lt;250 ms，黄 &lt;1 s，橙 ≥1 s，红为读错，灰为未读。精确偏移见逐块记录。</small>{{end}}
+{{with .Grade}}<h2>05　验收规则</h2>
+<p>{{.Version}}　每轮 ≥1 s 慢块达 {{.Policy.ReviewSlow}} 个复检，达 {{.Policy.RejectSlow}} 个拒收。存在读错即拒收，达 {{.Policy.FailErrors}} 个标为 F。温度达 {{.Policy.ReviewTemp}} °C 或 NVMe 已用寿命达 {{.Policy.ReviewWear}}% 时复检。</p>
+<small>等级按保存的规则计算。A / B 为符合规则，C 需复检，D / F 不予验收，UNKNOWN 不作验收判断。已知异常优先。仅对可识别的完整设备给出合格等级。</small>{{end}}
+{{with .Health}}{{if .PercentageUsed}}<p>NVMe　已用寿命 {{.PercentageUsed}}% {{if .AvailableSpare}}· 可用备用空间 {{.AvailableSpare}}%{{end}} {{if .CriticalWarning}}· 关键警告 {{.CriticalWarning}}{{end}} {{if .MediaErrors}}· 介质错误 {{.MediaErrors}}{{end}}</p>{{end}}{{end}}
+{{if .PeakTemp}}<p>采集到的最高温度 {{.PeakTemp}} °C</p>{{end}}
+{{if .History}}<h2>多轮检测</h2><table><thead><tr><th>轮次</th><th>实际读取 B</th><th>速度 MB/s</th><th>错误</th><th>慢块</th><th>等级</th></tr></thead>
+{{range .History}}<tr><td>{{.Pass}}</td><td>{{.ReadBytes}}</td><td>{{decimal .Speed}}</td><td>{{.Errors}}</td><td>{{.Slow}}</td><td>{{.Grade}}</td></tr>{{end}}
+{{with .Round}}<tr><td>{{.Pass}}</td><td>{{.ReadBytes}}</td><td>{{decimal .Speed}}</td><td>{{.Errors}}</td><td>{{.Slow}}</td><td>{{.Grade}}</td></tr>{{end}}</table>{{end}}
+{{with .Alerts}}<h2>异常位置（最多 64 处）</h2><table><thead><tr><th>偏移 B</th><th>请求 B</th><th>实际 B</th><th>时间</th><th>错误</th></tr></thead>
+{{range .}}<tr><td>{{.Offset}}</td><td>{{.Requested}}</td><td>{{.ReadBytes}}</td><td>{{.Latency}}</td><td>{{.Error}}</td></tr>{{end}}</table>{{end}}
+{{with .Retests}}<h2>异常位置复测</h2><p>共 {{len .}} 个细分块，明细见 result.json 的 retests。复测不覆盖原始读错。</p>{{end}}
+{{with .Options.ResumeFrom}}<p>续扫断点 {{.}}，此前的逐块记录保留在原批次。</p>{{end}}
+<footer><span>所有等级仅适用于本次检测及其保存规则</span><span>DATA RECOVERY　/　ANALYSIS</span></footer></section>
+{{with .Health}}{{if .Attributes}}
+<section class="details"><header><span>SMART &nbsp; / &nbsp; ATA 属性</span><span>{{$.ID}}</span></header>
+<h2>{{if eq . $.After}}读测后{{else}}读测前{{end}}的属性明细</h2>
+<p class="muted">{{.Source}} · {{display .Model}} · {{display .Serial}}　阈值未获取时显示 —。原始值含义由厂商定义。</p>
+<table><thead><tr><th>ID</th><th>属性</th><th>当前</th><th>最差</th><th>阈值</th><th>原始值</th></tr></thead>
+{{range .Attributes}}<tr><td>{{.ID}}</td><td>{{attrName .}}</td><td>{{.Current}}</td><td>{{.Worst}}</td><td>{{if .Threshold}}{{.Threshold}}{{else}}—{{end}}</td><td>{{.Raw}}</td></tr>{{end}}</table>
+<footer><span>读测前后原始数据见 result.json</span><span>DATA RECOVERY　/　SMART</span></footer></section>
+{{end}}{{end}}</html>

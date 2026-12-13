@@ -17,9 +17,10 @@
 package ocr
 
 import (
+	"context"
 	"embed"
+	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -27,6 +28,9 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
+
+	"data-recovery/internal/safefile"
 )
 
 //go:embed assets/tessdata/*.traineddata
@@ -62,12 +66,23 @@ func CacheDir() (string, error) {
 			cacheDirErr = err
 			return
 		}
-		dir := filepath.Join(base, "data-recovery", "ocr")
-		if err := os.MkdirAll(filepath.Join(dir, "tessdata"), 0o755); err != nil {
-			cacheDirErr = fmt.Errorf("创建 OCR cache 目录失败: %w", err)
+		dir := base
+		if err := os.MkdirAll(base, 0700); err != nil {
+			cacheDirErr = err
 			return
 		}
-		cacheDirVal = dir
+		for _, name := range []string{"data-recovery", "ocr", "tessdata"} {
+			dir = filepath.Join(dir, name)
+			if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
+				cacheDirErr = err
+				return
+			}
+			if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
+				cacheDirErr = errors.New("OCR 缓存目录无效或含符号链接")
+				return
+			}
+		}
+		cacheDirVal = filepath.Dir(dir)
 	})
 	return cacheDirVal, cacheDirErr
 }
@@ -78,7 +93,13 @@ func TessdataDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(d, "tessdata"), nil
+	dir := filepath.Join(d, "tessdata")
+	for _, part := range []string{filepath.Dir(d), d, dir} {
+		if st, e := os.Lstat(part); e != nil || !st.IsDir() {
+			return "", errors.New("OCR 缓存目录变化或含链接")
+		}
+	}
+	return dir, nil
 }
 
 // EnsureBuiltinLangs 把内嵌的 eng / chi_sim traineddata 同步到 cache dir。
@@ -91,44 +112,39 @@ func EnsureBuiltinLangs() error {
 		return err
 	}
 	verPath := filepath.Join(tessdir, ".version")
-	curVer, _ := os.ReadFile(verPath)
+	curVer, _ := safefile.Read(verPath, 256)
 	versionMatches := strings.TrimSpace(string(curVer)) == cacheVersionMarker
 
 	for _, lang := range builtinLangs {
 		dst := filepath.Join(tessdir, lang+".traineddata")
-		if versionMatches {
-			if st, err := os.Stat(dst); err == nil && st.Size() > 1024 {
-				continue // 文件已存在且非占位 → 跳过
-			}
+		if versionMatches && languageInstalled(dst) {
+			continue
 		}
 		// 从 embed 复制
 		src, err := embeddedTessdata.Open("assets/tessdata/" + lang + ".traineddata")
 		if err != nil {
-			// embed 中没有这个文件（开发环境未跑 bundle 阶段），跳过 —— UI 自然
-			// 会引导用户手动下载 / 用 system tessdata。
-			continue
+			return err
 		}
-		out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		err = storeCache(dst, src, 1025)
+		_ = src.Close()
 		if err != nil {
-			src.Close()
-			return fmt.Errorf("写 %s.traineddata 到 cache: %w", lang, err)
+			return fmt.Errorf("写入 OCR 内置语言包 %s: %w", lang, err)
 		}
-		if _, err := io.Copy(out, src); err != nil {
-			out.Close()
-			src.Close()
-			return fmt.Errorf("复制 %s.traineddata: %w", lang, err)
-		}
-		out.Close()
-		src.Close()
 	}
-	_ = os.WriteFile(verPath, []byte(cacheVersionMarker), 0o644)
+	if !versionMatches {
+		return storeCache(verPath, strings.NewReader(cacheVersionMarker), 1)
+	}
 	return nil
 }
 
 // HasEmbeddedLang 这个语言代码的 traineddata 是不是 app 内嵌（vs 外部下载）。
 // UI 用来标记"内置 / 已下载"区别。
 func HasEmbeddedLang(lang string) bool {
-	_, err := embeddedTessdata.Open("assets/tessdata/" + lang + ".traineddata")
+	if !languageCode(lang) {
+		return false
+	}
+	// Windows and most macOS cache volumes are case-insensitive.
+	_, err := fs.Stat(embeddedTessdata, "assets/tessdata/"+strings.ToLower(lang)+".traineddata")
 	return err == nil
 }
 
@@ -157,7 +173,10 @@ func ListInstalledLangs() ([]string, error) {
 		if !strings.HasSuffix(name, ".traineddata") {
 			continue
 		}
-		langs = append(langs, strings.TrimSuffix(name, ".traineddata"))
+		code := strings.TrimSuffix(name, ".traineddata")
+		if languageCode(code) && languageInstalled(filepath.Join(tessdir, name)) {
+			langs = append(langs, code)
+		}
 	}
 	return langs, nil
 }
@@ -287,7 +306,9 @@ func QueryStatus() *Status {
 }
 
 func tesseractVersion(bin string) string {
-	cmd := exec.Command(bin, "--version")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "--version")
 	hideCmdWindow(cmd) // Windows: 不弹 console 窗口
 	out, err := cmd.CombinedOutput()
 	if err != nil {

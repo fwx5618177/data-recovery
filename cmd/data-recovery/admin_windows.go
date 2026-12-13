@@ -39,7 +39,7 @@ func isWindowsAdmin() bool {
 		adminLogger.Warn("无法分配 SID", "err", err)
 		return false
 	}
-	defer windows.FreeSid(sid)
+	defer func() { _ = windows.FreeSid(sid) }()
 
 	// 检查当前进程的 token 是否属于管理员组
 	token := windows.Token(0)

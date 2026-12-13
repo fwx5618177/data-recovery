@@ -35,7 +35,9 @@ func TestRAID6PQ_Roundtrip(t *testing.T) {
 	data := make([][]byte, n)
 	for i := range data {
 		data[i] = make([]byte, stripe)
-		rand.Read(data[i])
+		if _, err := rand.Read(data[i]); err != nil {
+			t.Fatal(err)
+		}
 	}
 	p, q := RAID6PQ(data)
 
@@ -63,7 +65,9 @@ func TestRAID6PQ_CrossCombinations(t *testing.T) {
 	data := make([][]byte, n)
 	for i := range data {
 		data[i] = make([]byte, stripe)
-		rand.Read(data[i])
+		if _, err := rand.Read(data[i]); err != nil {
+			t.Fatal(err)
+		}
 	}
 	orig := make([][]byte, n)
 	for i, d := range data {

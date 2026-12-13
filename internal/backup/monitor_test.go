@@ -1,15 +1,36 @@
 package backup
 
 import (
+	"encoding/base64"
+	"encoding/binary"
 	"runtime"
 	"strings"
 	"testing"
+	"unicode/utf16"
 )
+
+func scheduledAction(t *testing.T, script string) string {
+	t.Helper()
+	_, tail, ok := strings.Cut(script, "-EncodedCommand ")
+	if !ok {
+		t.Fatal("missing encoded action")
+	}
+	payload, _, _ := strings.Cut(tail, "'")
+	b, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil || len(b)%2 != 0 {
+		t.Fatal("bad action", err)
+	}
+	u := make([]uint16, len(b)/2)
+	for i := range u {
+		u[i] = binary.LittleEndian.Uint16(b[2*i:])
+	}
+	return string(utf16.Decode(u))
+}
 
 func TestGenerateInstallCommand_PerOS(t *testing.T) {
 	s := Schedule{
-		SourceDir: "/tmp/src",
-		DestDir:   "/tmp/dst",
+		SourceDir: t.TempDir(),
+		DestDir:   t.TempDir(),
 		HourOfDay: 3,
 		Frequency: "daily",
 	}
@@ -58,11 +79,12 @@ func TestBuildWindowsRegisterTaskPS_QuoteSafety(t *testing.T) {
 		t.Errorf("脚本不该回归到 schtasks（v2.8.29 之前的坑），实际：%s", script)
 	}
 
-	// 2. robocopy 路径必须正确出现在 -Argument 里
-	if !strings.Contains(script, `"C:\Program Files\My Data"`) {
+	// 2. Check the real child command after decoding the task argument.
+	action := scheduledAction(t, script)
+	if !strings.Contains(action, `$src='C:\Program Files\My Data'`) {
 		t.Errorf("源路径没正确放进 PowerShell 脚本：%s", script)
 	}
-	if !strings.Contains(script, `"D:\Backup Disk"`) {
+	if !strings.Contains(action, `$dst='D:\Backup Disk'`) {
 		t.Errorf("目标路径没正确放进 PowerShell 脚本：%s", script)
 	}
 
@@ -82,7 +104,7 @@ func TestBuildWindowsRegisterTaskPS_QuoteSafety(t *testing.T) {
 func TestBuildWindowsRegisterTaskPS_PathWithSingleQuote(t *testing.T) {
 	script := buildWindowsRegisterTaskPS(`C:\It's Mine`, `D:\Backup`, 2)
 	// PowerShell 单引号字符串里 ' → ''
-	if !strings.Contains(script, `'"C:\It''s Mine"`) {
+	if !strings.Contains(scheduledAction(t, script), `$src='C:\It''s Mine'`) {
 		t.Errorf("路径里的单引号必须双写成 ''，实际：%s", script)
 	}
 }

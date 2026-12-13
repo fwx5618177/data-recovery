@@ -2,6 +2,7 @@ package recovery
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"path/filepath"
 	"runtime"
@@ -221,15 +222,10 @@ func mftEntryToRecoveredFile(entry *ntfs.MFTEntry, boot *ntfs.BootSector, partit
 // 从缓存的 NTFS 恢复源中按 ID 查找对应条目，
 // 然后使用 WriteNTFSFile 按 DataRuns 读取。若缓存缺失则直接失败，
 // 不再回退到按 Offset 的 WriteFile——因为碎片化文件的后续段在那里会被忽略。
-func (e *Engine) recoverNTFSFile(file *types.RecoveredFile, outputPath string) error {
+func (e *Engine) recoverNTFSFile(writer *SafeWriter, file *types.RecoveredFile, outputPath string) error {
 	e.mu.RLock()
 	source, ok := e.ntfsSources[file.ID]
-	writer := e.writer
 	e.mu.RUnlock()
-
-	if writer == nil {
-		return fmt.Errorf("写入器未初始化")
-	}
 
 	if !ok || source.Entry == nil || source.Boot == nil {
 		return fmt.Errorf("NTFS 恢复源已丢失 (ID=%s)，请重新扫描后再恢复", file.ID)
@@ -443,14 +439,14 @@ func (e *Engine) scanNTFSPartition(
 
 	// 用 $UsnJrnl 找出"被删除文件的原文件名"清单 —— 即使 MFT entry 已被覆盖，
 	// USN journal 里仍保留删除事件 + 原名 + 时间戳。给用户作为"参考线索"输出。
-	usnDeletedNames := map[string]ntfs.DeletedFileEvent{} // FileName → event
+	usnDeletedNames := map[string]ntfs.DeletedFileEvent{} // Stable event ID → event
 	e.mu.RLock()
 	rdr := e.reader
 	e.mu.RUnlock()
 	if events, _ := ntfs.ScanDeletedFileNames(rdr, boot, allEntries, 64*1024*1024); len(events) > 0 {
 		logger.Info("USN journal 找回删除文件名", "count", len(events), "partition", partitionLabel)
 		for _, ev := range events {
-			usnDeletedNames[ev.FileName] = ev
+			usnDeletedNames[usnHintID(partition.Offset, ev)] = ev
 		}
 	}
 
@@ -493,14 +489,14 @@ func (e *Engine) scanNTFSPartition(
 	for _, f := range files {
 		mftSeenNames[f.FileName] = true
 	}
-	for _, ev := range usnDeletedNames {
+	for id, ev := range usnDeletedNames {
 		if mftSeenNames[ev.FileName] {
 			continue
 		}
 		// 这种条目无法直接恢复（没数据 run），但用户可以在 carved 文件里按"原名"找
 		// 配对（比如 carved 文件 file042.heic 大小匹配 IMG_3492.HEIC 的某次删除时间）
 		hint := &types.RecoveredFile{
-			ID:            fmt.Sprintf("usn_%d_%d", partition.Offset, ev.MFTEntry),
+			ID:            id,
 			Source:        "ntfs-usn-hint",
 			FileName:      ev.FileName,
 			Extension:     strings.ToLower(strings.TrimPrefix(filepath.Ext(ev.FileName), ".")),
@@ -619,21 +615,9 @@ func formatElapsed(seconds float64) string {
 	return fmt.Sprintf("%dh%02dm", h, m)
 }
 
-// openPreviewReader 为 ReadFilePreview 开一个短生命周期的 reader。
-//
-// 必须包 TimeoutReader：否则 preview 去读一个 bad sector 时，Windows 驱动层的
-// ReadFile 会在内核 queue 里无限 hang（见 internal/disk/timeout.go 的说明），
-// preview goroutine 永远不返回，前端用户体验就是"卡死"。扫描 reader 在
-// engine.runScan 里用了 Resilient+Timeout，preview 路径历史上漏掉了这层包装。
-//
-// 这里刻意不用 ResilientReader —— preview 是 UX 路径，bad sector 应该 fail-fast
-// 让用户看到"预览超时/失败"，而不是静默返回一张 zero-fill 的花屏图。
-// 3s/read + 5s Open 的组合对绝大多数健康盘都够，对坏盘也不会让用户等太久。
-func openPreviewReader(devicePath string) (disk.DiskReader, error) {
-	base := disk.NewReader(devicePath)
-	reader := disk.NewTimeoutReader(base, 3*time.Second)
-	if err := disk.OpenWithTimeout(reader, 5*time.Second); err != nil {
-		return nil, err
-	}
-	return reader, nil
+// MFT slots may be reused. V3 references are opaque and have no MFT number.
+func usnHintID(partition int64, ev ntfs.DeletedFileEvent) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%d/%d/%d/%s/%s/%s/%s", ev.Version, ev.MFTEntry, ev.ParentMFT, ev.FileID128, ev.ParentID128, ev.DeletedAt.UTC().Format(time.RFC3339Nano), ev.FileName)
+	return fmt.Sprintf("usn_%d_%x", partition, h.Sum(nil)[:16])
 }

@@ -471,7 +471,7 @@ func TestApplyTimestamps_NTFSRestoresModTime(t *testing.T) {
 		Source:       "ntfs",
 		ModifiedTime: &wantMTime,
 	}
-	applyTimestamps(path, file)
+	applyTimestamps(os.Chtimes, path, file)
 
 	info, err := os.Stat(path)
 	if err != nil {
@@ -494,7 +494,7 @@ func TestApplyTimestamps_CarverIsNoOp(t *testing.T) {
 		Source:       "carver",
 		ModifiedTime: &future,
 	}
-	applyTimestamps(path, file)
+	applyTimestamps(os.Chtimes, path, file)
 
 	after, err := os.Stat(path)
 	if err != nil {
@@ -512,7 +512,7 @@ func TestApplyTimestamps_NilTimesNoop(t *testing.T) {
 
 	// NTFS 但没有时间戳——不应 panic 也不应改动
 	file := &types.RecoveredFile{Source: "ntfs"}
-	applyTimestamps(path, file)
+	applyTimestamps(os.Chtimes, path, file)
 
 	after, _ := os.Stat(path)
 	if !after.ModTime().Equal(before.ModTime()) {
@@ -773,5 +773,22 @@ func TestGenerateOutputPath_ConflictResolution(t *testing.T) {
 	}
 	if !strings.Contains(filepath.Base(second), "_1") {
 		t.Errorf("冲突解决应追加 _N 后缀，实际 %s", filepath.Base(second))
+	}
+}
+
+func TestGenerateOutputPathPreservesSource(t *testing.T) {
+	base := t.TempDir()
+	writer := NewSafeWriter(nil, base)
+	file := &types.RecoveredFile{FileName: "report.xlsx", Extension: "xlsx", IsValid: true, Confidence: 1}
+	for _, source := range []string{"fat", "exfat", "apfs", "ext", "hfsplus", "btrfs", "smb", "ios", "carver"} {
+		file.Source = source
+		path, err := writer.GenerateOutputPath(file, base)
+		if err != nil || !strings.HasPrefix(path, filepath.Join(base, source)+string(filepath.Separator)) {
+			t.Fatal(path, err)
+		}
+	}
+	file.Source = "../escape"
+	if _, err := writer.GenerateOutputPath(file, base); err == nil {
+		t.Fatal("interpreted unknown source as a path")
 	}
 }

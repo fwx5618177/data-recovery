@@ -3,6 +3,18 @@
 > 最后更新: v2.8.47 (2026-05-21)
 > 维护说明：PM / 测试 / 客服按这份清单去逐项验证，下方"完成度"列定义了对应预期。
 
+## 工作区验收范围
+
+下列能力尚需随正式签名版本做平台和实盘验收。旧版发行记录另见下表。
+
+| 功能 | 入口 | 验收重点 |
+| --- | --- | --- |
+| 原生扫盘、定级、续扫、PDF | 首页“扫盘与定级”、[CLI 与 MCP](../DISK-SURFACE.md) | 任务 ID、原始日志、SMART 与等级，分开核查批次完成和单盘验收 |
+| 专业软件资料 | [指定窗口采集](../DISK-CAPTURE.md)、[导入](../DISK-IMPORT.md) | 不伪造截图，原始导入用 `surface-verify`，原生批次用 [`surface-audit`](../NATIVE-AUDIT.md) |
+| 误删文件复核 | 首页“存储助手”、[正文检索](../CONTENT-SEARCH.md) | 同名 ID、多种文本及 Office 格式、按已选项恢复 |
+| 观测与扩容 | [存储助手](../WISH.md) | 元数据盘点、定时观测、增长估算、可选商品报价 |
+| 冷归档与还原 | [归档](../STORAGE-ARCHIVE.md)、[三云操作](../CLOUD-PUBLISH.md) | 三片或任意两片还原、发布复读、密文取回及独立审批 |
+
 ## 本次发版核对（v2.8.43 → v2.8.47 累计）
 
 | 项 | 状态 | 备注 |
@@ -89,7 +101,7 @@
 | 功能 | 完成度 | 说明 |
 |------|------|------|
 | Ed25519 签名取证证据 | 🟢 GA | 离线密钥，仅内存；每次恢复签 manifest.json |
-| RFC 3161 时间戳 | 🟡 Beta | 默认走 freeTSA；网络不可用时降级仅签名 |
+| RFC 3161 时间戳 | 🟡 Beta | 桌面端默认本地签名，可用 DATA_RECOVERY_TSA_URL 指定 HTTPS 服务，取证包附 OpenSSL 校验脚本 |
 | HTML 取证报告 | 🟢 GA | 含 hash 链 + 操作员 + 时间戳；浏览器可打开验证 |
 | Evidence Bundle (zip) | 🟢 GA | 一键打包 manifest + signature + 报告 + 输入清单 |
 | DFXML 标准取证报告 | 🟡 Beta | NIST 模式，但 schema v1.3 部分扩展字段未填 |
@@ -190,7 +202,7 @@ PM 按这 6 个场景跑一遍即可签收：
 | 1 | 旧 NTFS / exFAT 移动盘"格式化后扫描" | 发现 ≥ 50% 用户文件 | ⬜ 待 PM 验 |
 | 2 | BitLocker recovery key 解锁 + 扫描 | 成功列出明文卷文件 | ⬜ 待 PM 验 |
 | 3 | 多盘并行扫描，期间点取消 | < 2s 内全部停止 IO | ⬜ 待 PM 验 |
-| 4 | 跑一次恢复 → 检查 outputDir | 自动生成 `manifest.json` + `.sig` + `report.html` + `evidence.zip` | ⬜ 待 PM 验 |
+| 4 | 跑一次恢复 → 检查 outputDir | 恢复清单写入输出目录，独立 `evidence-*/` 下有 `custody.signed.json`、`evidence_report.html` 和 `evidence.zip` | ⬜ 待 PM 验 |
 | 5 | 1TB SATA 盘深度扫描 | 4-8 小时完成；扫描中速度 ≥ 几十 MB/s | ⬜ 待 PM 验 |
 | 6 | Win11 / macOS Sonoma+ / Ubuntu 22.04 各装一次 | 包都能启动 + 选盘 + 扫描 + 恢复 | ⬜ 待 PM 验 |
 

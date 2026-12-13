@@ -10,6 +10,7 @@ import (
 
 	"data-recovery/internal/dedup"
 	"data-recovery/internal/forensics"
+	"data-recovery/internal/imagefile"
 	"data-recovery/internal/recovery"
 	"data-recovery/internal/types"
 	"data-recovery/internal/updater"
@@ -37,7 +38,7 @@ func (a *App) FindDuplicateImages(outputDir string, threshold int) ([][]string, 
 	a.dedupMu.Unlock()
 	defer func() {
 		a.dedupMu.Lock()
-		if a.dedupCancel != nil {
+		if ctx.Err() == nil {
 			// 自然结束：清空状态，Cancel 已无效
 			a.dedupCancel = nil
 		}
@@ -48,27 +49,18 @@ func (a *App) FindDuplicateImages(outputDir string, threshold int) ([][]string, 
 	// 收集 outputDir 下所有图片文件
 	var paths []string
 	var hashes []dedup.AverageHash
-	err := filepath.Walk(outputDir, func(p string, info os.FileInfo, err error) error {
-		// 用户取消 → 立刻退出 Walk
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil || info.IsDir() {
-			return nil
-		}
+	err := imagefile.Walk(ctx, outputDir, a.headless, func(p string) error {
 		ext := strings.ToLower(filepath.Ext(p))
 		if ext != ".jpg" && ext != ".jpeg" && ext != ".png" && ext != ".gif" {
 			return nil
 		}
-		// #nosec G122 — 用户自己的恢复输出目录不存在 TOCTOU 威胁场景
-		f, err := os.Open(p)
+		raw, err := imagefile.Read(ctx, p)
 		if err != nil {
-			return nil
+			return err
 		}
-		defer f.Close()
-		h, err := dedup.ComputeAverageHash(f)
+		h, err := dedup.AverageHashBytes(ctx, raw)
 		if err != nil {
-			return nil // 解码失败跳过，不阻塞整体
+			return err
 		}
 		paths = append(paths, p)
 		hashes = append(hashes, h)
@@ -84,9 +76,15 @@ func (a *App) FindDuplicateImages(outputDir string, threshold int) ([][]string, 
 	if ctx.Err() != nil {
 		return nil, fmt.Errorf("查重已取消")
 	}
-	groups := dedup.SimilarityGroup(hashes, threshold)
+	groups, err := dedup.SimilarityGroupContext(ctx, hashes, threshold)
+	if err != nil {
+		return nil, fmt.Errorf("查重已取消: %w", err)
+	}
 	out := make([][]string, 0, len(groups))
 	for _, g := range groups {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		row := make([]string, 0, len(g))
 		for _, idx := range g {
 			row = append(row, paths[idx])
@@ -116,7 +114,9 @@ func (a *App) CancelFindDuplicateImages() {
 // 返空切片 → 写 0 字节文件。现在 BuildTimeline 给无时间戳的文件兜底写 "found"
 // 事件；同时这里加防御：如果走到最后 events 仍是空，明确报错告诉用户原因。
 func (a *App) ExportTimeline(outputDir, format string) (string, error) {
+	a.scanSnapshotMu.Lock()
 	scanFiles := a.scanFiles
+	a.scanSnapshotMu.Unlock()
 	recoveryFiles := a.engine.GetLastRecoveryResult()
 	if len(scanFiles) == 0 && len(recoveryFiles) == 0 {
 		return "", fmt.Errorf("没有可导出的内容 —— 先做一次扫描或恢复再导时间线")
@@ -161,7 +161,7 @@ func writeTimelineFile(outputDir, format string, events []forensics.TimelineEven
 		ext = ".body"
 	}
 	filename = filepath.Join(outputDir, "timeline-"+time.Now().Format("20060102-150405")+ext)
-	f, err := os.Create(filename)
+	f, err := os.OpenFile(filename, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return "", err
 	}
@@ -181,7 +181,12 @@ func writeTimelineFile(outputDir, format string, events []forensics.TimelineEven
 
 // ExportDFXML 取证标准 XML 报告
 func (a *App) ExportDFXML(outputDir string) (string, error) {
+	a.mu.Lock()
+	driveLabel := a.currentDrive.Path
+	a.scanSnapshotMu.Lock()
 	files := a.scanFiles
+	a.scanSnapshotMu.Unlock()
+	a.mu.Unlock()
 	if len(files) == 0 {
 		return "", fmt.Errorf("尚无扫描结果可导出")
 	}
@@ -200,9 +205,6 @@ func (a *App) ExportDFXML(outputDir string) (string, error) {
 	defer f.Close()
 
 	// 给 DFXML 加上 source —— 取证场景下"数据来自哪块盘"必须在报告里
-	a.mu.Lock()
-	driveLabel := a.currentDrive.Path
-	a.mu.Unlock()
 	source := &forensics.SourceInfo{
 		ImageFilename: driveLabel,
 		SectorSize:    512,

@@ -46,8 +46,12 @@ func TestFileVault_XTS256_RoundTrip(t *testing.T) {
 	pt := make([]byte, 4096)
 	ct := make([]byte, 4096)
 	pt2 := make([]byte, 4096)
-	c.EncryptSector(ct, pt, 7)
-	c.DecryptSector(pt2, ct, 7)
+	if err := c.EncryptSector(ct, pt, 7); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.DecryptSector(pt2, ct, 7); err != nil {
+		t.Fatal(err)
+	}
 	if !bytes.Equal(pt2, pt) {
 		t.Error("XTS-256 round-trip 失败")
 	}

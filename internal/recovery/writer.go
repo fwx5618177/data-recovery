@@ -2,8 +2,8 @@ package recovery
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
+	"data-recovery/internal/android"
 	"data-recovery/internal/btrfs"
 	"data-recovery/internal/disk"
 	"data-recovery/internal/exfat"
@@ -38,9 +39,14 @@ const LowConfidenceThreshold = 0.5
 
 // SafeWriter 安全文件写入器 — 确保恢复的文件正确写入磁盘
 type SafeWriter struct {
-	reader    disk.DiskReader
-	outputDir string
-	bufSize   int // 写入缓冲大小，默认 4MB
+	root       *os.Root
+	archive    *android.EntryStream
+	ctx        context.Context
+	preview    io.Writer
+	seenHashes map[string]string
+	reader     disk.DiskReader
+	outputDir  string
+	bufSize    int // 写入缓冲大小，默认 4MB
 
 	// sigDB 用于写入前的 magic-bytes 复查，保证扩展名与内容一致
 	sigDB *signature.SignatureDB
@@ -50,7 +56,7 @@ type SafeWriter struct {
 	batchCounter map[string]int
 }
 
-// PartialWriteError 表示文件已导出，但仅恢复了部分内容。
+// PartialWriteError 表示数据不足，临时文件将被丢弃，目标路径不受影响。
 type PartialWriteError struct {
 	OutputPath string
 	Expected   int64
@@ -77,130 +83,28 @@ func NewSafeWriter(reader disk.DiskReader, outputDir string) *SafeWriter {
 	}
 }
 
-// WriteFile 安全写入恢复的文件（基于偏移量的通用方式）
-//
-// 流程:
-//  1. 创建目标目录
-//  2. 创建临时文件 (.tmp)
-//  3. 分块从磁盘读取数据并写入，同时计算 SHA256
-//  4. 验证写入大小
-//  5. 重命名临时文件为目标文件
-//  6. 重新读取目标文件计算 SHA256，与写入时的对比
-//  7. 校验失败则删除文件并返回错误
-func (w *SafeWriter) WriteFile(file *types.RecoveredFile, outputPath string) error {
-	if file == nil {
-		return fmt.Errorf("文件信息为空")
+// WriteFile 写出按特征识别的连续文件。首段通过签名检查后才开始写入。
+func (w *SafeWriter) WriteFile(file *types.RecoveredFile, path string) error {
+	if file == nil || file.Size <= 0 || file.Offset < 0 || w.reader == nil {
+		return fmt.Errorf("雕刻文件或读取器无效")
 	}
-	if file.Size <= 0 {
-		return fmt.Errorf("文件大小无效: %d", file.Size)
-	}
-
-	// 1. 创建目标目录
-	dir := filepath.Dir(outputPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("创建目录失败 [%s]: %w", dir, err)
-	}
-
-	// 2. 创建临时文件
-	tmpPath := outputPath + ".tmp"
-	tmpFile, err := os.Create(tmpPath)
-	if err != nil {
-		return fmt.Errorf("创建临时文件失败 [%s]: %w", tmpPath, err)
-	}
-
-	// 确保异常退出时清理临时文件
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			tmpFile.Close()
-			os.Remove(tmpPath)
+	return w.output(file, path, file.Size, func(out io.Writer) error {
+		buf := make([]byte, min(file.Size, int64(w.bufSize)))
+		n, err := w.reader.ReadAt(buf, file.Offset)
+		if err != nil && !(err == io.EOF && n == len(buf)) {
+			return err
 		}
-	}()
-
-	// 3. 分块从磁盘读取数据并写入，同时计算 SHA256
-	writeHasher := sha256.New()
-	buf := make([]byte, w.bufSize)
-	remaining := file.Size
-	currentOffset := file.Offset
-	totalWritten := int64(0)
-	headVerified := false
-
-	for remaining > 0 {
-		readSize := int64(w.bufSize)
-		if readSize > remaining {
-			readSize = remaining
+		if n != len(buf) {
+			return io.ErrUnexpectedEOF
 		}
-
-		n, err := w.reader.ReadAt(buf[:readSize], currentOffset)
-		if err != nil && n == 0 {
-			return fmt.Errorf("读取磁盘数据失败 (偏移: %d, 大小: %d): %w", currentOffset, readSize, err)
+		if err := w.verifyMagicBytes(file, buf); err != nil {
+			return err
 		}
-
-		// 写入前的首块 magic-bytes 复查：与声明扩展名不一致立即拒写，
-		// 避免把误报的数据片段落地成错误格式文件
-		if !headVerified {
-			if verr := w.verifyMagicBytes(file, buf[:n]); verr != nil {
-				return fmt.Errorf("写入前内容校验失败: %w", verr)
-			}
-			headVerified = true
+		if _, err := out.Write(buf); err != nil {
+			return err
 		}
-
-		// 写入临时文件
-		written, err := tmpFile.Write(buf[:n])
-		if err != nil {
-			return fmt.Errorf("写入临时文件失败: %w", err)
-		}
-
-		// 同时更新 SHA256
-		writeHasher.Write(buf[:n])
-
-		totalWritten += int64(written)
-		currentOffset += int64(n)
-		remaining -= int64(n)
-	}
-
-	// 刷新并关闭临时文件
-	if err := tmpFile.Sync(); err != nil {
-		return fmt.Errorf("刷新临时文件失败: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("关闭临时文件失败: %w", err)
-	}
-
-	// 4. 验证写入大小
-	if totalWritten != file.Size {
-		return fmt.Errorf("写入大小不匹配: 期望 %d 字节, 实际 %d 字节", file.Size, totalWritten)
-	}
-
-	writeSHA := writeHasher.Sum(nil)
-
-	// 5. 重命名临时文件为目标文件
-	if err := os.Rename(tmpPath, outputPath); err != nil {
-		return fmt.Errorf("重命名临时文件失败 [%s -> %s]: %w", tmpPath, outputPath, err)
-	}
-	cleanupTmp = false // 重命名成功，不再需要清理临时文件
-
-	// 6. 重新读取目标文件计算 SHA256 验证数据完整性
-	verifySHA, err := fileSHA256(outputPath)
-	if err != nil {
-		os.Remove(outputPath)
-		return fmt.Errorf("验证文件 SHA256 失败: %w", err)
-	}
-
-	// 7. 对比 SHA256
-	if !sha256Equal(writeSHA, verifySHA) {
-		os.Remove(outputPath)
-		return fmt.Errorf("SHA256 校验失败: 写入=%x, 验证=%x — 数据可能损坏", writeSHA, verifySHA)
-	}
-
-	// 回填 SHA256 以供 manifest 导出与跨源去重使用
-	file.SHA256 = hex.EncodeToString(writeSHA)
-
-	logger.Info("文件写入成功",
-		"path", outputPath,
-		"size", types.FormatSize(totalWritten),
-		"sha256_prefix", fmt.Sprintf("%x", writeSHA[:8]))
-	return nil
+		return streamRange(out, w.reader, file.Offset+int64(n), file.Size-int64(n), false, buf)
+	})
 }
 
 // WriteNTFSFile 使用 NTFS MFT 条目的 DataRuns 恢复文件
@@ -219,7 +123,11 @@ func (w *SafeWriter) WriteNTFSFile(
 	}
 
 	if entry.IsResident && len(entry.ResidentData) > 0 {
-		return w.writeResidentFile(file, entry.ResidentData, outputPath)
+		data := entry.ResidentData
+		if file.Size > 0 && file.Size < int64(len(data)) {
+			data = data[:file.Size]
+		}
+		return w.writeBytes(file, outputPath, data, file.Size)
 	}
 
 	if len(entry.DataRuns) == 0 {
@@ -234,154 +142,29 @@ func (w *SafeWriter) WriteNTFSFile(
 		return w.writeCompressedNTFSFile(file, entry, boot, partitionOffset, outputPath)
 	}
 
-	// 创建目标目录
-	dir := filepath.Dir(outputPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("创建目录失败 [%s]: %w", dir, err)
-	}
-
-	// 创建临时文件
-	tmpPath := outputPath + ".tmp"
-	tmpFile, err := os.Create(tmpPath)
-	if err != nil {
-		return fmt.Errorf("创建临时文件失败 [%s]: %w", tmpPath, err)
-	}
-
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			tmpFile.Close()
-			os.Remove(tmpPath)
-		}
-	}()
-
-	writeHasher := sha256.New()
-	buf := make([]byte, w.bufSize)
-	zeroBuf := make([]byte, w.bufSize)
-	totalWritten := int64(0)
 	bytesPerCluster := int64(boot.BytesPerSector) * int64(boot.SectorsPerCluster)
-
-	// 遍历 DataRuns，从每个 run 读取数据
-	for _, run := range entry.DataRuns {
-		runLength := run.ClusterCount * bytesPerCluster
-
-		// 如果已经写够了，停止（文件大小可能小于所有 run 的总大小）
-		remaining := file.Size - totalWritten
-		if remaining <= 0 {
-			break
-		}
-		if runLength > remaining {
-			runLength = remaining
-		}
-
-		// 稀疏段：写零而不是读磁盘（ClusterOffset 对真实数据无意义）
-		if run.Sparse {
-			runRemaining := runLength
-			for runRemaining > 0 {
-				writeSize := int64(w.bufSize)
-				if writeSize > runRemaining {
-					writeSize = runRemaining
-				}
-				written, err := tmpFile.Write(zeroBuf[:writeSize])
-				if err != nil {
-					return fmt.Errorf("写入稀疏段失败: %w", err)
-				}
-				writeHasher.Write(zeroBuf[:writeSize])
-				totalWritten += int64(written)
-				runRemaining -= int64(written)
+	if bytesPerCluster <= 0 || file.Size <= 0 {
+		return fmt.Errorf("NTFS 文件长度或簇大小无效")
+	}
+	return w.output(file, outputPath, file.Size, func(out io.Writer) error {
+		buf := make([]byte, min(file.Size, int64(w.bufSize)))
+		remaining := file.Size
+		for _, run := range entry.DataRuns {
+			if remaining == 0 {
+				break
 			}
-			continue
-		}
-
-		// 计算此 run 在磁盘上的绝对偏移
-		runOffset := partitionOffset + run.ClusterOffset*bytesPerCluster
-
-		// 分块读取此 run 的数据
-		runRemaining := runLength
-		runCurrentOffset := runOffset
-
-		for runRemaining > 0 {
-			readSize := int64(w.bufSize)
-			if readSize > runRemaining {
-				readSize = runRemaining
+			length := min(run.ClusterCount*bytesPerCluster, remaining)
+			offset := partitionOffset + run.ClusterOffset*bytesPerCluster
+			if run.Sparse {
+				offset = 0
 			}
-
-			n, err := w.reader.ReadAt(buf[:readSize], runCurrentOffset)
-			if err != nil && n == 0 {
-				return fmt.Errorf("读取 DataRun 数据失败 (偏移: %d): %w", runCurrentOffset, err)
+			if err := streamRange(out, w.reader, offset, length, run.Sparse, buf); err != nil {
+				return fmt.Errorf("NTFS DataRun: %w", err)
 			}
-
-			written, err := tmpFile.Write(buf[:n])
-			if err != nil {
-				return fmt.Errorf("写入临时文件失败: %w", err)
-			}
-
-			writeHasher.Write(buf[:n])
-
-			totalWritten += int64(written)
-			runCurrentOffset += int64(n)
-			runRemaining -= int64(n)
+			remaining -= length
 		}
-	}
-
-	// 刷新并关闭临时文件
-	if err := tmpFile.Sync(); err != nil {
-		return fmt.Errorf("刷新临时文件失败: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("关闭临时文件失败: %w", err)
-	}
-
-	// 验证写入大小
-	sizeMismatch := totalWritten != file.Size
-	if sizeMismatch {
-		logger.Warn("NTFS 文件大小不完全匹配(可能 DataRun 不完整)",
-			"expected", file.Size, "actual", totalWritten)
-	}
-
-	writeSHA := writeHasher.Sum(nil)
-
-	// 重命名临时文件为目标文件
-	if err := os.Rename(tmpPath, outputPath); err != nil {
-		return fmt.Errorf("重命名临时文件失败: %w", err)
-	}
-	cleanupTmp = false
-
-	// SHA256 验证
-	verifySHA, err := fileSHA256(outputPath)
-	if err != nil {
-		os.Remove(outputPath)
-		return fmt.Errorf("验证文件 SHA256 失败: %w", err)
-	}
-
-	if !sha256Equal(writeSHA, verifySHA) {
-		os.Remove(outputPath)
-		return fmt.Errorf("NTFS 文件 SHA256 校验失败: 写入=%x, 验证=%x", writeSHA, verifySHA)
-	}
-
-	// 部分写入不登记 SHA256 / 不恢复时间戳——调用方会删除这个不完整文件
-	if sizeMismatch {
-		logger.Warn("NTFS 文件部分写入，返回 PartialWriteError",
-			"path", outputPath,
-			"expected", file.Size,
-			"actual", totalWritten)
-		return &PartialWriteError{
-			OutputPath: outputPath,
-			Expected:   file.Size,
-			Written:    totalWritten,
-		}
-	}
-
-	// 回填 SHA256 并恢复 MFT 中记录的时间戳
-	file.SHA256 = hex.EncodeToString(writeSHA)
-	applyTimestamps(outputPath, file)
-
-	logger.Info("NTFS 文件写入成功",
-		"path", outputPath,
-		"size", types.FormatSize(totalWritten),
-		"sha256_prefix", fmt.Sprintf("%x", writeSHA[:8]))
-
-	return nil
+		return nil
+	})
 }
 
 // GenerateOutputPath 生成输出文件路径。
@@ -390,7 +173,7 @@ func (w *SafeWriter) WriteNTFSFile(
 //
 //	<baseDir>/
 //	├── ntfs/<原路径>/<原名>.<原扩展名>          // 元数据驱动恢复，保留目录树与时间戳
-//	└── carver/
+//	└── <来源>/                                  // 如 fat、exfat、carver
 //	    ├── <category>/batch_NNN/<name>.<ext>    // 正常置信度
 //	    └── _low_confidence/<category>/batch_NNN/<name>.<ext>
 //
@@ -400,13 +183,21 @@ func (w *SafeWriter) GenerateOutputPath(file *types.RecoveredFile, baseDir strin
 		return "", fmt.Errorf("文件信息为空")
 	}
 
-	if file.Source == "ntfs" {
+	// The source is part of the provenance. Never route FAT, ext or other
+	// metadata-derived files through the signature-only "carver" folder.
+	switch file.Source {
+	case "ntfs":
 		return resolveConflict(filepath.Join(baseDir, "ntfs", buildNTFSRelativePath(file))), nil
+	case "carver", "fat", "exfat", "ext", "apfs", "hfsplus", "btrfs":
+	default:
+		if !isFileSource(file.Source) {
+			return "", fmt.Errorf("来源 %q 不支持恢复", file.Source)
+		}
 	}
 
 	// carver 分支：没有合法扩展名就拒绝写出，避免 .bin 等垃圾文件
 	ext := strings.ToLower(strings.TrimSpace(file.Extension))
-	if ext == "" {
+	if ext == "" && file.Source == "carver" {
 		return "", fmt.Errorf("雕刻来源文件缺少扩展名，拒绝落地: id=%s offset=0x%x", file.ID, file.Offset)
 	}
 
@@ -423,15 +214,16 @@ func (w *SafeWriter) GenerateOutputPath(file *types.RecoveredFile, baseDir strin
 		confBucket = "low"
 	}
 
+	fileName = sanitizeFilename(fileName)
 	cat := categoryToDir(file.Category)
-	batchNo := w.nextBatchNo(confBucket, cat)
+	batchNo := w.nextBatchNo(file.Source+"/"+confBucket, cat)
 	batchDir := fmt.Sprintf("batch_%03d", batchNo)
 
 	var fullPath string
 	if confBucket == "low" {
-		fullPath = filepath.Join(baseDir, "carver", "_low_confidence", cat, batchDir, fileName)
+		fullPath = filepath.Join(baseDir, file.Source, "_low_confidence", cat, batchDir, fileName)
 	} else {
-		fullPath = filepath.Join(baseDir, "carver", cat, batchDir, fileName)
+		fullPath = filepath.Join(baseDir, file.Source, cat, batchDir, fileName)
 	}
 
 	return resolveConflict(fullPath), nil
@@ -454,145 +246,43 @@ func (w *SafeWriter) nextBatchNo(confBucket, cat string) int {
 	return batchNo
 }
 
-// WriteEXFATFile 按给定的 cluster 列表恢复 exFAT 文件。
-//
-// 调用方（engine）负责决定 cluster 列表：
-//   - 连续文件（NoFatChain=1）：直接 [firstCluster, firstCluster+1, ...]
-//   - 碎片文件（NoFatChain=0）：走 FAT 链（见 exfat.FollowFATChain）
-//
-// 写入流程和 WriteNTFSFile 对称：
-//  1. 每簇从磁盘读取，写入临时文件 + 累计 SHA256
-//  2. 最后一簇按 file.Size 裁剪
-//  3. fsync + rename + SHA256 二次校验
-//  4. 成功时回填 file.SHA256 + applyTimestamps
-func (w *SafeWriter) WriteEXFATFile(
-	file *types.RecoveredFile,
-	clusters []uint32,
-	boot *exfat.BootSector,
-	partitionOffset int64,
-	outputPath string,
-) error {
-	if file == nil || boot == nil {
-		return fmt.Errorf("参数无效: file=%v boot=%v", file != nil, boot != nil)
+// WriteEXFATFile 按簇列表写出文件，最后一个簇裁剪到原文件长度。
+func (w *SafeWriter) WriteEXFATFile(file *types.RecoveredFile, clusters []uint32, boot *exfat.BootSector, base int64, path string) error {
+	if boot == nil {
+		return fmt.Errorf("缺少 exFAT 启动扇区")
 	}
-	if file.Size <= 0 {
-		return fmt.Errorf("文件大小无效: %d", file.Size)
-	}
-	if len(clusters) == 0 {
-		return fmt.Errorf("cluster 列表为空")
-	}
-
-	dir := filepath.Dir(outputPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("创建目录失败 [%s]: %w", dir, err)
-	}
-
-	tmpPath := outputPath + ".tmp"
-	tmpFile, err := os.Create(tmpPath)
-	if err != nil {
-		return fmt.Errorf("创建临时文件失败 [%s]: %w", tmpPath, err)
-	}
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			tmpFile.Close()
-			os.Remove(tmpPath)
-		}
-	}()
-
-	writeHasher := sha256.New()
-	clusterBuf := make([]byte, boot.ClusterSize)
-	totalWritten := int64(0)
-	remaining := file.Size
-
-	for _, c := range clusters {
-		if remaining <= 0 {
-			break
-		}
-		absOffset := boot.ClusterToByteOffset(c, partitionOffset)
-		if absOffset < 0 {
-			return fmt.Errorf("cluster %d 越界", c)
-		}
-		readSize := int64(len(clusterBuf))
-		if readSize > remaining {
-			readSize = remaining
-		}
-
-		n, err := w.reader.ReadAt(clusterBuf[:readSize], absOffset)
-		if err != nil && n == 0 {
-			return fmt.Errorf("读取 cluster %d 失败: %w", c, err)
-		}
-		written, err := tmpFile.Write(clusterBuf[:n])
-		if err != nil {
-			return fmt.Errorf("写入临时文件失败: %w", err)
-		}
-		writeHasher.Write(clusterBuf[:n])
-		totalWritten += int64(written)
-		remaining -= int64(written)
-	}
-
-	if err := tmpFile.Sync(); err != nil {
-		return fmt.Errorf("刷新临时文件失败: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("关闭临时文件失败: %w", err)
-	}
-
-	sizeMismatch := totalWritten != file.Size
-	writeSHA := writeHasher.Sum(nil)
-
-	if err := os.Rename(tmpPath, outputPath); err != nil {
-		return fmt.Errorf("重命名临时文件失败: %w", err)
-	}
-	cleanupTmp = false
-
-	verifySHA, err := fileSHA256(outputPath)
-	if err != nil {
-		os.Remove(outputPath)
-		return fmt.Errorf("验证文件 SHA256 失败: %w", err)
-	}
-	if !sha256Equal(writeSHA, verifySHA) {
-		os.Remove(outputPath)
-		return fmt.Errorf("exFAT 文件 SHA256 校验失败: 写入=%x, 验证=%x", writeSHA, verifySHA)
-	}
-
-	if sizeMismatch {
-		// cluster 数量不够凑够 file.Size —— 和 NTFS PartialWriteError 语义对齐，
-		// 调用方（engine）会删掉不完整文件并算作失败
-		logger.Warn("exFAT 文件部分写入",
-			"path", outputPath, "expected", file.Size, "actual", totalWritten,
-			"clusters", len(clusters))
-		return &PartialWriteError{
-			OutputPath: outputPath,
-			Expected:   file.Size,
-			Written:    totalWritten,
-		}
-	}
-
-	file.SHA256 = hex.EncodeToString(writeSHA)
-	applyTimestamps(outputPath, file)
-	logger.Info("exFAT 文件写入成功",
-		"path", outputPath,
-		"size", types.FormatSize(totalWritten),
-		"clusters", len(clusters),
-		"sha256_prefix", fmt.Sprintf("%x", writeSHA[:8]))
-	return nil
+	return w.writeClusters(file, path, clusters, boot.ClusterSize, base, boot.ClusterToByteOffset)
 }
 
-// writeCompressedNTFSFile 处理带 NTFS 压缩属性的文件 —— 走 LZNT1 解压。
-//
-// NTFS 压缩文件磁盘布局：
-//   - $DATA 数据按 compression unit（默认 16 cluster = 64KB）切分
-//   - 每个 unit 里头几个 cluster 是 LZNT1 压缩字节，剩余 cluster 是 sparse（零）
-//   - DataRuns 可能把多个 unit 连在一起，混合 allocated 和 sparse 段
-//
-// 我们的简化策略：
-//  1. 按 DataRuns 把整个文件的"raw bytes"读到内存（sparse 段自动填零）
-//  2. 按 unitBytes 切块，一块一块送给 DecompressLZNT1
-//  3. 把解压结果累加到临时文件，最后按 file.Size 截断
-//
-// 为什么敢一次读进内存：NTFS 带压缩标志的文件几乎都是系统配置 / 文本，个位数 MB 居多。
-// > 100MB 的压缩文件极罕见；真遇到了再改成流式实现。
+func (w *SafeWriter) WriteFATFile(file *types.RecoveredFile, clusters []uint32, boot *fat.BootSector, base int64, path string) error {
+	if boot == nil {
+		return fmt.Errorf("缺少 FAT 启动扇区")
+	}
+	return w.writeClusters(file, path, clusters, int64(boot.ClusterSize), base, boot.ClusterToByteOffset)
+}
+
+func (w *SafeWriter) writeClusters(file *types.RecoveredFile, path string, clusters []uint32, clusterSize, base int64, offset func(uint32, int64) int64) error {
+	if file == nil || file.Size <= 0 || clusterSize <= 0 || len(clusters) == 0 {
+		return fmt.Errorf("文件或簇列表无效")
+	}
+	return w.output(file, path, file.Size, func(out io.Writer) error {
+		buf := make([]byte, min(file.Size, clusterSize, int64(w.bufSize)))
+		remaining := file.Size
+		for _, c := range clusters {
+			if remaining == 0 {
+				break
+			}
+			n := min(clusterSize, remaining)
+			if err := streamRange(out, w.reader, offset(c, base), n, false, buf); err != nil {
+				return fmt.Errorf("读取簇 %d 失败: %w", c, err)
+			}
+			remaining -= n
+		}
+		return nil
+	})
+}
+
+// writeCompressedNTFSFile 按压缩单元解码。损坏的单元不能作为稀疏洞处理。
 func (w *SafeWriter) writeCompressedNTFSFile(
 	file *types.RecoveredFile,
 	entry *ntfs.MFTEntry,
@@ -606,511 +296,167 @@ func (w *SafeWriter) writeCompressedNTFSFile(
 		return fmt.Errorf("compression unit 大小无效")
 	}
 
-	// 1. 先把 DataRuns 全部拉成一条字节流（sparse 段用零填充）
-	var raw bytes.Buffer
-	for _, run := range entry.DataRuns {
-		runLen := run.ClusterCount * bytesPerCluster
-		if run.Sparse {
-			raw.Write(make([]byte, runLen))
-			continue
-		}
-		runOffset := partitionOffset + run.ClusterOffset*bytesPerCluster
-		segment := make([]byte, runLen)
-		n, err := w.reader.ReadAt(segment, runOffset)
-		if err != nil && n == 0 {
-			return fmt.Errorf("读压缩文件 DataRun 失败 (offset=%d): %w", runOffset, err)
-		}
-		raw.Write(segment[:n])
+	if unitBytes > 64<<20 || file.Size <= 0 {
+		return fmt.Errorf("NTFS 压缩参数异常")
 	}
-
-	// 2. 按 unit 解压 + 累加
-	compressed := raw.Bytes()
-	var out bytes.Buffer
-	for pos := int64(0); pos < int64(len(compressed)); pos += unitBytes {
-		end := pos + unitBytes
-		if end > int64(len(compressed)) {
-			end = int64(len(compressed))
-		}
-		unit := compressed[pos:end]
-		dec, err := ntfs.DecompressLZNT1(unit)
-		if err != nil {
-			// 单个 unit 解压失败不中止整体（可能只是坏区）——写 unit 大小的零占位
-			logger.Warn("LZNT1 解压单元失败，以零填充",
-				"file", file.FileName, "pos", pos, "err", err)
-			out.Write(make([]byte, unitBytes))
-			continue
-		}
-		out.Write(dec)
-		if int64(out.Len()) >= file.Size {
-			break
-		}
-	}
-
-	// 3. 截断到 file.Size
-	decompressed := out.Bytes()
-	if int64(len(decompressed)) > file.Size {
-		decompressed = decompressed[:file.Size]
-	}
-
-	// 4. 原子写 + SHA256 校验（和 writeResidentFile 同样手法）
-	dir := filepath.Dir(outputPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("创建目录失败: %w", err)
-	}
-	tmpPath := outputPath + ".tmp"
-	if err := os.WriteFile(tmpPath, decompressed, 0o644); err != nil {
-		return fmt.Errorf("写临时文件失败: %w", err)
-	}
-	writeSHA := sha256.Sum256(decompressed)
-	if err := os.Rename(tmpPath, outputPath); err != nil {
-		os.Remove(tmpPath)
-		return fmt.Errorf("重命名临时文件失败: %w", err)
-	}
-	verifySHA, err := fileSHA256(outputPath)
-	if err != nil {
-		os.Remove(outputPath)
-		return fmt.Errorf("验证 SHA256 失败: %w", err)
-	}
-	if !sha256Equal(writeSHA[:], verifySHA) {
-		os.Remove(outputPath)
-		return fmt.Errorf("NTFS 压缩文件 SHA256 校验失败")
-	}
-
-	file.SHA256 = hex.EncodeToString(writeSHA[:])
-	applyTimestamps(outputPath, file)
-	logger.Info("NTFS 压缩文件解压写入成功",
-		"path", outputPath,
-		"size", types.FormatSize(int64(len(decompressed))),
-		"compression_unit_clusters", entry.CompressionUnitClusters,
-		"sha256_prefix", fmt.Sprintf("%x", writeSHA[:8]))
-	return nil
-}
-
-// WriteEXTFile 按 ext 文件系统的 PhysicalRange 列表恢复文件
-//
-// 与 NTFS DataRuns / exFAT cluster list 同思路：把每段连续物理块读出 → 写入临时文件 →
-// SHA256 二次校验 → 原子 rename。稀疏段（PhysicalBlock=0）填零。
-func (w *SafeWriter) WriteEXTFile(
-	file *types.RecoveredFile,
-	ranges []ext4.PhysicalRange,
-	sb *ext4.SuperBlock,
-	outputPath string,
-) error {
-	if file == nil || sb == nil {
-		return fmt.Errorf("参数无效")
-	}
-	if file.Size <= 0 {
-		return fmt.Errorf("文件大小无效: %d", file.Size)
-	}
-	if len(ranges) == 0 {
-		return fmt.Errorf("ext PhysicalRange 列表为空")
-	}
-
-	dir := filepath.Dir(outputPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("创建目录失败: %w", err)
-	}
-	tmpPath := outputPath + ".tmp"
-	tmpFile, err := os.Create(tmpPath)
-	if err != nil {
-		return fmt.Errorf("创建临时文件失败: %w", err)
-	}
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			tmpFile.Close()
-			os.Remove(tmpPath)
-		}
-	}()
-
-	writeHasher := sha256.New()
-	totalWritten := int64(0)
-	remaining := file.Size
-
-	for _, r := range ranges {
-		if remaining <= 0 {
-			break
-		}
-		segLen := int64(r.Length) * sb.BlockSize
-		if segLen > remaining {
-			segLen = remaining
-		}
-
-		var data []byte
-		if r.PhysicalBlock == 0 {
-			data = make([]byte, segLen) // sparse → 全零
-		} else {
-			data = make([]byte, segLen)
-			n, err := w.reader.ReadAt(data, sb.BlockToByteOffset(r.PhysicalBlock))
-			if err != nil && n == 0 {
-				return fmt.Errorf("读 ext 物理块 %d 失败: %w", r.PhysicalBlock, err)
+	return w.output(file, outputPath, file.Size, func(out io.Writer) error {
+		raw := make([]byte, unitBytes)
+		var filled, allocated int64
+		remaining := file.Size
+		flush := func() error {
+			var plain []byte
+			switch {
+			case allocated == 0:
+				clear(raw)
+				plain = raw[:filled]
+			case allocated == filled:
+				plain = raw[:filled]
+			default:
+				var err error
+				plain, err = ntfs.DecompressLZNT1(raw[:allocated])
+				if err != nil {
+					return fmt.Errorf("LZNT1 解压失败: %w", err)
+				}
 			}
-			data = data[:n]
+			n := min(remaining, filled)
+			if int64(len(plain)) < n {
+				return fmt.Errorf("NTFS 压缩单元长度不足: %w", io.ErrUnexpectedEOF)
+			}
+			if _, err := out.Write(plain[:n]); err != nil {
+				return err
+			}
+			remaining -= n
+			allocated, filled = 0, 0
+			return nil
 		}
-
-		written, err := tmpFile.Write(data)
-		if err != nil {
-			return fmt.Errorf("写临时文件失败: %w", err)
+		for _, run := range entry.DataRuns {
+			left := run.ClusterCount * bytesPerCluster
+			offset := partitionOffset + run.ClusterOffset*bytesPerCluster
+			for left > 0 && remaining > 0 {
+				n := min(left, unitBytes-filled)
+				if !run.Sparse {
+					if allocated != filled {
+						return fmt.Errorf("NTFS 压缩单元的稀疏段次序异常")
+					}
+					if _, err := io.ReadFull(io.NewSectionReader(w.reader, offset, n), raw[filled:filled+n]); err != nil {
+						return err
+					}
+					allocated += n
+				}
+				offset += n
+				left -= n
+				filled += n
+				if filled == unitBytes {
+					if err := flush(); err != nil {
+						return err
+					}
+				}
+			}
+			if remaining == 0 {
+				return nil
+			}
 		}
-		writeHasher.Write(data[:written])
-		totalWritten += int64(written)
-		remaining -= int64(written)
-	}
-
-	if err := tmpFile.Sync(); err != nil {
-		return err
-	}
-	if err := tmpFile.Close(); err != nil {
-		return err
-	}
-
-	sizeMismatch := totalWritten != file.Size
-	writeSHA := writeHasher.Sum(nil)
-
-	if err := os.Rename(tmpPath, outputPath); err != nil {
-		return err
-	}
-	cleanupTmp = false
-
-	verifySHA, err := fileSHA256(outputPath)
-	if err != nil {
-		os.Remove(outputPath)
-		return err
-	}
-	if !sha256Equal(writeSHA, verifySHA) {
-		os.Remove(outputPath)
-		return fmt.Errorf("ext 文件 SHA256 校验失败")
-	}
-
-	if sizeMismatch {
-		return &PartialWriteError{OutputPath: outputPath, Expected: file.Size, Written: totalWritten}
-	}
-
-	file.SHA256 = hex.EncodeToString(writeSHA)
-	applyTimestamps(outputPath, file)
-	logger.Info("ext 文件写入成功",
-		"path", outputPath,
-		"size", types.FormatSize(totalWritten),
-		"ranges", len(ranges),
-		"sha256_prefix", fmt.Sprintf("%x", writeSHA[:8]))
-	return nil
+		if filled > 0 {
+			return flush()
+		}
+		return nil
+	})
 }
 
-// WriteBtrfsFile 按 btrfs.FSExtent 列表 + ChunkCatalog 恢复 Btrfs 文件。
-//
-// extent 三种 type：
-//   - inline：数据直接驻留在 EXTENT_DATA item value 里（小文件 < 4KB），原样写
-//   - regular：disk_logical → ChunkCatalog.MapLogical → 物理 offset，读 length 字节写
-//   - prealloc：preallocated 但未写入实际数据，写零填充
-//
-// 压缩 extent 解压：通过 btrfs.DecompressExtent 支持 zlib + zstd（zip-bomb 防御
-// + ExtentOffset 切片）；LZO 明确 ErrCompressionUnsupported（无现成纯 Go 实现）。
-// 失败的压缩段写零保留对齐，partial 恢复优于整体失败。
-func (w *SafeWriter) WriteBtrfsFile(
-	file *types.RecoveredFile,
-	source *btrfs.FSTreeFile,
-	sb *btrfs.ExtendedSuperblock,
-	catalog *btrfs.ChunkCatalog,
-	volStart int64,
-	outputPath string,
-) error {
-	if file == nil || source == nil || sb == nil {
-		return fmt.Errorf("WriteBtrfsFile 参数无效")
+func (w *SafeWriter) WriteEXTFile(file *types.RecoveredFile, ranges []ext4.PhysicalRange, sb *ext4.SuperBlock, path string) error {
+	if file == nil || file.Size <= 0 || sb == nil || len(ranges) == 0 {
+		return fmt.Errorf("ext 文件范围无效")
 	}
-	if file.Size <= 0 {
-		// 0 字节文件 / 损坏 inode：写空文件
-		dir := filepath.Dir(outputPath)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return fmt.Errorf("创建目录失败: %w", err)
+	return w.output(file, path, file.Size, func(out io.Writer) error {
+		var pos int64
+		buf := make([]byte, min(file.Size, int64(w.bufSize)))
+		for _, r := range ranges {
+			if pos == file.Size {
+				break
+			}
+			start := int64(r.LogicalBlock) * sb.BlockSize
+			if start < pos || start >= file.Size {
+				return fmt.Errorf("ext 逻辑范围异常")
+			}
+			if start > pos {
+				if err := streamRange(out, nil, 0, start-pos, true, buf); err != nil {
+					return err
+				}
+			}
+			n := min(int64(r.Length)*sb.BlockSize, file.Size-start)
+			if err := streamRange(out, w.reader, sb.BlockToByteOffset(r.PhysicalBlock), n, r.PhysicalBlock == 0, buf); err != nil {
+				return err
+			}
+			pos = start + n
 		}
-		f, err := os.Create(outputPath)
+		return nil
+	})
+}
+
+// WriteBtrfsFile 只对预分配与显式 sparse 段填零。解压、映射和短读错误均阻止发布。
+func (w *SafeWriter) WriteBtrfsFile(file *types.RecoveredFile, source *btrfs.FSTreeFile, sb *btrfs.ExtendedSuperblock, catalog *btrfs.ChunkCatalog, volStart int64, path string) error {
+	if file == nil || file.Size < 0 || source == nil || sb == nil {
+		return fmt.Errorf("btrfs 文件参数无效")
+	}
+	return w.output(file, path, file.Size, func(out io.Writer) error {
+		buf := make([]byte, min(file.Size, int64(w.bufSize)))
+		var pos int64
+		for _, ext := range source.Extents {
+			if pos == file.Size {
+				break
+			}
+			if ext.FileOffset != uint64(pos) {
+				return fmt.Errorf("btrfs 文件偏移不连续 @%d", pos)
+			}
+			n := min(uint64(file.Size-pos), ext.Length)
+			if n == 0 {
+				continue
+			}
+			if err := w.streamBtrfsExtent(out, ext, n, volStart, catalog, buf); err != nil {
+				return fmt.Errorf("btrfs extent @%d: %w", pos, err)
+			}
+			pos += int64(n)
+		}
+		return nil
+	})
+}
+
+func (w *SafeWriter) streamBtrfsExtent(out io.Writer, ext btrfs.FSExtent, length uint64, base int64, catalog *btrfs.ChunkCatalog, buf []byte) error {
+	raw := ext.InlineData
+	if !ext.IsInline {
+		if ext.IsPrealloc || ext.DiskLogical == 0 {
+			return streamRange(out, nil, 0, int64(length), true, buf)
+		}
+		if catalog == nil || w.reader == nil {
+			return fmt.Errorf("磁盘读取器或 chunk catalog 不可用")
+		}
+		physical, err := catalog.MapLogical(ext.DiskLogical)
 		if err != nil {
 			return err
 		}
-		f.Close()
-		return nil
+		if ext.Compression == btrfs.BTRFS_COMPRESSION_NONE {
+			return streamRange(out, w.reader, base+physical+int64(ext.ExtentOffset), int64(length), false, buf)
+		}
+		if ext.DiskNumBytes == 0 || ext.DiskNumBytes > 256<<20 {
+			return fmt.Errorf("压缩段长度异常")
+		}
+		raw = make([]byte, ext.DiskNumBytes)
+		if _, err := io.ReadFull(io.NewSectionReader(w.reader, base+physical, int64(len(raw))), raw); err != nil {
+			return err
+		}
 	}
-
-	dir := filepath.Dir(outputPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("创建目录失败: %w", err)
+	if length > 256<<20 || ext.ExtentOffset > 256<<20 {
+		return fmt.Errorf("解压范围异常")
 	}
-	tmpPath := outputPath + ".tmp"
-	tmpFile, err := os.Create(tmpPath)
+	data, err := btrfs.DecompressExtent(raw, ext.Compression, length, ext.ExtentOffset)
 	if err != nil {
-		return fmt.Errorf("创建临时文件失败: %w", err)
-	}
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			tmpFile.Close()
-			os.Remove(tmpPath)
-		}
-	}()
-
-	writeHasher := sha256.New()
-	totalWritten := int64(0)
-	remaining := file.Size
-
-	for _, ext := range source.Extents {
-		if remaining <= 0 {
-			break
-		}
-		segLen := int64(ext.Length)
-		if segLen > remaining {
-			segLen = remaining
-		}
-
-		var data []byte
-		switch {
-		case ext.IsInline:
-			// inline data 也可能被压缩（小文件 + 高压缩率场景）
-			if ext.Compression != btrfs.BTRFS_COMPRESSION_NONE {
-				dec, err := btrfs.DecompressExtent(ext.InlineData, ext.Compression, ext.Length, ext.ExtentOffset)
-				if err != nil {
-					logger.Warn("Btrfs inline 解压失败 → 写零段", "compression", ext.Compression, "err", err)
-					data = make([]byte, segLen)
-				} else {
-					data = dec
-				}
-			} else {
-				data = ext.InlineData
-			}
-			if int64(len(data)) > segLen {
-				data = data[:segLen]
-			}
-		case ext.IsPrealloc, ext.DiskLogical == 0:
-			// preallocated / hole：写零
-			data = make([]byte, segLen)
-		default:
-			physical, err := catalog.MapLogical(ext.DiskLogical)
-			if err != nil {
-				logger.Warn("Btrfs MapLogical 失败 → 写零段", "logical", ext.DiskLogical, "err", err)
-				data = make([]byte, segLen)
-				break
-			}
-			// 读盘字节数：压缩 extent 读 DiskNumBytes，未压缩读 segLen
-			readBytes := segLen
-			if ext.Compression != btrfs.BTRFS_COMPRESSION_NONE && ext.DiskNumBytes > 0 {
-				readBytes = int64(ext.DiskNumBytes)
-			}
-			raw := make([]byte, readBytes)
-			n, err := w.reader.ReadAt(raw, volStart+physical)
-			if err != nil && n == 0 {
-				return fmt.Errorf("读 btrfs extent @physical %d 失败: %w", physical, err)
-			}
-			raw = raw[:n]
-
-			if ext.Compression != btrfs.BTRFS_COMPRESSION_NONE {
-				dec, err := btrfs.DecompressExtent(raw, ext.Compression, uint64(segLen), ext.ExtentOffset)
-				if err != nil {
-					logger.Warn("Btrfs 解压失败 → 写零段", "compression", ext.Compression, "err", err)
-					data = make([]byte, segLen)
-				} else {
-					data = dec
-				}
-			} else {
-				data = raw
-			}
-		}
-
-		written, err := tmpFile.Write(data)
-		if err != nil {
-			return fmt.Errorf("写临时文件失败: %w", err)
-		}
-		writeHasher.Write(data[:written])
-		totalWritten += int64(written)
-		remaining -= int64(written)
-	}
-
-	if err := tmpFile.Sync(); err != nil {
 		return err
 	}
-	if err := tmpFile.Close(); err != nil {
-		return err
+	if uint64(len(data)) != length {
+		return io.ErrUnexpectedEOF
 	}
-
-	sizeMismatch := totalWritten != file.Size
-	writeSHA := writeHasher.Sum(nil)
-
-	if err := os.Rename(tmpPath, outputPath); err != nil {
-		return err
-	}
-	cleanupTmp = false
-
-	verifySHA, err := fileSHA256(outputPath)
-	if err != nil {
-		os.Remove(outputPath)
-		return err
-	}
-	if !sha256Equal(writeSHA, verifySHA) {
-		os.Remove(outputPath)
-		return fmt.Errorf("btrfs 文件 SHA256 校验失败")
-	}
-
-	if sizeMismatch {
-		return &PartialWriteError{OutputPath: outputPath, Expected: file.Size, Written: totalWritten}
-	}
-
-	file.SHA256 = hex.EncodeToString(writeSHA)
-	applyTimestamps(outputPath, file)
-	logger.Info("btrfs 文件写入成功",
-		"path", outputPath,
-		"size", types.FormatSize(totalWritten),
-		"extents", len(source.Extents),
-		"sha256_prefix", fmt.Sprintf("%x", writeSHA[:8]))
-	return nil
-}
-
-// WriteFATFile 按 cluster 列表恢复 FAT12/16/32 文件。与 WriteEXFATFile 对称，
-// 差别只在 boot sector 类型和 cluster 大小换算（内部用 bs.ClusterToByteOffset 抹平）。
-func (w *SafeWriter) WriteFATFile(
-	file *types.RecoveredFile,
-	clusters []uint32,
-	bs *fat.BootSector,
-	partitionOffset int64,
-	outputPath string,
-) error {
-	if file == nil || bs == nil {
-		return fmt.Errorf("参数无效")
-	}
-	if file.Size <= 0 {
-		return fmt.Errorf("文件大小无效: %d", file.Size)
-	}
-	if len(clusters) == 0 {
-		return fmt.Errorf("cluster 列表为空")
-	}
-
-	dir := filepath.Dir(outputPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("创建目录失败: %w", err)
-	}
-	tmpPath := outputPath + ".tmp"
-	tmpFile, err := os.Create(tmpPath)
-	if err != nil {
-		return fmt.Errorf("创建临时文件失败: %w", err)
-	}
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			tmpFile.Close()
-			os.Remove(tmpPath)
-		}
-	}()
-
-	writeHasher := sha256.New()
-	clusterBuf := make([]byte, bs.ClusterSize)
-	totalWritten := int64(0)
-	remaining := file.Size
-
-	for _, c := range clusters {
-		if remaining <= 0 {
-			break
-		}
-		absOffset := bs.ClusterToByteOffset(c, partitionOffset)
-		if absOffset < 0 {
-			return fmt.Errorf("cluster %d 越界", c)
-		}
-		readSize := int64(len(clusterBuf))
-		if readSize > remaining {
-			readSize = remaining
-		}
-		n, err := w.reader.ReadAt(clusterBuf[:readSize], absOffset)
-		if err != nil && n == 0 {
-			return fmt.Errorf("读 cluster %d 失败: %w", c, err)
-		}
-		written, err := tmpFile.Write(clusterBuf[:n])
-		if err != nil {
-			return fmt.Errorf("写临时文件失败: %w", err)
-		}
-		writeHasher.Write(clusterBuf[:n])
-		totalWritten += int64(written)
-		remaining -= int64(written)
-	}
-
-	if err := tmpFile.Sync(); err != nil {
-		return err
-	}
-	if err := tmpFile.Close(); err != nil {
-		return err
-	}
-
-	sizeMismatch := totalWritten != file.Size
-	writeSHA := writeHasher.Sum(nil)
-
-	if err := os.Rename(tmpPath, outputPath); err != nil {
-		return err
-	}
-	cleanupTmp = false
-
-	verifySHA, err := fileSHA256(outputPath)
-	if err != nil {
-		os.Remove(outputPath)
-		return err
-	}
-	if !sha256Equal(writeSHA, verifySHA) {
-		os.Remove(outputPath)
-		return fmt.Errorf("FAT 文件 SHA256 校验失败")
-	}
-
-	if sizeMismatch {
-		return &PartialWriteError{OutputPath: outputPath, Expected: file.Size, Written: totalWritten}
-	}
-	file.SHA256 = hex.EncodeToString(writeSHA)
-	applyTimestamps(outputPath, file)
-	logger.Info("FAT 文件写入成功",
-		"path", outputPath, "size", types.FormatSize(totalWritten),
-		"clusters", len(clusters), "sha256_prefix", fmt.Sprintf("%x", writeSHA[:8]))
-	return nil
-}
-
-func (w *SafeWriter) writeResidentFile(file *types.RecoveredFile, data []byte, outputPath string) error {
-	if len(data) == 0 {
-		return fmt.Errorf("驻留数据为空")
-	}
-
-	expectedSize := int64(len(data))
-	if file != nil && file.Size > 0 && file.Size < expectedSize {
-		expectedSize = file.Size
-		data = data[:int(expectedSize)]
-	}
-
-	dir := filepath.Dir(outputPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("创建目录失败 [%s]: %w", dir, err)
-	}
-
-	tmpPath := outputPath + ".tmp"
-	if err := os.WriteFile(tmpPath, data, 0644); err != nil {
-		return fmt.Errorf("写入驻留临时文件失败 [%s]: %w", tmpPath, err)
-	}
-
-	writeSHA := sha256.Sum256(data)
-	if err := os.Rename(tmpPath, outputPath); err != nil {
-		os.Remove(tmpPath)
-		return fmt.Errorf("重命名驻留临时文件失败 [%s -> %s]: %w", tmpPath, outputPath, err)
-	}
-
-	verifySHA, err := fileSHA256(outputPath)
-	if err != nil {
-		os.Remove(outputPath)
-		return fmt.Errorf("验证驻留文件 SHA256 失败: %w", err)
-	}
-
-	if !sha256Equal(writeSHA[:], verifySHA) {
-		os.Remove(outputPath)
-		return fmt.Errorf("驻留文件 SHA256 校验失败: 写入=%x, 验证=%x", writeSHA, verifySHA)
-	}
-
-	// 回填 SHA256 并恢复时间戳
-	file.SHA256 = hex.EncodeToString(writeSHA[:])
-	applyTimestamps(outputPath, file)
-
-	logger.Info("驻留文件写入成功",
-		"path", outputPath,
-		"size", types.FormatSize(expectedSize),
-		"sha256_prefix", fmt.Sprintf("%x", writeSHA[:8]))
-	return nil
+	_, err = out.Write(data)
+	return err
 }
 
 // ===================== 辅助函数 =====================
@@ -1292,7 +638,7 @@ func minInt(a, b int) int {
 
 // applyTimestamps 把 MFT 中记录的 CreatedTime / ModifiedTime 写回落盘文件。
 // 失败只记日志不报错 —— 时间戳恢复失败不应影响数据恢复本身。
-func applyTimestamps(path string, file *types.RecoveredFile) {
+func applyTimestamps(chtimes func(string, time.Time, time.Time) error, path string, file *types.RecoveredFile) {
 	if file == nil {
 		return
 	}
@@ -1318,7 +664,7 @@ func applyTimestamps(path string, file *types.RecoveredFile) {
 		mtime = atime
 	}
 
-	if err := os.Chtimes(path, atime, mtime); err != nil {
+	if err := chtimes(path, atime, mtime); err != nil {
 		logger.Debug("恢复文件时间戳失败", "path", path, "err", err)
 	}
 }
@@ -1327,7 +673,7 @@ func applyTimestamps(path string, file *types.RecoveredFile) {
 // 如果文件已存在，在文件名后添加 _1, _2... 后缀
 func resolveConflict(path string) string {
 	// 如果文件不存在，直接返回
-	if _, err := os.Stat(path); os.IsNotExist(err) {
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
 		return path
 	}
 
@@ -1339,7 +685,7 @@ func resolveConflict(path string) string {
 	for i := 1; i <= 10000; i++ {
 		newName := fmt.Sprintf("%s_%d%s", base, i, ext)
 		newPath := filepath.Join(dir, newName)
-		if _, err := os.Stat(newPath); os.IsNotExist(err) {
+		if _, err := os.Lstat(newPath); os.IsNotExist(err) {
 			return newPath
 		}
 	}
@@ -1371,8 +717,8 @@ func categoryToDir(category types.FileCategory) string {
 }
 
 // fileSHA256 计算文件的 SHA256 哈希值
-func fileSHA256(path string) ([]byte, error) {
-	f, err := os.Open(path)
+func fileSHA256(root *os.Root, path string) ([]byte, error) {
+	f, err := root.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("打开文件失败: %w", err)
 	}

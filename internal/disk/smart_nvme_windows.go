@@ -154,8 +154,15 @@ func buildNVMeGetLogPageBuffer(lid byte, nsid uint32) []byte {
 //   - 0x00000005 (ERROR_ACCESS_DENIED) → 没以管理员运行
 //   - 0x00000001 (ERROR_INVALID_FUNCTION) → 驱动不支持 protocol-specific 命令
 //   - 0x00000031 (ERROR_NOT_SUPPORTED) → 老 Windows 内核不支持该 IOCTL（< Win 10 1709）
-//   - ReturnStatus != 0 → 驱动转发但 NVMe 控制器拒绝命令
+//   - ReturnStatus != 1 → 驱动转发但 NVMe 控制器拒绝命令
 func querySmartNVMeWindows(hFile windows.Handle) *SmartHealth {
+	q := windowsNVMeQuery()
+	var n uint32
+	if err := windows.DeviceIoControl(hFile, ioctlStorageQueryProperty, &q[0], uint32(len(q)), &q[0], uint32(len(q)), &n, nil); err == nil {
+		if h := windowsNVMeResult(q, n, true); h != nil {
+			return h
+		}
+	}
 	buf := buildNVMeGetLogPageBuffer(nvmeLIDSmartHealth, nvmeNSIDBroadcast)
 
 	var bytesReturned uint32
@@ -173,36 +180,7 @@ func querySmartNVMeWindows(hFile windows.Handle) *SmartHealth {
 		return nil
 	}
 
-	// ReturnStatus 在 header offset 16 —— 非 0 表示 NVMe 命令失败（CRC / NSID / etc.）
-	returnStatus := binary.LittleEndian.Uint32(buf[16:20])
-	if returnStatus != 0 {
-		errorCode := binary.LittleEndian.Uint32(buf[20:24])
-		smartLogger.Warn("NVMe 控制器拒绝 Get Log Page",
-			"returnStatus", returnStatus,
-			"errorCode", errorCode,
-			"hint", "驱动转发但控制器拒绝；可能是 LSP / NSID 不被该控制器支持")
-		return nil
-	}
-
-	// 数据从 DataFromDeviceBufferOffset 开始（80 + 64 = 144）
-	dataOff := nvmeStorageProtoHeaderSize + nvmeAdminCmdSize
-	if len(buf) < dataOff+nvmeLogSmartSize {
-		smartLogger.Warn("NVMe SMART log 返回数据不足", "len", len(buf), "expected", dataOff+nvmeLogSmartSize)
-		return nil
-	}
-	log := buf[dataOff : dataOff+nvmeLogSmartSize]
-
-	h := parseNVMeSmartHealthLog(log)
-	if h != nil {
-		h.Available = true
-		h.Source = "native-nvme"
-		smartLogger.Info("NVMe SMART 读取成功",
-			"healthy", h.Healthy,
-			"temp", h.Temperature,
-			"powerOnHours", h.PowerOnHours,
-			"mediaErrors", h.UncorrectableErrors)
-	}
-	return h
+	return windowsNVMeResult(buf, bytesReturned, false)
 }
 
 // nvmeIOCTLErrorHint 把常见 Windows 错误码翻译成"用户能看懂的中文原因"，

@@ -93,11 +93,17 @@ func diskNumbersForOutputDir(outputDir string) (map[uint32]struct{}, string, err
 		return nil, volumeRoot, nil
 	}
 
-	devicePath, label, err := normalizeWindowsVolumeDevicePath(volumeRoot)
+	// A directory mount point can be on a different drive from its drive letter.
+	mount, err := windows.UTF16PtrFromString(volumeRoot)
 	if err != nil {
 		return nil, cleanPath, err
 	}
-
+	var guid [64]uint16
+	if err := windows.GetVolumeNameForVolumeMountPoint(mount, &guid[0], uint32(len(guid))); err != nil {
+		return nil, cleanPath, err
+	}
+	devicePath := strings.TrimSuffix(windows.UTF16ToString(guid[:]), "\\")
+	label := volumeRoot
 	disks, err := diskNumbersForVolumeDevicePath(devicePath)
 	if err != nil {
 		return nil, label, err
@@ -111,7 +117,7 @@ func diskNumbersForVolumeDevicePath(volumePath string) (map[uint32]struct{}, err
 	if err != nil {
 		return nil, err
 	}
-	defer windows.CloseHandle(handle)
+	defer func() { _ = windows.CloseHandle(handle) }()
 
 	const maxExtents = 32
 	extentSize := unsafe.Sizeof(diskExtent{})
@@ -141,6 +147,9 @@ func diskNumbersForVolumeDevicePath(volumePath string) (map[uint32]struct{}, err
 	}
 	if count > maxExtents {
 		return nil, fmt.Errorf("卷跨越的磁盘数量超出支持范围: %d", count)
+	}
+	if uintptr(bytesReturned) < headerSize+uintptr(count-1)*extentSize {
+		return nil, fmt.Errorf("卷磁盘映射不完整")
 	}
 
 	disks := make(map[uint32]struct{}, count)
@@ -203,6 +212,9 @@ func normalizeWindowsVolumeDevicePath(path string) (string, string, error) {
 		return "", "", fmt.Errorf("卷路径为空")
 	}
 
+	if strings.HasPrefix(strings.ToLower(cleanPath), `\\?\volume{`) && strings.HasSuffix(cleanPath, "}") {
+		return cleanPath, cleanPath, nil
+	}
 	if isWindowsVolumeDevicePath(cleanPath) {
 		letter := strings.ToUpper(cleanPath[4:6])
 		return `\\.\` + letter, letter + `\`, nil
@@ -219,7 +231,7 @@ func normalizeWindowsVolumeDevicePath(path string) (string, string, error) {
 
 func isWindowsUNCPath(path string) bool {
 	cleanPath := strings.TrimSpace(path)
-	return strings.HasPrefix(cleanPath, `\\`) && !strings.HasPrefix(cleanPath, `\\.\`)
+	return strings.HasPrefix(strings.ToLower(cleanPath), `\\?\unc\`) || (strings.HasPrefix(cleanPath, `\\`) && !strings.HasPrefix(cleanPath, `\\.\`) && !strings.HasPrefix(cleanPath, `\\?\`))
 }
 
 func isWindowsVolumeDevicePath(path string) bool {
@@ -232,13 +244,10 @@ func isWindowsVolumeDevicePath(path string) bool {
 
 func parsePhysicalDriveNumber(path string) (uint32, bool) {
 	lowerPath := strings.ToLower(strings.TrimSpace(path))
-	index := strings.LastIndex(lowerPath, "physicaldrive")
-	if index < 0 {
-		return 0, false
-	}
-
-	value := strings.TrimSpace(lowerPath[index+len("physicaldrive"):])
-	if value == "" {
+	lowerPath = strings.TrimPrefix(lowerPath, `\\.\`)
+	lowerPath = strings.TrimPrefix(lowerPath, `\\?\`)
+	value, ok := strings.CutPrefix(lowerPath, "physicaldrive")
+	if !ok || value == "" {
 		return 0, false
 	}
 

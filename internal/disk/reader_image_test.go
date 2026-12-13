@@ -95,3 +95,40 @@ func TestValidateRecoveryTarget_SkipsCheckForImageSource(t *testing.T) {
 		t.Errorf("镜像源不应触发同盘检查，实际: %v", err)
 	}
 }
+
+func TestCheckedImageReopenPreservesAuthorization(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "image.bin")
+	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := NewCheckedImageReader(path, func(_ *os.File, info os.FileInfo) error {
+		if !os.SameFile(first, info) {
+			return os.ErrPermission
+		}
+		return nil
+	})
+	if err = reader.Open(); err != nil {
+		t.Fatal(err)
+	}
+	if err = reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reopener, ok := reader.(interface{ Reopen() (DiskReader, error) })
+	if !ok {
+		t.Fatal("expected a reopenable reader")
+	}
+	if changed, e := reopener.Reopen(); e == nil {
+		_ = changed.Close()
+		t.Fatal("reopened a replacement file without verifying identity")
+	}
+}

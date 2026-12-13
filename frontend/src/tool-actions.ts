@@ -228,8 +228,8 @@ export async function executeDirectAction(
       onToolDialog({
         title: '计划定时备份',
         description:
-          '在操作系统计划任务中注册每日定时备份（Windows robocopy / macOS & Linux rsync）。\n' +
-          '目标目录必须位于与源目录不同的物理磁盘上，避免单盘故障导致源数据与备份同时丢失。',
+          '每天把源目录复制到独立的目标目录，同名文件可能被更新，目标中的其他文件会保留。\n' +
+          '请选择两个已存在且互不包含的本地目录，建议使用不同的物理磁盘。请先检查旧版计划是否启用了镜像删除。',
         fields: [
           {
             key: 'src',
@@ -242,11 +242,11 @@ export async function executeDirectAction(
           },
           {
             key: 'dst',
-            label: '目标目录（另一块物理盘）',
+            label: '备份目标目录',
             type: 'directory',
             pickerTitle: '选择备份目标目录',
             placeholder: '例：E:\\backup\\daily',
-            hint: '必须与源目录在不同物理盘上',
+            hint: '请使用专用目录，确保备份时目标磁盘已连接',
             required: true,
           },
           {
@@ -255,17 +255,30 @@ export async function executeDirectAction(
             type: 'number',
             defaultValue: '2',
             placeholder: '2',
-            hint: '默认凌晨 2 点在系统空闲时执行',
+            hint: '按本机时间执行，默认凌晨 2 点',
             required: true,
           },
         ],
-        submitLabel: '安装定时任务',
+        submitLabel: '核对备份计划',
         onSubmit: async (vals) => {
-          const hour = parseInt(vals.hour, 10)
-          if (Number.isNaN(hour) || hour < 0 || hour > 23) {
+          const hour = Number(vals.hour)
+          if (!/^\d{1,2}$/.test(vals.hour) || hour > 23) {
             throw new Error('小时必须是 0–23 之间的整数')
           }
-          await wailsApp?.ScheduleBackup?.(vals.src, vals.dst, hour)
+          if (!wailsApp?.ScheduleBackup || !wailsApp.BackupInstallCommand) {
+            throw new Error('当前环境不支持定时备份')
+          }
+          const preview = await wailsApp.BackupInstallCommand(vals.src, vals.dst, hour)
+          if (!preview) throw new Error('未能预览备份计划')
+          if (
+            !globalThis.confirm?.(
+              `确认按本机时间每天 ${String(hour).padStart(2, '0')}:00 备份？\n\n源目录 ${vals.src}\n目标目录 ${vals.dst}\n\n` +
+                '将更新同名文件，保留目标中的其他文件。macOS 和 Linux 会替换本工具标记的旧计划。Windows 已有同名任务时会停止。',
+            )
+          ) {
+            throw new Error('未确认安装，未修改系统备份计划')
+          }
+          await wailsApp.ScheduleBackup(vals.src, vals.dst, hour)
           return (
             `定时备份任务已安装\n\n任务名：DataRecoveryBackup\n` +
             `时间：每天 ${String(hour).padStart(2, '0')}:00\n` +
@@ -593,12 +606,15 @@ export async function executeDirectAction(
 
     case 'unschedule-backup':
       if (
-        !globalThis.confirm?.('确认卸载操作系统计划任务中的每日定时备份（DataRecoveryBackup）？')
+        !globalThis.confirm?.(
+          '确认移除带有本应用标记的 DataRecoveryBackup 计划？已备份的文件会保留。旧版无标记任务需在系统中另行核对。',
+        )
       ) {
         return
       }
       try {
-        await wailsApp?.UnscheduleBackup?.()
+        if (!wailsApp?.UnscheduleBackup) throw new Error('当前环境不支持管理定时备份')
+        await wailsApp.UnscheduleBackup()
         toast.success({
           title: '已取消定时备份',
           description: '操作系统计划任务中的 DataRecoveryBackup 已移除。',

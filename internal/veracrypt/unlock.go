@@ -39,7 +39,7 @@ import (
 
 	"github.com/aead/serpent"
 	//lint:ignore SA1019 legacy VC compatibility
-	"golang.org/x/crypto/twofish"
+	"golang.org/x/crypto/twofish" //nolint:staticcheck // SA1019: required to read legacy volumes.
 	"golang.org/x/crypto/xts"
 )
 

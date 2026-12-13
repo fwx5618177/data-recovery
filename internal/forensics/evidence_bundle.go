@@ -1,181 +1,156 @@
 package forensics
 
-// Evidence Bundle —— 为 B2B 法务 / 合规场景打包的完整证据包。
-//
-// 输出一个 evidence.zip，内含：
-//   custody.signed.json     manifest + 签名 + TSA token（base64 嵌入）
-//   public_key.pem          对应 ed25519 公钥（PEM）
-//   tsa_response.tsr        TSA 原始二进制响应（openssl ts -verify 可校验）
-//   verify.sh               一键校验脚本（bash；Windows 用户可用 git-bash / wsl）
-//   README.txt              说明怎么验、签名/时间戳的法律意义
-//
-// 未做到 RFC 4998 完整 Evidence Record Syntax（需要 hash renewal chain +
-// 多重 TSA —— 由专业归档软件处理），但当前 bundle 格式可作为上游输入。
-
 import (
 	"archive/zip"
-	"bytes"
+	"crypto/ed25519"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 )
 
-// BundleEvidence 读 outputDir/custody.signed.json → 打包 evidence.zip 到 outputDir。
-// 返回 zip 文件路径。
+// BundleEvidence also accepts legacy signed manifests located in outputDir.
 func BundleEvidence(outputDir string) (string, error) {
-	signedPath := filepath.Join(outputDir, "custody.signed.json")
-	signedBytes, err := os.ReadFile(signedPath)
+	root, err := os.OpenRoot(outputDir)
 	if err != nil {
-		return "", fmt.Errorf("读签名 manifest: %w", err)
-	}
-
-	var signed SignedCustody
-	if err := json.Unmarshal(signedBytes, &signed); err != nil {
-		return "", fmt.Errorf("解签名 manifest: %w", err)
-	}
-
-	zipPath := filepath.Join(outputDir, "evidence.zip")
-	f, err := os.Create(zipPath)
-	if err != nil {
-		return "", fmt.Errorf("创建 bundle zip: %w", err)
-	}
-	defer f.Close()
-
-	zw := zip.NewWriter(f)
-	defer zw.Close()
-
-	// 1. custody.signed.json
-	if err := addToZip(zw, "custody.signed.json", signedBytes); err != nil {
 		return "", err
 	}
-
-	// 2. public_key.pem — 从 base64 还原 + 包成 PEM（方便标准工具读）
-	pubDER, err := base64.StdEncoding.DecodeString(signed.SignaturePublicKey)
-	if err == nil && len(pubDER) > 0 {
-		pubPem := pem.EncodeToMemory(&pem.Block{Type: "ED25519 PUBLIC KEY", Bytes: pubDER})
-		if err := addToZip(zw, "public_key.pem", pubPem); err != nil {
-			return "", err
-		}
-	}
-
-	// 3. tsa_response.tsr 原始二进制（给 openssl ts -verify 用）
-	if signed.TSAResponseB64 != "" {
-		tsrBytes, err := base64.StdEncoding.DecodeString(signed.TSAResponseB64)
-		if err == nil {
-			if err := addToZip(zw, "tsa_response.tsr", tsrBytes); err != nil {
-				return "", err
-			}
-		}
-	}
-
-	// 4. verify.sh
-	if err := addToZip(zw, "verify.sh", []byte(verifyScript)); err != nil {
+	defer root.Close()
+	if err := bundleEvidence(root); err != nil {
 		return "", err
 	}
-
-	// 5. README.txt
-	readme := fmt.Sprintf(readmeTmpl,
-		signed.ToolName, signed.ToolVersion,
-		signed.TSAURL, signed.TSATimestamp.Format("2006-01-02 15:04:05 UTC"))
-	if err := addToZip(zw, "README.txt", []byte(readme)); err != nil {
-		return "", err
-	}
-
-	return zipPath, nil
+	return filepath.Join(outputDir, "evidence.zip"), nil
 }
 
-func addToZip(zw *zip.Writer, name string, data []byte) error {
-	w, err := zw.Create(name)
+func bundleEvidence(root *os.Root) error {
+	raw, err := root.ReadFile("custody.signed.json")
 	if err != nil {
-		return fmt.Errorf("zip create %s: %w", name, err)
+		return err
 	}
-	if _, err := io.Copy(w, bytes.NewReader(data)); err != nil {
-		return fmt.Errorf("zip write %s: %w", name, err)
+	if err := VerifySignedCustody(raw); err != nil {
+		return err
 	}
-	return nil
+	var signed SignedCustody
+	if err := json.Unmarshal(raw, &signed); err != nil {
+		return err
+	}
+	payload, err := signedPayload(signed)
+	if err != nil {
+		return err
+	}
+	key, err := base64.StdEncoding.DecodeString(signed.SignaturePublicKey)
+	if err != nil {
+		return err
+	}
+	der, err := x509.MarshalPKIXPublicKey(ed25519.PublicKey(key))
+	if err != nil {
+		return err
+	}
+	signature, err := base64.StdEncoding.DecodeString(signed.Signature)
+	if err != nil {
+		return err
+	}
+	// Include exactly the bytes originally signed. Verifiers don't need to
+	// duplicate Go's omitempty rules, HTML escaping, or time serialization.
+	type attachment struct {
+		name string
+		data []byte
+	}
+	entries := []attachment{
+		{"custody.signed.json", raw},
+		{"signed-payload.json", payload},
+		{"signature.bin", signature},
+		{"public_key.pem", pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})},
+		{"verify.sh", []byte(verifyScript)},
+		{"README.txt", []byte(bundleReadme)},
+	}
+	if signed.TSAResponseB64 != "" {
+		tsr, err := base64.StdEncoding.DecodeString(signed.TSAResponseB64)
+		if err != nil {
+			return err
+		}
+		entries = append(entries, attachment{"tsa_response.tsr", tsr})
+	}
+	return writeExclusive(root, "evidence.zip", func(out io.Writer) error {
+		zw := zip.NewWriter(out)
+		for _, entry := range entries {
+			w, err := zw.Create(entry.name)
+			if err != nil {
+				return errors.Join(err, zw.Close())
+			}
+			if _, err := w.Write(entry.data); err != nil {
+				return errors.Join(fmt.Errorf("打包 %s: %w", entry.name, err), zw.Close())
+			}
+		}
+		return zw.Close()
+	})
 }
 
 const verifyScript = `#!/usr/bin/env bash
-# Evidence Bundle 验证脚本 —— 需要 openssl + python3 (Ed25519 verify via pynacl)
-#
-# 步骤：
-#   1. 验证 custody.signed.json 的 ed25519 签名未被篡改
-#   2. 验证 tsa_response.tsr 是合法的 RFC 3161 时间戳响应
-#
-# 运行：bash verify.sh
-
 set -euo pipefail
+cd -- "$(dirname -- "$0")"
+python3 - <<'PY'
+import base64, json, pathlib, subprocess
 
-echo "==> 1. 校验 Ed25519 签名"
-python3 -c "
-import json, base64, sys
-try:
-    from nacl.signing import VerifyKey
-except ImportError:
-    print('  [WARN] 需要 pynacl: pip install pynacl'); sys.exit(0)
+def unique(items):
+    data = dict(items)
+    if len(data) != len(items):
+        raise SystemExit('重复的 JSON 字段')
+    return data
 
-with open('custody.signed.json') as f:
-    m = json.load(f)
-pub = base64.b64decode(m['signaturePublicKey'])
-sig = base64.b64decode(m['signature'])
-# 重建签名时的 canonical 形式：清空 signature/tsa 字段重 marshal
-copy = {k: m[k] for k in m}
-copy['signature'] = ''
-copy['tsaUrl'] = ''
-copy['tsaResponseB64'] = ''
-copy['tsaTimestamp'] = '0001-01-01T00:00:00Z'
-canonical = json.dumps(copy, indent=2, ensure_ascii=False).encode('utf-8')
+def load(name):
+    return json.loads(pathlib.Path(name).read_bytes(), object_pairs_hook=unique)
 
-VerifyKey(pub).verify(canonical, sig)
-print('  [OK] Ed25519 签名合法')
-"
+manifest = load('custody.signed.json')
+payload = load('signed-payload.json')
+pub = base64.b64decode(manifest['signaturePublicKey'], validate=True)
+der = subprocess.check_output(['openssl', 'pkey', '-pubin', '-in', 'public_key.pem', '-outform', 'DER'])
+if len(pub) != 32 or der != bytes.fromhex('302a300506032b6570032100') + pub:
+    raise SystemExit('公钥不匹配')
+if base64.b64decode(manifest.pop('signature'), validate=True) != pathlib.Path('signature.bin').read_bytes():
+    raise SystemExit('签名不匹配')
+tsa = manifest.pop('tsaResponseB64', None)
+url = manifest.pop('tsaUrl', None)
+when = manifest.get('tsaTimestamp')
+manifest['tsaTimestamp'] = '0001-01-01T00:00:00Z'
+if json.dumps(manifest, sort_keys=True) != json.dumps(payload, sort_keys=True):
+    raise SystemExit('清单内容与签名载荷不一致')
+tsr = pathlib.Path('tsa_response.tsr')
+if tsa:
+    if not url or not when or base64.b64decode(tsa, validate=True) != tsr.read_bytes():
+        raise SystemExit('时间戳响应不匹配')
+elif tsr.exists() or url or when != manifest['tsaTimestamp']:
+    raise SystemExit('时间戳信息缺失或不一致')
+PY
 
-echo "==> 2. 校验 RFC 3161 时间戳"
+openssl pkeyutl -verify -pubin -inkey public_key.pem -rawin -in signed-payload.json -sigfile signature.bin
+echo '签名与清单一致。请另行核对公钥指纹。'
 if [ -f tsa_response.tsr ]; then
-    openssl ts -reply -in tsa_response.tsr -text 2>/dev/null | head -20 || \
-        echo '  [WARN] openssl ts 不可用或 TSR 格式异常'
+    : "${TSA_CA_FILE:?请通过 TSA_CA_FILE 指定独立获得的可信 CA 证书文件}"
+    args=(-CAfile "$TSA_CA_FILE")
+    if [ -n "${TSA_CHAIN_FILE:-}" ]; then args+=(-untrusted "$TSA_CHAIN_FILE"); fi
+    openssl ts -verify -data signed-payload.json -in tsa_response.tsr "${args[@]}"
+    openssl ts -reply -in tsa_response.tsr -text
 else
-    echo '  [SKIP] 无 TSA 响应文件'
+    echo '未附外部时间戳，本次只校验了清单和签名。'
 fi
 `
 
-const readmeTmpl = `Evidence Bundle — %s %s
-============================================================
+const bundleReadme = `DataRecovery 取证包
 
-本 zip 是数据恢复取证工具产生的证据链存档。
+在可信环境中解压，先审阅脚本，使用 Bash、Python 3 和 OpenSSL 3 或更新版本运行
+  bash verify.sh
 
-文件清单
-----------
-  custody.signed.json    manifest（列出每个恢复出的文件 + sha256）+ Ed25519 签名 + TSA 时间戳
-  public_key.pem         对应的 Ed25519 公钥（PEM 格式）
-  tsa_response.tsr       RFC 3161 时间戳原始响应（如果 TSA 请求成功）
-  verify.sh              一键校验脚本
-  README.txt             本文件
+脚本核对 custody.signed.json 与 signed-payload.json 的内容、公钥及 Ed25519 签名。
+若含 tsa_response.tsr，请使用独立获得的可信 TSA 根证书，可另指定中间证书链
+  TSA_CA_FILE=/trusted/root.pem TSA_CHAIN_FILE=/trusted/chain.pem bash verify.sh
+时间以 OpenSSL 验证后的响应为准。清单中的 TSA 地址及显示时间属于附加信息。
 
-法律意义
-----------
-  - 签名证明 manifest 是本工具在某时间点生成，未被后续篡改
-  - 时间戳（TSA: %s，%s）证明 manifest 在该时间之前已经存在
-  - 两者叠加构成 RFC 4998 Evidence Record 的初级 hash chain
-
-第三方校验
-----------
-  简易：bash verify.sh
-
-  手动 (openssl)：
-     # 校验 TSA 响应
-     openssl ts -reply -in tsa_response.tsr -text
-     # （Ed25519 校验需要 openssl 3.0+ 或 pynacl）
-
-  专业：导入到 OpenEvidence / CryptoSys 等法务归档软件做长期存证
-
-注意事项
-----------
-  - 本工具私钥自签（非 HSM / 可信 CA），法律效力取决于当地司法对自签证据的采信度
-  - 商业化场景建议升级到 HSM 或云 KMS 签名 + 多重 TSA 背书
-  - 数据恢复本身的合法性需单独证明（数据属于你本人 / 有授权）
+本包只包含清单和验证材料。原始恢复文件需另行保管并按清单校验 SHA-256。
+自签名只能证明签名与公钥匹配。请通过独立渠道确认签名者的公钥指纹。
 `

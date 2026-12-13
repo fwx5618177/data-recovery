@@ -17,12 +17,12 @@ func makeMinimalJPEGWithRST(restartInterval int, rstCount int) []byte {
 	// DRI segment：marker(2) + length(2)=0x0004 + interval(2)
 	b.WriteByte(0xFF)
 	b.WriteByte(jpegDRI)
-	binary.Write(&b, binary.BigEndian, uint16(4))
-	binary.Write(&b, binary.BigEndian, uint16(restartInterval))
+	mustWriteFixture(&b, binary.BigEndian, uint16(4))
+	mustWriteFixture(&b, binary.BigEndian, uint16(restartInterval))
 	// SOS segment：marker(2) + length(2)=0x000C + 10 byte filler
 	b.WriteByte(0xFF)
 	b.WriteByte(jpegSOS)
-	binary.Write(&b, binary.BigEndian, uint16(12))
+	mustWriteFixture(&b, binary.BigEndian, uint16(12))
 	for i := 0; i < 10; i++ {
 		b.WriteByte(0)
 	}

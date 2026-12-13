@@ -183,7 +183,7 @@ func extEntryToRecoveredFile(ff ext4.FoundFile) *types.RecoveredFile {
 		IsDeleted:    ff.IsDeleted,
 		OriginalPath: ff.FullPath,
 		ModifiedTime: timePtrIfNonZero(ff.Inode.ModifyTime),
-		CreatedTime:  timePtrIfNonZero(ff.Inode.ChangeTime),
+		CreatedTime:  timePtrIfNonZero(ff.Inode.BirthTime),
 		Description:  desc,
 	}
 }
@@ -208,16 +208,12 @@ func (e *Engine) cacheEXTSource(id string, src extRecoverySource) {
 }
 
 // recoverEXTFile 恢复 ext2/3/4 来源文件 —— 走 inode → CollectFileBlocks → 写入
-func (e *Engine) recoverEXTFile(file *types.RecoveredFile, outputPath string) error {
+func (e *Engine) recoverEXTFile(writer *SafeWriter, file *types.RecoveredFile, outputPath string) error {
 	e.mu.RLock()
 	source, ok := e.extSources[file.ID]
-	writer := e.writer
-	reader := e.reader
+	reader := writer.reader
 	e.mu.RUnlock()
 
-	if writer == nil {
-		return fmt.Errorf("写入器未初始化")
-	}
 	if !ok || source.Inode == nil || source.SuperBlock == nil {
 		return fmt.Errorf("ext 恢复源已丢失 (ID=%s)", file.ID)
 	}

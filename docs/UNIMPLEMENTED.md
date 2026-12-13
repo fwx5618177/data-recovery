@@ -1,64 +1,46 @@
 # 已知限制
 
-这些事项**不在代码范围内**，需要项目方投入资源 / 外部决策才能解决。
+以下列出发布依赖、验证缺口和可选的后续开发方向。逐项入口见[桌面与 CLI 对照](../CLI-COVERAGE.md)。其中 11 项是桌面交互，8 项涉及本机管理或敏感操作，其余方法有命令或等效工作流。
 
----
+## 存储助手与硬盘检测的已知限制
 
-## 1. Windows 代码签名（避免 SmartScreen 警告）
+- 正文复核按支持格式提取可读文本并匹配字面关键词。可复核部分旧版 Office 与 PDF，并按需调用本机 OCR。不同平台与格式的识别范围见[正文检索](../CONTENT-SEARCH.md)。未解析或超限的内容不作否定判断。
+- 负载为系统计数器的短时采样。历史数据从开始观测时累积，不能追溯之前的实际读写。低频访问、文件最近修改和硬件健康需分别判断。
+- 联网商品搜索支持 eBay 美国、英国、澳大利亚和加拿大站固定筛选，需用户提供有效访问令牌。其他市场可导入结构化报价，价格、兼容性和库存待独立核实。
+- 直接发布与取回支持合规的 WebDAV 及限定的 AWS S3 区域普通桶，单个 S3 加密片超过 4 GiB 需选择私有进度目录分段上传。暂不开放任意端点或全厂商专有接口。
+- 专业窗口采集依赖 Windows 与具体应用版本。可审批后启动指定软件，支持连续截图、等待指定新日志、自动汇总 PDF、单独复核截图与归档。`surface-hdtune` 实验性支持 HD Tune Pro 6.00/6.10 的 Info 核对、只读错误扫描与归档。版本兼容性需在目标 Windows 机器确认。Victoria 与其他版本需操作者在软件内选盘并发起检测。核验摘要无法证明原始测量真实，也不代表厂商或买方认证。
+- 容量估算、市场报价、真实云端、硬盘 SMART 与介质、客户端模型及截图脚本需各自做实机验收。镜像的健康定级保持 `UNKNOWN`。
 
-- **需要**：付费 EV (Extended Validation) 代码签名证书
-- **价格**：DigiCert / Sectigo 约 $300-500 / 年
-- **流程**：买证书 → 验证企业身份（邓白氏号）→ release CI 里 `signtool sign`
-- **当前替代**：用户需在 SmartScreen 点"更多信息 → 仍要运行"
+## 1. Windows 代码签名
 
-## 2. macOS Notarization（避免 Gatekeeper 警告）
+发布流水线已调用 Authenticode 脚本，覆盖桌面端和 CLI，检查证书指纹、签名和时间戳。正式发布仍需要受信任的代码签名证书及 Windows 实机验收。参阅[平台签名说明](../RELEASE-SIGNING.md)。
 
-- **需要**：Apple Developer 账号（$99/年）+ Developer ID Application 证书
-- **流程**：`codesign` → `xcrun notarytool submit` → `xcrun stapler staple`
-- **当前替代**：用户右键 → 打开 → 信任绕过 Gatekeeper
+## 2. macOS 签名和公证
 
-## 3. 真实磁盘镜像测试集
+已接入 Developer ID 签名、notarytool 公证以及应用票据装订。正式发布仍需证书与公证凭据。`REQUIRE_PLATFORM_SIGNING=true` 可在凭据缺失时阻止发布。未配置凭据的开发构建不会获得正式签名。
 
-- **需要**：合法获取的多文件系统镜像（NTFS / APFS / Btrfs / BitLocker 等）
-- **来源**：sleuthkit 测试镜像 / 自建虚拟机（法律最干净）
-- **规模**：~2-5 GB，用 git LFS 或 S3 + CI 下载
+## 3. 实盘和平台验收
 
-## 4. 真 JPEG Huffman state stitching（无 RST 也能拼）
+当前回归集包含 Linux 上新建 FAT16 删除样本、NTFS 模拟删除标记、ext4 可见文件、合成镜像、断点恢复、损坏数据、分级、模拟云端和截图归档。它们没有覆盖所有文件系统版本、USB 转接芯片、SMART 透传、SSD TRIM 以及设备固件。使用有合法授权和已知真值的镜像补充 NTFS、APFS、Btrfs、BitLocker 等实测。真实坏盘优先保全数据，不能把压力测试作为默认排查步骤。
 
-- **工作量**：~3000-5000 行
-- **依赖**：fork stdlib `image/jpeg` 暴露 `decoder.huffmanState` 内部
-- **R-Studio 20 年壁垒**：开源很难追平
-- **当前替代**：block-graph + entropy 健康度 + RST 序号约束，覆盖 ~30% 场景
+运行 `go test -count=1 ./...` 可执行默认测试。在测试机可通过以下环境变量开启附加验证。
 
-## 5. 训练分类器判断 chunk → 文件类型
+| 环境变量 | 验证内容 |
+|---|---|
+| `DR_SURFACE_STRESS=1` | 合成介质压力与边界测试 |
+| `DR_TEST_LARGE_S3=1` | 超过 4 GiB 的模拟 S3 对象，分段上传、分范围下载后对比 SHA-256 |
+| `DR_TEST_DOCUMENT_OCR=1` | 需要本机识别组件及英语模型的合成文档测试 |
 
-- **需要**：数十 GB 标注数据集 + ML 模型
-- **运行时**：cgo + TensorFlow / ONNX，模型权重 ~100MB
-- **不做的理由**：偏离工具定位；开源数据集不易获得
+默认移动设备测试通过临时进程模拟工具，不访问硬件。在授权测试机上可设置 `DR_TEST_MTP_DEVICE` 为 `adb`、`gphoto2` 或 `ios`，再运行 `go test -count=1 -tags mtp_hardware ./internal/mtp -run TestHardwareEnumeration`。
 
-## 6. SMB / NFS 协议级 reader
+Windows 测试机用 `pwsh -NoProfile -File scripts/test-capture-disk-window.ps1 -Cli 本机CLI路径 -RequirePDF -Window` 运行中性窗口和归档测试。脚本只拍摄自建测试窗口，不能代替在 HD Tune、Victoria 的具体版本中核实窗口变化和导出格式。实机操作见[采集说明](../DISK-CAPTURE.md)。
 
-- **工作量**：完整 go-smb2 / go-nfs 客户端 ~5000 行
-- **当前替代**：支持"挂载远程后选镜像文件"，覆盖 95% 场景
+## 4. 文件识别和远程存储
 
-## 7. HSM / KMS 签名集成
+- JPEG 碎片重组仍依赖可用的结构和重启标记。损坏严重、缺失片段或缺少可验证边界时，不保证完整重组。尚无通用的机器学习碎片分类器。
+- SMB 和 NFS 已支持列出共享、按指定范围扫描可见文件。也可发现已挂载网络卷根目录下的镜像。远程文件协议无法提供服务器底层未分配扇区。恢复远端已删除文件需要服务端快照、备份或合法取得的块镜像。
+- 新创建的备份计划会保留目标中额外的文件。旧版无标记计划无法确认归属，程序不自动替换。旧配置若有 `--delete` 或 `/MIR`，仍可能删除目标文件。Unix 安装时会比对原有任务表并检查并发变动，其他程序在最后检查与写入之间仍可更新任务表。
 
-- **现状**：release signing 用 GitHub Secret 存 Ed25519 私钥
-- **升级方向**：AWS KMS / HashiCorp Vault / YubiKey PKCS#11
-- **阻塞**：需要企业账号 + 付费服务
-- **影响**：当前足够个人 / 小团队用；大型 B2B 合规会要求升级
+## 5. 签名和更新体系
 
-## 8. TUF (The Update Framework) 完整 role separation
-
-- **现状**：单一 release 私钥签 SHA256SUMS.txt
-- **TUF 要求**：root / snapshot / timestamp / targets 多角色密钥 + metadata expiry
-- **不做的理由**：对单开发者项目过重；SIGNING.md 明示
-
----
-
-## 决策建议
-
-- **短期**（发布前）：#1, #2 付费解决
-- **中期**（B2B 客户要求时）：#3 真实测试集，#7 HSM 升级
-- **长期 / 看社区**：#4, #5 是行业老大难
-- **永远不做**：#6 偏离工具定位
+应用的发布签名、桌面安装包的系统签名和取证材料签名分属不同验证流程。仓库尚未集成外部 HSM、云 KMS 或完整的 TUF 多角色更新机制。归档摘要仅证明与留存摘要一致，不能作为厂商认证。

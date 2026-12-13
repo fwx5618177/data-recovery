@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'">
+<title>外部检测记录与核对结果</title>
+<style>
+@page{size:A4;margin:16mm}
+body{font:14px/1.6 "PingFang SC","Microsoft YaHei",sans-serif;margin:18px auto;color:#183347;max-width:790px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+header{font-size:13px;letter-spacing:1.5px;color:#006755;font-weight:600;padding:8px 0;border-bottom:2px solid}
+h1{font-size:26px;margin:14px 0 5px}h2{font-size:18px;margin:16px 0 4px}h3{font-size:14px;margin:16px 0 4px}
+p{margin:4px 0}small{color:#435b69}section{border-top:1px solid #bfd1d3;margin-top:18px;break-inside:avoid}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin:10px 0}.grid div{background:#eef4f3;padding:7px 12px}.grid b{display:block;font-size:17px;font-weight:600}
+.alert{color:#954107}code{font-size:11px}table{width:100%;border-collapse:collapse;font-size:12px}th{text-align:left;background:#eef4f3}td,th{padding:5px;border-bottom:1px solid #bfd1d3}tr{break-inside:avoid}
+footer{font-size:12px;color:#4c646d;margin-top:20px}
+figure{margin:10px 0}figure img{display:block;max-width:100%;height:auto;margin:0 auto;box-shadow:0 0 0 1px #bfd1d3}
+figcaption{font-size:12px;color:#435b69;margin-top:6px}a{color:#006755}
+@page wide{size:A4 landscape;margin:11mm}
+@media print{
+ body{margin:auto;max-width:none;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+ .wide{page:wide}
+ .shot{break-before:page}
+ .shot.first{break-before:auto;margin-top:4px}
+ .compact header,.compact h1,.compact p,.zoom{display:none}
+ .compact:before{content:"硬盘检测　/　外部截图存档";font-size:14px;color:#006755;font-weight:600}
+ .shot img{max-height:207mm}
+ .shot.wide img{max-height:132mm}
+ .shot.first img{max-height:187mm}
+ .shot.wide.first img{max-height:113mm}
+ .shot h2{font-size:15px;margin:4px 0}
+ .shot p{font-size:12px}
+ figure{margin:5px 0}
+ h1{font-size:20px;margin-top:6px}
+ footer{margin-top:8px}
+}
+</style>
+<div class="{{if and .Items (wide (index .Items 0))}}wide {{end}}{{if and .Items (index .Items 0).Screenshot}}compact{{end}}">
+<header>硬盘检测　/　外部记录核对</header>
+<h1>外部检测报告</h1>
+<p>共 {{len .Items}} 份来源文件。本次仅离线读取已保存的数据，没有访问被测硬盘。外部记录不参与原生验收定级。“—”表示原件未提供或未识别。</p>
+</div>
+{{range $i,$item:=.Items}}
+<section{{if .Screenshot}} class="shot{{if wide .}} wide{{end}}{{if not $i}} first{{end}}"{{end}}>
+<h2>{{ordinal $i}}　{{.File}} {{with .Data}} · {{.Tool}}{{end}}</h2>
+{{with .SHA256}}<small>原件 SHA-256　<code>{{.}}</code></small>{{end}}
+{{with .Error}}<p class="alert">无法导入　{{.}}</p>{{end}}
+{{with .Screenshot}}
+{{if .RelatedRecord}}<p class="alert">导入者手动关联至第 {{.RelatedRecord}} 项，未自动验证归属。</p>{{end}}
+<figure>
+<img src="{{ordinal $i}}/view.png" alt="截图预览加载失败，请检查记录目录内的 view.png">
+<figcaption>截图预览　{{.Width}} × {{.Height}} px　{{.MediaType}}　原件保存在 {{ordinal $i}}/original.bin　<a class="zoom" href="{{ordinal $i}}/view.png">按原尺寸查看</a></figcaption>
+</figure>
+{{else}}
+{{with .Data}}
+<p>型号 {{or .Model "—"}}　序列号 {{or .Serial "—"}}　固件 {{or .Firmware "—"}}</p>
+<div class="grid">
+<div><small>损坏块占比</small><b>{{if .Damaged}}{{.Damaged}}%{{else}}—{{end}}</b></div>
+<div><small>工具报告的错误数</small><b>{{if .Errors}}{{.Errors}}{{else}}—{{end}}</b></div>
+<div><small>平均速度</small><b>{{if .Average}}{{.Average}} MB/s{{else}}—{{end}}</b></div>
+<div><small>已扫描</small><b>{{or .Scanned "—"}}</b></div>
+<div><small>工具报告的进度</small><b>{{if .Progress}}{{.Progress}}%{{else}}—{{end}}</b></div>
+<div><small>耗时</small><b>{{or .Elapsed "—"}}</b></div>
+</div>
+{{if .Size}}<p>设备容量 {{.Size}} B</p>{{end}}
+{{if or .Start .End .Last .CapacityLBA}}<p>起始 LBA {{if .Start}}{{.Start}}{{else}}—{{end}}　目标终点 {{if .End}}{{.End}}{{else}}—{{end}}　最后位置 {{if .Last}}{{.Last}}{{else}}—{{end}}　总扇区 {{if .CapacityLBA}}{{.CapacityLBA}}{{else}}—{{end}}</p>{{end}}
+{{if .Warnings}}<p>工具报告的警告数 {{.Warnings}}</p>{{end}}
+{{if or .LogSlow .LogErrors .Rows}}<p>{{if .Rows}}逐块记录 {{.Rows}} 行　{{end}}日志中 ≥1 秒 {{.LogSlow}} 条　错误 {{.LogErrors}} 条</p>{{end}}
+{{end}}
+{{end}}
+{{range .Notes}}<p class="alert">{{.}}</p>{{end}}
+{{with .Native}}
+<h3>同序列号的原生测量</h3>
+<table><thead><tr><th>编号</th><th>状态</th><th>实读 / 容量（B）</th><th>读错</th><th>≥1 秒</th><th>原生等级</th></tr></thead>
+{{range .}}<tr><td>{{.ID}}</td><td>{{.Status}}</td><td>{{.Read}} / {{.Size}}</td><td>{{.Errors}}</td><td>{{.Slow}}</td><td>{{.Grade}}</td></tr>{{end}}
+</table>
+{{end}}
+</section>
+{{end}}
+<footer{{if lastWide .Items}} class="wide"{{end}}>外部工具与原生检测的单位、块大小和采样时间可能不同。请保留整个导入目录。文件摘要可核对归档内容，不能证明原始测量的真实性。</footer>
+</html>

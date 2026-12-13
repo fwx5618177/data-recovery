@@ -94,6 +94,10 @@ func parseDirEntries(buf []byte) []DirEntry {
 			FirstCluster: uint32(binary.LittleEndian.Uint16(buf[i+26:i+28])) |
 				uint32(binary.LittleEndian.Uint16(buf[i+20:i+22]))<<16,
 			FileSize: int64(binary.LittleEndian.Uint32(buf[i+28 : i+32])),
+			// FAT SFN creation date and time are distinct from last write.
+			// https://wiki.osdev.org/FAT#Standard_8.3_format
+			CreatedTime: parseFATDate(binary.LittleEndian.Uint16(buf[i+16:i+18]),
+				binary.LittleEndian.Uint16(buf[i+14:i+16])),
 			ModifiedTime: parseFATDate(binary.LittleEndian.Uint16(buf[i+24:i+26]),
 				binary.LittleEndian.Uint16(buf[i+22:i+24])),
 		}
@@ -185,9 +189,12 @@ func parseFATDate(date, tm uint16) *time.Time {
 	hour := int(tm >> 11)
 	minute := int((tm >> 5) & 0x3F)
 	second := int(tm&0x1F) * 2
-	if month < 1 || month > 12 || day < 1 || day > 31 {
+	if month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59 {
 		return nil
 	}
 	t := time.Date(year, time.Month(month), day, hour, minute, second, 0, time.UTC)
+	if t.Day() != day {
+		return nil
+	}
 	return &t
 }

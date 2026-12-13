@@ -203,3 +203,20 @@ describe('recovery-helpers', () => {
     expect(sufficiencyOf(5 * GB, 10 * GB)).toBe('ample')
   })
 })
+
+it('复合查询只保留满足所有条件的记录，保持输入顺序', () => {
+  const records = Array.from({ length: 1000 }, (_, i) => ({
+    id: String(i),
+    fileName: 'a.jpg',
+    extension: 'jpg',
+    category: i % 2 === 0 ? 'image' : 'document',
+    size: i * 1024 * 1024,
+  }))
+  const ids = filterFiles(records, {
+    keyword: 'type:image size:>1MB ext:jpg',
+    hideSystemFiles: true,
+  }).map((f) => f.id)
+  expect(ids).toEqual(
+    records.filter((f) => f.category === 'image' && f.size > 1024 * 1024).map((f) => f.id),
+  )
+})

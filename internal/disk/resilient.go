@@ -1,7 +1,6 @@
 package disk
 
 import (
-	"errors"
 	"io"
 	"sync"
 	"time"
@@ -90,6 +89,11 @@ func (r *ResilientReader) isPoisoned(sectorOff int64) bool {
 	return r.poisonCache[sectorOff]
 }
 
+// Cache only a working set of recent failures. At 512 B/sector a fully
+// unreadable TiB would otherwise need more than two billion map entries.
+// Eviction permits future retries and never discards the bad-sector log.
+const maxPoisonedSectors = 65536
+
 // markPoisoned 把 [offset, offset+size) 范围内所有 sector 标记为 poisoned。
 // 用 sectorSize 对齐，size 不是 sector 倍数时按上取整覆盖。
 func (r *ResilientReader) markPoisoned(offset, size int64) {
@@ -100,6 +104,9 @@ func (r *ResilientReader) markPoisoned(offset, size int64) {
 	}
 	end := offset + size
 	for off := offset - (offset % r.sectorSize); off < end; off += r.sectorSize {
+		if len(r.poisonCache) >= maxPoisonedSectors {
+			clear(r.poisonCache)
+		}
 		r.poisonCache[off] = true
 	}
 }
@@ -129,6 +136,12 @@ func (r *ResilientReader) Cancel() error {
 // 上层不带 ctx 的紧密读循环（Collector / format detector / validateAll）困死，
 // 它们看 err==nil 就觉得读到了数据继续往下走，Cancel 信号完全失效。
 func (r *ResilientReader) ReadAt(buf []byte, offset int64) (int, error) {
+	return r.ReadAtWithGaps(buf, offset, nil)
+}
+
+// ReadAtWithGaps reports the precise ranges substituted with zeros in this
+// request, including cache hits. Concurrent metadata probes are not counted.
+func (r *ResilientReader) ReadAtWithGaps(buf []byte, offset int64, gap func(BadSector)) (int, error) {
 	// v2.8.45: 之前 v2.8.44 在入口加了 rangeHasPoison 锁检查，但健康盘上
 	// 这是 0 收益、纯锁开销。4 worker + IO goroutine 并发读时 mu 抢锁
 	// 反而把吞吐拖下来。改回原始 v2.8.43 行为：直接尝试底层读，失败再
@@ -139,14 +152,14 @@ func (r *ResilientReader) ReadAt(buf []byte, offset int64) (int, error) {
 		return n, err
 	}
 	// v2.8.23: reader 已取消 → 直接透传，禁止当坏扇区 0-fill
-	if IsCancelled(err) {
+	if IsReaderUnavailable(err) {
 		return 0, err
 	}
 	// 出错：按扇区切分逐块重试（内部查 poison cache 秒退已知坏区）
-	return r.readWithRetry(buf, offset)
+	return r.readWithRetry(buf, offset, gap)
 }
 
-func (r *ResilientReader) readWithRetry(buf []byte, offset int64) (int, error) {
+func (r *ResilientReader) readWithRetry(buf []byte, offset int64, gap func(BadSector)) (int, error) {
 	totalSize := int64(len(buf))
 	totalRead := int64(0)
 	sectorBuf := make([]byte, r.sectorSize)
@@ -174,6 +187,9 @@ func (r *ResilientReader) readWithRetry(buf []byte, offset int64) (int, error) {
 				probeBuf = make([]byte, r.maxSkipChunkBytes)
 			}
 			n, err := r.underlying.ReadAt(probeBuf[:chunk], offset+totalRead)
+			if err == nil && int64(n) < chunk {
+				err = io.ErrUnexpectedEOF
+			}
 			if err == nil || err == io.EOF {
 				// 健康 chunk —— 退出 skip mode + 重置 chunk 尺寸
 				copy(buf[totalRead:totalRead+int64(n)], probeBuf[:n])
@@ -182,9 +198,9 @@ func (r *ResilientReader) readWithRetry(buf []byte, offset int64) (int, error) {
 				inSkipMode = false
 				skipChunk = r.sectorSize
 				if err == io.EOF {
-					return int(totalRead), nil
+					return int(totalRead), io.EOF
 				}
-			} else if IsCancelled(err) {
+			} else if IsReaderUnavailable(err) {
 				// v2.8.23: cancel 必须穿透；继续轮 chunk 会让循环跑完才返回
 				return int(totalRead), err
 			} else {
@@ -192,7 +208,7 @@ func (r *ResilientReader) readWithRetry(buf []byte, offset int64) (int, error) {
 				for i := int64(0); i < chunk; i++ {
 					buf[totalRead+i] = 0
 				}
-				r.recordBad(offset+totalRead, chunk, errString(err))
+				r.recordBad(offset+totalRead, chunk, errString(err), gap)
 				r.markPoisoned(offset+totalRead, chunk) // v2.8.44: 下次读这片 sector 秒退
 				totalRead += chunk
 				skipChunk *= 2
@@ -213,6 +229,9 @@ func (r *ResilientReader) readWithRetry(buf []byte, offset int64) (int, error) {
 		// v2.8.44: poison cache 快路径 —— 已知坏扇区直接 0 填充，
 		// 跳过所有 retry + sleep。命中率在重复读同一坏区时极高。
 		if r.isPoisoned(sectorOff) {
+			if gap != nil {
+				gap(BadSector{Offset: sectorOff, Size: readLen, Err: "已知坏区"})
+			}
 			for i := int64(0); i < readLen; i++ {
 				buf[totalRead+i] = 0
 			}
@@ -228,14 +247,20 @@ func (r *ResilientReader) readWithRetry(buf []byte, offset int64) (int, error) {
 		var lastErr error
 		for attempt := 0; attempt < r.maxRetry; attempt++ {
 			n, err := r.underlying.ReadAt(sectorBuf[:readLen], sectorOff)
+			if err == nil && int64(n) < readLen {
+				err = io.ErrUnexpectedEOF
+			}
 			if err == nil || err == io.EOF {
 				copy(buf[totalRead:totalRead+readLen], sectorBuf[:n])
+				if int64(n) < readLen {
+					return int(totalRead) + n, io.EOF
+				}
 				success = true
 				break
 			}
 			lastErr = err
 			// v2.8.23: cancel 必须穿透；不浪费 sleep + retry 在已死的 reader 上
-			if IsCancelled(err) {
+			if IsReaderUnavailable(err) {
 				return int(totalRead), err
 			}
 			// 坏扇区常常需要短暂等待让控制器恢复
@@ -250,7 +275,7 @@ func (r *ResilientReader) readWithRetry(buf []byte, offset int64) (int, error) {
 			for i := int64(0); i < readLen; i++ {
 				buf[totalRead+i] = 0
 			}
-			r.recordBad(sectorOff, readLen, errString(lastErr))
+			r.recordBad(sectorOff, readLen, errString(lastErr), gap)
 			r.markPoisoned(sectorOff, readLen)
 			consecutiveFailures++
 			if consecutiveFailures >= r.consecutiveFailureThreshold {
@@ -262,9 +287,19 @@ func (r *ResilientReader) readWithRetry(buf []byte, offset int64) (int, error) {
 	return int(totalRead), nil
 }
 
-func (r *ResilientReader) recordBad(off, size int64, msg string) {
+func (r *ResilientReader) recordBad(off, size int64, msg string, gap func(BadSector)) {
+	if gap != nil {
+		gap(BadSector{Offset: off, Size: size, Err: msg})
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if n := len(r.badSectors); n > 0 {
+		last := &r.badSectors[n-1]
+		if last.Offset+last.Size == off && last.Err == msg {
+			last.Size += size
+			return
+		}
+	}
 	r.badSectors = append(r.badSectors, BadSector{Offset: off, Size: size, Err: msg})
 }
 
@@ -286,7 +321,3 @@ func errString(err error) string {
 
 // 编译期断言
 var _ DiskReader = (*ResilientReader)(nil)
-
-// 我们故意不引 errors.Is 检查 specific OS error；任何 non-EOF error 都触发重试，
-// 这样跨平台行为一致。如果上层想"区分'真坏'和'临时忙'"未来可加 IsRetryable 接口。
-var _ = errors.New // 占位防 import 优化掉

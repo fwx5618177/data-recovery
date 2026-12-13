@@ -171,7 +171,9 @@ func TestEndToEnd_DecryptingReader_RoundTrip(t *testing.T) {
 	// SHA-256 整盘对比，最严格
 	encryptedSHA := sha256.Sum256(encrypted)
 	decryptedFull := make([]byte, len(plaintext))
-	dec.ReadAt(decryptedFull, 0)
+	if n, err := dec.ReadAt(decryptedFull, 0); err != nil || n != len(decryptedFull) {
+		t.Fatalf("ReadAt: n=%d, err=%v", n, err)
+	}
 	plainSHA := sha256.Sum256(plaintext)
 	gotSHA := sha256.Sum256(decryptedFull)
 	if encryptedSHA == plainSHA {

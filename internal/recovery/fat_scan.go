@@ -222,16 +222,12 @@ func (e *Engine) cacheFATSource(id string, src fatRecoverySource) {
 // recoverFATFile 恢复 FAT12/16/32 来源的文件。
 // 与 exFAT 路径对称：构造 cluster 列表 → WriteFATFile。
 // 对已删除 FAT 文件，FAT 链经常被清 0，FileClusterList 会退化成连续启发。
-func (e *Engine) recoverFATFile(file *types.RecoveredFile, outputPath string) error {
+func (e *Engine) recoverFATFile(writer *SafeWriter, file *types.RecoveredFile, outputPath string) error {
 	e.mu.RLock()
 	source, ok := e.fatSources[file.ID]
-	writer := e.writer
-	reader := e.reader
+	reader := writer.reader
 	e.mu.RUnlock()
 
-	if writer == nil {
-		return fmt.Errorf("写入器未初始化")
-	}
 	if !ok || source.Boot == nil {
 		return fmt.Errorf("FAT 恢复源已丢失 (ID=%s)", file.ID)
 	}

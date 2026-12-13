@@ -1,15 +1,37 @@
 # 数据恢复大师
 
-开源、跨平台、完全离线的数据恢复工具。专为"电脑被盗 / 系统被重置 / 误删 / 误格式化 / BitLocker 锁住 / RAID 崩盘"等真实场景设计。
+开源、跨平台、支持离线工作的数据恢复工具。专为"电脑被盗 / 系统被重置 / 误删 / 误格式化 / BitLocker 锁住 / RAID 崩盘"等真实场景设计。
 
 [![Release](https://img.shields.io/github/v/release/fwx5618177/data-recovery-win)](../../releases)
-[![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](./LICENSE)
+[![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](#license)
 [![staticcheck](https://img.shields.io/badge/staticcheck-0%20warnings-green)]()
 [![gosec](https://img.shields.io/badge/gosec-0%20issues-green)]()
 
 <p align="center">
   <img src="./assets/screenshots/01-home-light.png" alt="数据恢复大师 v2.9.0 主界面" width="100%" />
 </p>
+
+## 存储助手
+
+首页选择 **存储助手**，输入“我的 D 盘误删了几份去年创建的年报”，先预览检索条件，再选来源、核对候选、指定独立输出目录。也可[复核同名候选的正文](CONTENT-SEARCH.md)、连续观测容量变化、结合 eBay 美、英、澳、加四站或本地报价按实测增长比较扩容选择，或预览冷文件并加密分片。支持可选冗余、WebDAV 与 AWS S3 混合发布、密文取回和桌面还原。默认使用本地规则，可选本机 Ollama 或通过 MCP 对接 AI 客户端。
+
+```sh
+data-recovery-cli wish plan --text '我的D盘误删了几份去年创建的年报'
+```
+
+参阅 [CLI 和 MCP 接入说明](WISH.md)、[AI 操作技能](.agents/skills/storage-wish/SKILL.md)、[加密归档与还原](STORAGE-ARCHIVE.md)、[三云发布](CLOUD-PUBLISH.md) 和 [Windows 指定窗口截图](DISK-CAPTURE.md)。
+
+[桌面功能与 CLI 对照](CLI-COVERAGE.md)列出了每个桌面后端方法的命令或保留原因。运行 `data-recovery-cli capabilities` 查看当前版本的机器可读清单。`files` 用于扫描报告分页、文件预览、取证导出和失败重试。`local` 用于本机设备、阵列、备份、OCR、共享目录及并行文件扫描。
+
+## 批量硬盘检测
+
+在桌面端选择 **扫盘与定级**，添加指定设备或镜像，设置快速、完整、随机或深度读测。可暂停、继续、按盘续扫，查看响应时间地图、速度、异常偏移、SMART 和分级依据。批次自动生成汇总，镜像或证据不足时保留 UNKNOWN。
+
+用 `make cli` 构建命令行工具。运行 `build/bin/data-recovery-cli surface --output ./batch-01 --pdf ./a.img ./b.img`，可按盘保存读取覆盖率、延迟分布、速度、异常位置和报告。实体设备会尝试采集读测前后的 SMART。已有结果可用 `surface-report` 离线重建报告。
+
+Windows 在 **扫盘与定级 → 连续截图并生成报告** 中选择 HD Tune 或 Victoria 的进程。可导入已有日志，或等待指定的新日志导出。可勾选“日志就绪后拍最后一张”。选择特定版本的 HD Tune Pro 时，另有实验性 `surface-hdtune` 命令，核对设备序号、序列号和审批后可启动只读错误扫描。Victoria 仍需在软件中选盘启动。保留原件、回执和报告，按[采集说明](DISK-CAPTURE.md)联合校验。
+
+AI 可通过本地 CLI 或 stdio MCP 启动后台任务、查询状态和离线出报告。可在中断后整批续扫，导入 HD Tune / Victoria 的历史记录，并通过人工标注样本检查定级规则。可独立[核验原生逐块记录和报告](NATIVE-AUDIT.md)。参阅 [第三方导入](DISK-IMPORT.md)、[批次检测与 MCP](DISK-SURFACE.md)、[文件恢复 CLI](CLI-RECOVERY.md) 和 [AI 扫盘技能](.agents/skills/disk-surface/SKILL.md)。
 
 ## 界面展示
 
@@ -154,21 +176,23 @@
 
 ---
 
-## 取证功能（B2B 差异化）
+## 恢复取证与独立校验
 
-每次恢复自动生成：
+CLI 的 `evidence` 和 `evidence-verify` 用法见 [取证命令与独立校验](RECOVERY-EVIDENCE.md)。
+
+桌面端成功写出完整或部分恢复的文件后，会进入“正在生成取证包”阶段。程序仅对本次写出的文件计算摘要。每次导出在恢复输出目录内新建独立的 `evidence-日期-随机标识/` 子目录。可在恢复结果页点击“打开取证目录”。附件写入失败时保留已恢复文件，任务显示失败原因。
 
 | 文件 | 内容 |
 |---|---|
-| `custody.json` | 保管链：工具版本 / 操作员 / 时间 / 源盘 / 每文件 SHA-256 / manifest 自 SHA-256 |
-| `custody.signed.json` | 上述 + Ed25519 数字签名 + RFC 3161 时间戳 |
-| `evidence_report.html` | 专业取证报告（浏览器 Ctrl+P 可打成 PDF） |
-| `evidence.zip` | 一键交付包：以上全部 + 公钥 + 校验脚本 + README |
+| `custody.json`、`custody.plist` | 工具版本、操作员、时间、来源、每个文件的大小和 SHA-256、清单摘要 |
+| `custody.signed.json` | 带本机 Ed25519 签名的清单，可附 RFC 3161 响应 |
+| `evidence_report.html` | 可在浏览器中打开及打印的取证报告 |
+| `evidence.zip` | 已签名清单、签名原文、公钥、签名、校验脚本与说明。原始恢复文件需另外保管 |
 
-**证据链强度**：
-- 签名：本地 Ed25519（PBKDF2 派生，支持扩展到 HSM/KMS）
-- 时间戳：默认 freetsa.org / digicert / sectigo（RFC 3161 可信 TSA）
-- 第三方可用 `openssl ts -verify` + `bash verify.sh` 独立校验
+- 在桌面端使用“校验证据保管链”，选择含 `custody.json` 的目录。新目录需保留原名和相对于恢复文件的位置，旧版直接放在输出目录的清单也可校验。
+- 如需独立校验，在可信环境解压取证包，检查脚本后使用 Bash、Python 3、OpenSSL 3 或更新版本运行 `bash verify.sh`。脚本会检查清单、签名原文、公钥及签名。需通过独立渠道核对公钥指纹。文件本身的 SHA-256 需另行比对。
+- 桌面端默认本地签名。若需外部时间戳，启动前将 `DATA_RECOVERY_TSA_URL` 设为指定的 HTTPS 时间戳服务。程序向该服务提交签名原文的 SHA-256 和随机数。若未取得匹配的响应，保留本地签名包并提示失败。
+- 若取证包附有时间戳，请使用独立获得的可信根证书运行 `TSA_CA_FILE=/trusted/root.pem bash verify.sh`，需要时再设置 `TSA_CHAIN_FILE` 指定中间证书。原始响应的签名、证书链和摘要由 OpenSSL 核实，以验证通过的响应内时间为准。
 
 ---
 
@@ -224,7 +248,7 @@
 3. 启动本工具 → 选镜像文件 → 完整扫描
 4. BitLocker 自动检测 → 填 recovery key 或 hiberfil.sys 路径
 5. 选文件恢复到**另一块物理盘**（同盘保护自动阻止）
-6. 恢复完成自动生成 `evidence.zip` 可作司法存证
+6. 在恢复结果页打开取证目录，核对清单和签名
 
 ### 2. U 盘误格式化
 
@@ -291,9 +315,9 @@ CI：staticcheck + gosec + race test 每 PR 跑
 ## 从源码构建
 
 ```bash
-# 需要 Go 1.22+ / Node 20+ / Wails v2.12.0
+# 需要 Go 1.25+ / Node 20+ / pnpm 10.33.2 / Wails v2.12.0
 go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0
-cd frontend && pnpm install && cd ..
+cd frontend && pnpm install --frozen-lockfile && cd ..
 
 # 开发模式（热重载）
 wails dev
@@ -302,16 +326,21 @@ wails dev
 wails build -platform windows/amd64
 wails build -platform linux/amd64
 
-# 测试
-go test -race ./...
+# 检查 Go 子包、短模式竞态、前端类型和测试、格式及生产构建
+make check
+
+# 补充回归用例与平台构建
+make test-review
+make verify-platforms
 staticcheck ./...
+golangci-lint run ./...
 ```
 
 ---
 
 ## 隐私保证
 
-- 🔒 **完全离线**：除"检查 GitHub 新版"外不连任何外网
+- 🔒 **本地优先**。默认离线分析。检查更新、显式调用 eBay 查询、用户批准的云端发布与取回会联网。可选 Ollama 使用本机回环地址，外部模型客户端与同步工具的联网行为由各自配置决定。
 - 🔒 **密钥不落盘**：BitLocker key / FileVault key / 内存 VMK 只在内存使用
 - 🔒 **只读源盘**：扫描全程源盘只读
 - 🔒 **同盘保护**：输出目录必须不同物理盘（Windows IOCTL 真实校验）

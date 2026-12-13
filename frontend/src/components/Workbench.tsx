@@ -1,3 +1,4 @@
+import type { ScanProgress } from '../types/wails'
 import React, { useEffect, useMemo, useState } from 'react'
 import FileTable from './FileTable'
 import BestChanceFirst from './BestChanceFirst'
@@ -40,7 +41,7 @@ const SOURCE_KEYS = ['ntfs', 'carver']
 interface WorkbenchProps {
   selectedDrive: any
   scanActive: boolean
-  scanProgress: any
+  scanProgress: ScanProgress
   bitlockerState: any
   files: any[]
   outputDir: string
@@ -222,6 +223,9 @@ export default function Workbench({
     : 'unknown'
 
   const percent = clampPercent(scanProgress?.percent || 0)
+  const incomplete =
+    ['failed', 'cancelled'].includes(scanProgress.phase) ||
+    !!(scanProgress.skippedBytes || scanProgress.zeroFilledBytes)
   const phaseLabel = phaseText(scanProgress?.phase, scanActive)
   // v2.8.3：indeterminate 只在"扫描激活但完全没拿到任何 progress 数据"时显示。
   // 之前是 percent === 0 就 indeterminate —— 但后端可能合法报 percent=0 的初始进度，
@@ -249,6 +253,8 @@ export default function Workbench({
             <div className="progress-strip__phase">
               {scanActive ? (
                 <IconPlay size={16} className="muted" />
+              ) : incomplete ? (
+                <IconAlertTriangle size={16} />
               ) : (
                 <IconCheckCircle size={16} style={{ color: 'var(--success)' }} />
               )}
@@ -338,6 +344,21 @@ export default function Workbench({
             >
               {scanProgress.currentFile}
             </div>
+          )}
+          {!!(scanProgress.skippedBytes || scanProgress.zeroFilledBytes) && (
+            <details>
+              <summary>
+                跳过 {formatSize(scanProgress.skippedBytes ?? 0)} · 补零{' '}
+                {formatSize(scanProgress.zeroFilledBytes ?? 0)}，相关文件可能不完整
+              </summary>
+              <div className="mono" style={{ maxHeight: 120, overflow: 'auto' }}>
+                {scanProgress.gaps?.map((gap, i) => (
+                  <div key={i}>
+                    偏移 {gap.offset} B · 长度 {gap.size} B · {gap.err}
+                  </div>
+                ))}
+              </div>
+            </details>
           )}
           {bitlockerState && bitlockerState.phase === 'deriving' && (
             <div
@@ -437,7 +458,8 @@ export default function Workbench({
       {viewMode === 'buckets' && (
         <section className="workbench__files">
           <BestChanceFirst
-            files={files}
+            total={files.length}
+            bucketed={bucketed}
             scanActive={scanActive}
             onBulkSelect={handleBucketBulkSelect}
             onDrillBucket={handleBucketDrillIn}
@@ -770,6 +792,8 @@ export default function Workbench({
 }
 
 function phaseText(phase: string, active: boolean) {
+  if (!active && phase === 'failed') return '扫描失败'
+  if (!active && phase === 'cancelled') return '扫描已取消'
   if (!active && (phase === 'complete' || phase === 'validating')) return t('scan.phase.complete')
   switch (phase) {
     case 'ntfs':

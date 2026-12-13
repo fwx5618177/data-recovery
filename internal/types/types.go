@@ -148,15 +148,17 @@ type RecoveredFile struct {
 
 // ScanProgress 扫描进度（实时推送到前端）
 type ScanProgress struct {
-	Phase        string  `json:"phase"`   // "ntfs" / "carving" / "validating"
-	Percent      float64 `json:"percent"` // 0-100
-	BytesScanned int64   `json:"bytesScanned"`
-	TotalBytes   int64   `json:"totalBytes"`
-	FilesFound   int     `json:"filesFound"`
-	CurrentFile  string  `json:"currentFile"`
-	Speed        int64   `json:"speed"` // bytes/sec
-	ETA          string  `json:"eta"`
-	Elapsed      string  `json:"elapsed"`
+	Phase           string  `json:"phase"`   // "ntfs" / "carving" / "validating"
+	Percent         float64 `json:"percent"` // 0-100
+	BytesScanned    int64   `json:"bytesScanned"`
+	SkippedBytes    int64   `json:"skippedBytes,omitempty"`
+	ZeroFilledBytes int64   `json:"zeroFilledBytes,omitempty"`
+	TotalBytes      int64   `json:"totalBytes"`
+	FilesFound      int     `json:"filesFound"`
+	CurrentFile     string  `json:"currentFile"`
+	Speed           int64   `json:"speed"` // bytes/sec
+	ETA             string  `json:"eta"`
+	Elapsed         string  `json:"elapsed"`
 }
 
 // RecoveryProgress 恢复进度
@@ -170,12 +172,22 @@ type RecoveryProgress struct {
 	Failed       int    `json:"failed"`
 }
 
+// ScanGap 是深度扫描时未能从源中读取的绝对字节范围。
+type ScanGap struct {
+	Offset int64  `json:"offset"`
+	Size   int64  `json:"size"`
+	Err    string `json:"err"`
+}
+
 // ScanResult 扫描结果汇总
 type ScanResult struct {
-	Files        []*RecoveredFile `json:"files"`
-	Duration     float64          `json:"duration"` // 秒
-	TotalScanned int64            `json:"totalScanned"`
-	Stats        map[string]int   `json:"stats"` // category -> count
+	Files           []*RecoveredFile `json:"files"`
+	Duration        float64          `json:"duration"` // 秒
+	TotalScanned    int64            `json:"totalScanned"`
+	SkippedBytes    int64            `json:"skippedBytes,omitempty"`
+	ZeroFilledBytes int64            `json:"zeroFilledBytes,omitempty"`
+	Gaps            []ScanGap        `json:"gaps,omitempty"` // 最多 128 段，字节计数覆盖全部范围
+	Stats           map[string]int   `json:"stats"`          // category -> count
 }
 
 // FormatSize 将字节数转为人类可读的字符串

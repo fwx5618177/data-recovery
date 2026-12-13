@@ -106,7 +106,9 @@ func TestZIPStitcher_AutoFallbackWhenEOCDMissing(t *testing.T) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	w, _ := zw.Create("foo.txt")
-	w.Write([]byte("hi"))
+	if _, err := w.Write([]byte("hi")); err != nil {
+		t.Fatal(err)
+	}
 	zw.Close()
 	original := buf.Bytes()
 
@@ -128,5 +130,26 @@ func TestZIPStitcher_AutoFallbackWhenEOCDMissing(t *testing.T) {
 	}
 	if res.EntriesRead != 1 {
 		t.Errorf("应恢复 1 个 entry, got %d", res.EntriesRead)
+	}
+}
+
+func TestStitcherRejectsZIP64SentinelsWithoutLocator(t *testing.T) {
+	data := make([]byte, 22)
+	copy(data, "PK\x05\x06")
+	copy(data[10:20], bytes.Repeat([]byte{0xff}, 10))
+	s := NewZIPStitcher(&memReader{data: data}, 0, int64(len(data)))
+	if _, _, err := s.findEOCD(); err == nil {
+		t.Fatal("ZIP64 sentinels were treated as directory offsets")
+	}
+}
+
+func TestStitcherRejectsTruncatedZIP64Extra(t *testing.T) {
+	cd := make([]byte, 46)
+	copy(cd, "PK\x01\x02")
+	copy(cd[20:24], bytes.Repeat([]byte{0xff}, 4))
+	cd[30] = 16
+	s := new(ZIPStitcher)
+	if _, err := s.parseCentralDir(cd, 1); err == nil {
+		t.Fatal("truncated extra field accepted")
 	}
 }

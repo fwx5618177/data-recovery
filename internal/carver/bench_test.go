@@ -2,7 +2,6 @@ package carver
 
 import (
 	"context"
-	"crypto/rand"
 	"testing"
 
 	"data-recovery/internal/signature"
@@ -14,7 +13,7 @@ import (
 func BenchmarkDetectFragmentationParanoid(b *testing.B) {
 	const size = 1 * 1024 * 1024 // 1 MB 文件
 	disk := make([]byte, size)
-	rand.Read(disk)
+	fillRandomFixture(b, disk)
 	r := testutil.NewMemReader(disk)
 
 	b.ResetTimer()
@@ -26,7 +25,7 @@ func BenchmarkDetectFragmentationParanoid(b *testing.B) {
 
 func BenchmarkByteEntropy(b *testing.B) {
 	buf := make([]byte, 32*1024)
-	rand.Read(buf)
+	fillRandomFixture(b, buf)
 	b.ResetTimer()
 	b.SetBytes(int64(len(buf)))
 	for i := 0; i < b.N; i++ {
@@ -49,7 +48,7 @@ func BenchmarkByteEntropy(b *testing.B) {
 func BenchmarkScan_RandomDisk_64MB(b *testing.B) {
 	const size = 64 * 1024 * 1024
 	data := make([]byte, size)
-	rand.Read(data)
+	fillRandomFixture(b, data)
 	sigDB := signature.NewSignatureDB()
 
 	b.ResetTimer()

@@ -2,14 +2,10 @@ package appcore
 
 import (
 	"context"
-	"fmt"
 	"time"
-
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"data-recovery/internal/netfs"
 	"data-recovery/internal/recovery"
-	"data-recovery/internal/types"
 )
 
 // SuggestNetworkMount 给定 smb:// / nfs:// / iscsi:// URL 返回挂载步骤
@@ -17,7 +13,7 @@ func (a *App) SuggestNetworkMount(url string) []netfs.MountAdvice {
 	return netfs.SuggestMount(url)
 }
 
-// FindMountedRemoteImages 扫 /Volumes / /mnt 找已挂载远程盘里的镜像
+// FindMountedRemoteImages 仅列举已挂载网络共享根目录中的镜像，也支持 Windows 映射盘符。
 func (a *App) FindMountedRemoteImages() []string {
 	return netfs.FindMountedRemoteImages()
 }
@@ -79,7 +75,7 @@ func (a *App) SMBListShares(host string, port int, user, password, domain string
 		return nil, err
 	}
 	defer sess.Close()
-	return sess.ListShares()
+	return sess.ListSharesContext(ctx)
 }
 
 // NFSListExports 连 NFS server 并列出 export 点。
@@ -113,20 +109,7 @@ type SMBScanRequestWails struct {
 // StartSMBScan 后台启动 SMB 扫描，通过 scan:progress / scan:fileFound 事件流式推送结果。
 // 与盘扫描复用同一套事件契约，前端不用特殊处理。
 func (a *App) StartSMBScan(req SMBScanRequestWails) error {
-	a.mu.Lock()
-	if a.engine.IsScanning() {
-		a.mu.Unlock()
-		return fmt.Errorf("已有扫描任务正在进行")
-	}
-	a.mu.Unlock()
-
-	go func() {
-		ctx, cancel := context.WithCancel(context.Background())
-		a.mu.Lock()
-		a.smbScanCancel = cancel
-		a.mu.Unlock()
-		defer cancel()
-
+	return a.startFileScan("smb://"+req.Host, "smb", &a.smbScanCancel, func(ctx context.Context, cb recovery.ScanCallbacks) error {
 		_, err := a.engine.ScanSMBShare(
 			ctx,
 			recovery.SMBScanRequest{
@@ -134,22 +117,9 @@ func (a *App) StartSMBScan(req SMBScanRequestWails) error {
 				User: req.User, Password: req.Password, Domain: req.Domain,
 				Shares: req.Shares, MaxDepth: req.MaxDepth, MaxFiles: req.MaxFiles,
 			},
-			func(p types.ScanProgress) {
-				wailsRuntime.EventsEmit(a.ctx, "scan:progress", p)
-			},
-			func(f *types.RecoveredFile) {
-				a.emitFileFoundBatched(f)
-			},
-		)
-		if err != nil {
-			appLogger.Warn("SMB 扫描出错", "err", err)
-			a.emitScanError(err.Error())
-			return
-		}
-		result := a.engine.Results()
-		a.emitScanCompleted(result)
-	}()
-	return nil
+			cb.OnProgress, cb.OnFileFound)
+		return err
+	})
 }
 
 // NFSScanRequestWails NFS 扫描参数
@@ -166,20 +136,7 @@ type NFSScanRequestWails struct {
 
 // StartNFSScan 后台启动 NFS v3 扫描。
 func (a *App) StartNFSScan(req NFSScanRequestWails) error {
-	a.mu.Lock()
-	if a.engine.IsScanning() {
-		a.mu.Unlock()
-		return fmt.Errorf("已有扫描任务正在进行")
-	}
-	a.mu.Unlock()
-
-	go func() {
-		ctx, cancel := context.WithCancel(context.Background())
-		a.mu.Lock()
-		a.nfsScanCancel = cancel
-		a.mu.Unlock()
-		defer cancel()
-
+	return a.startFileScan("nfs://"+req.Host, "nfs", &a.nfsScanCancel, func(ctx context.Context, cb recovery.ScanCallbacks) error {
 		_, err := a.engine.ScanNFSExport(
 			ctx,
 			recovery.NFSScanRequest{
@@ -187,22 +144,9 @@ func (a *App) StartNFSScan(req NFSScanRequestWails) error {
 				UID: req.UID, GID: req.GID,
 				Exports: req.Exports, MaxDepth: req.MaxDepth, MaxFiles: req.MaxFiles,
 			},
-			func(p types.ScanProgress) {
-				wailsRuntime.EventsEmit(a.ctx, "scan:progress", p)
-			},
-			func(f *types.RecoveredFile) {
-				a.emitFileFoundBatched(f)
-			},
-		)
-		if err != nil {
-			appLogger.Warn("NFS 扫描出错", "err", err)
-			a.emitScanError(err.Error())
-			return
-		}
-		result := a.engine.Results()
-		a.emitScanCompleted(result)
-	}()
-	return nil
+			cb.OnProgress, cb.OnFileFound)
+		return err
+	})
 }
 
 // StopNASScan 取消正在进行的 SMB/NFS 扫描。

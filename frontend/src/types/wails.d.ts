@@ -1,12 +1,16 @@
-// Wails IPC + runtime 类型声明
-//
-// **策略**：strong-type 用得最多的核心 method，其它走 `[key: string]: any`
-// 兜底（不会 compile error）。100+ 个 IPC method 一次全列工作量太大、易过时。
-// 渐进迁移：未来谁碰到哪个 method 就给它加精确签名。
-//
-// 真正"权威"的 TS bindings 应当来自 `wails generate ts` —— 但那要求 wails 正常
-// 跑 wails dev / build 生成；本文件是手写的精简补丁，足够 IDE 自动完成 + 编译期
-// catch IPC 名字打错（v2.4.0 audit 时发现的真实 bug）。
+// Wails desktop bridge. Keep method and DTO signatures synchronized with appcore.
+
+import type {
+  ColdFile,
+  WishContent,
+  WishPlan,
+  WishReview,
+  WishStorage,
+  WishArchive,
+  WishOutcome,
+} from '../wish'
+import type { SurfaceBatchPlan, SurfaceTask, SurfaceRequest, SurfaceResult } from '../surface'
+import type { BackendSmartHealth } from '../drive-adapters'
 
 declare global {
   interface Window {
@@ -29,11 +33,6 @@ declare global {
     }
   }
 }
-
-// v2.8.52: Wails generate 的模块 (wailsjs/go/{appcore,main}/App, wailsjs/runtime/runtime)
-// 在源代码不存在 (gitignored, build 时才生成)。tsc 找不到。
-// TS 的 `declare module` 不支持相对路径 shim，所以走 import.ts 那两行 `@ts-ignore` 兜底。
-// 这里只放纯 ambient 类型声明（不涉及模块路径）。
 
 // =============================================================================
 // 业务数据类型（与 Go 端 struct 对应；保持手动同步）
@@ -65,7 +64,36 @@ export interface RecoveredFile {
   [key: string]: unknown
 }
 
+export interface ScanSnapshot {
+  drivePath: string
+  driveLabel?: string
+  files: RecoveredFile[] | null
+  progress: ScanProgress
+  completed: boolean
+  carverResumeOffset?: number
+}
+
+export interface RecoveryTask {
+  id: string
+  sequence: number
+  state: 'running' | 'stopping' | 'finalizing' | 'failed' | 'cancelled' | 'completed'
+  evidenceDir?: string
+  progress: RecoveryProgress
+  records?: FileRecoveryRecord[]
+  error?: string
+}
+
+export interface ScanResult {
+  files?: RecoveredFile[] | null
+  skippedBytes?: number
+  zeroFilledBytes?: number
+  gaps?: BadSector[]
+}
+
 export interface ScanProgress {
+  skippedBytes?: number
+  zeroFilledBytes?: number
+  gaps?: BadSector[]
   phase: string
   percent: number
   bytesScanned: number
@@ -97,6 +125,7 @@ export interface FileRecoveryRecord {
   sizeHuman?: string
   state: 'success' | 'partial' | 'failed' | 'skipped' | string
   outputPath?: string
+  sha256?: string
   message?: string
   durationMs?: number
   completedAt?: string
@@ -200,10 +229,60 @@ export interface RAIDScanRequest {
 }
 
 // =============================================================================
-// WailsApp interface —— 强类型签名 + index signature 兜底
+// WailsApp interface
 // =============================================================================
 
 export interface WailsApp {
+  PlanWish(text: string, model: string): Promise<WishPlan>
+  FindWish(plan: string, source: string, output: string, report: string): Promise<WishReview>
+  CheckWishContent(
+    plan: string,
+    approved: string,
+    source: string,
+    ids: string[],
+    terms: string[],
+    ocr: boolean,
+  ): Promise<WishContent>
+  VerifyWishArchive(plan: string, parts: string[], secret: string): Promise<WishArchive>
+  PrepareWishRestore(plan: string, parts: string[], parent: string): Promise<string>
+  RestoreWishArchive(
+    plan: string,
+    parts: string[],
+    destination: string,
+    secret: string,
+  ): Promise<string>
+  InspectWishParts(
+    plan: string,
+    dirs: string[],
+    parents: string[],
+    offers: string,
+    required: number,
+  ): Promise<WishStorage>
+  RecoverWish(
+    plan: string,
+    approval: string,
+    source: string,
+    ids: string[],
+    parent: string,
+  ): Promise<WishOutcome>
+  InspectWish(plan: string, dirs: string[], parents: string[], offers: string): Promise<WishStorage>
+  WishFiles(digest: string, page: number): Promise<ColdFile[]>
+  ArchiveWish(plan: string, approval: string, secret: string): Promise<WishArchive>
+  StopWish(): Promise<void>
+  AuditSurfaceBatch(
+    dir: string,
+    digest: string,
+  ): Promise<{
+    digest: string
+    pinned: boolean
+    fileCount: number
+    directory: string
+    warnings: string[]
+  }>
+  StopSurfaceAudit(): Promise<void>
+  VerifySurfaceImport(
+    id: string,
+  ): Promise<{ intact: boolean; pinned: boolean; checkedFiles: number }>
   // ---- 启动 / 系统 ----
   GetAppVersion(): string | Promise<string>
   IsAdmin(): boolean | Promise<boolean>
@@ -211,11 +290,83 @@ export interface WailsApp {
   RequestAdminElevation?(): Promise<void>
   OpenDiskPermissionSettings?(): Promise<void>
 
+  // ---- 只读扫盘与定级 ----
+  StartSurfaceTask(request: SurfaceRequest): Promise<SurfaceTask>
+  PreviewSurfaceCapture(
+    tool: string,
+    pid: number,
+    count: number,
+    interval: number,
+    output: string,
+    log: string,
+    waitLogSeconds: number,
+    finalFrame: boolean,
+    pdf: boolean,
+  ): Promise<{
+    approval: string
+    plan: {
+      title: string
+      executable: string
+      executableSHA256: string
+      signature: string
+      output: string
+      importOutput: string
+      log?: string
+      logSHA256?: string
+      waitLogSeconds?: number
+      finalFrame?: boolean
+      fileVersion?: string
+      processId: number
+      captureCount: number
+      intervalSeconds: number
+      pdf: boolean
+    }
+  }>
+  StartSurfaceCapture(approval: string): Promise<SurfaceTask>
+  StartSurfaceImport(output: string, pdf: boolean): Promise<SurfaceTask | null>
+  OpenSurfaceReport(id: string, pdf: boolean): Promise<void>
+  PauseSurfaceTask(id: string, pause: boolean): Promise<void>
+  StopSurfaceTask(id: string): Promise<void>
+  GetSurfaceTask(): Promise<SurfaceTask | null>
+  LoadSurfaceBatchPlan(dir: string): Promise<SurfaceBatchPlan>
+  LoadSurfaceCheckpoint(path: string): Promise<SurfaceRequest>
+  ExportSurfaceReport(path: string, output: string, pdf: boolean): Promise<string>
+  LoadSurfaceReport(path: string): Promise<SurfaceResult>
+  QueryDiskHealth(path: string): Promise<BackendSmartHealth>
+  SelectDirectory(title: string): Promise<string>
+  SelectFile(title: string, name: string, filter: string): Promise<string>
+  ShowInFolder(path: string): Promise<void>
+
   // ---- 扫描 ----
   GetDrives(): Promise<DriveInfo[]>
   StartScan(drivePath: string, mode: string): Promise<void>
   StopScan(): void | Promise<void>
-  GetScanResults(): Promise<unknown>
+  GetScanResults(): Promise<ScanResult>
+  LoadLastSession(): Promise<ScanSnapshot | null>
+  RestoreLastSession(): Promise<ScanSnapshot>
+  ResumeLastScan(): Promise<void>
+  DiscardSession(): Promise<void>
+  StartScanWithOptions(path: string, mode: string, includeDeletedPartitions: boolean): Promise<void>
+  StartRecoveryTask(ids: string[], out: string, sameDisk: boolean, exif: boolean): Promise<string>
+  GetRecoveryTask(id: string): Promise<RecoveryTask | null>
+  StopRecoveryTask(id: string): Promise<void>
+  StopAndroidBackupScan(): Promise<void>
+  StopIOSBackupScan(): Promise<void>
+  CancelDiskDump(): Promise<void>
+  GetFreeSpace(path: string): Promise<{ available: number; total: number }>
+  ValidateOutputDir(path: string): Promise<string>
+  SelectOutputDir(): Promise<string>
+  SelectImageFile(): Promise<string>
+  OpenFolder(path: string): Promise<void>
+  ExportRecoveryReport(path: string): Promise<string>
+  IsSystemDrive(path: string): Promise<boolean>
+  UnlockBitLockerAndScan(path: string, offset: string, key: string, mode: string): Promise<void>
+  UnlockBitLockerWithMemoryImage(
+    path: string,
+    offset: string,
+    memory: string,
+    mode: string,
+  ): Promise<void>
   GetBadSectors(): Promise<BadSector[]>
   ReadFilePreview(fileID: string, maxBytes: number): Promise<Uint8Array | string>
 
@@ -293,6 +444,8 @@ export interface WailsApp {
   InspectAndroidBackup(path: string): Promise<AndroidBackupInfo>
   StartAndroidBackupScan(path: string, password: string): Promise<void>
   StopAndroidBackupScan(): Promise<void>
+  BackupInstallCommand(sourceDir: string, destDir: string, hourOfDay: number): Promise<string>
+  ScheduleBackup(sourceDir: string, destDir: string, hourOfDay: number): Promise<void>
   UnscheduleBackup(): Promise<void>
   MTPCheck(): Promise<{ available: boolean; version?: string; installURL?: string }>
   MTPListDevices(): Promise<MTPDevice[]>
@@ -340,8 +493,11 @@ export interface WailsApp {
   CancelPTPPull(): Promise<void>
   CancelDiskDump(): Promise<void>
 
-  // ---- 兜底：上面没列的 IPC 走这里，类型 any（编译过得去，自动完成弱） ----
-  [methodName: string]: (...args: any[]) => unknown
+  GetEncryptedReaderCacheStats(): Promise<unknown>
+  ListShadowCopies(): Promise<unknown[]>
+  ScanEncryptedVolumes(path: string): Promise<unknown[]>
+  ConfirmExit(): Promise<void>
+  MinimizeWindow(): Promise<void>
 }
 
 export {}

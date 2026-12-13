@@ -7,7 +7,8 @@ build/bin/
 
 # Frontend
 frontend/node_modules/
-frontend/dist/
+frontend/dist/*
+!frontend/dist/.gitkeep
 
 # Wails auto-generated bindings
 frontend/wailsjs/
@@ -45,3 +46,7 @@ claude.md
 
 docs/
 skills/
+
+!.agents/skills/
+!.agents/skills/disk-surface/
+!.agents/skills/storage-wish/

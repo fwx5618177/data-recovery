@@ -16,19 +16,25 @@ export interface BackendSmartHealth {
   model?: string
   serial?: string
   powerOnHours?: number
+  attributes?: { id: number; raw: number }[]
   reallocated?: number
   pendingSectors?: number
   uncorrectableErrors?: number
   temperature?: number
   notes?: string
   source?: string
+  criticalWarning?: number
+  percentageUsed?: number
+  availableSpare?: number
+  spareThreshold?: number
+  mediaErrors?: number
 }
 
 export interface SmartMetricRow {
   id: string
   name: string
   value: string
-  status: 'ok' | 'warning' | 'critical'
+  status: 'ok' | 'warning' | 'critical' | 'unavailable'
 }
 
 export interface SmartReportModel {
@@ -128,8 +134,21 @@ export function adaptSmartHealth(
   const temp = Number(raw.temperature || 0)
   const hours = Number(raw.powerOnHours || 0)
 
-  const hasCritical = !raw.healthy || uncorrectable > 0 || reallocated > 50 || pending > 10
-  const hasWarning = !hasCritical && (reallocated > 0 || pending > 0 || temp > 55)
+  const lowSpare =
+    raw.availableSpare != null &&
+    raw.spareThreshold != null &&
+    raw.availableSpare < raw.spareThreshold
+  const hasCritical =
+    !raw.healthy ||
+    uncorrectable > 0 ||
+    reallocated > 0 ||
+    pending > 0 ||
+    temp >= 60 ||
+    (raw.criticalWarning ?? 0) !== 0 ||
+    (raw.percentageUsed ?? 0) >= 100 ||
+    (raw.mediaErrors ?? 0) > 0 ||
+    lowSpare
+  const hasWarning = !hasCritical && (temp >= 55 || (raw.percentageUsed ?? 0) >= 90)
 
   const healthSeverity: SmartReportModel['healthSeverity'] = hasCritical
     ? 'critical'
@@ -147,13 +166,13 @@ export function adaptSmartHealth(
       id: '0x05',
       name: '重映射扇区计数 (Reallocated Sectors)',
       value: String(reallocated),
-      status: reallocated > 50 ? 'critical' : reallocated > 0 ? 'warning' : 'ok',
+      status: reallocated > 0 ? 'critical' : 'ok',
     },
     {
       id: '0xC5',
       name: '待映射摇摆扇区 (Current Pending Sectors)',
       value: String(pending),
-      status: pending > 10 ? 'critical' : pending > 0 ? 'warning' : 'ok',
+      status: pending > 0 ? 'critical' : 'ok',
     },
     {
       id: '0xC6',
@@ -165,7 +184,7 @@ export function adaptSmartHealth(
       id: '0xC2',
       name: '设备温度 (Temperature)',
       value: temp > 0 ? `${temp} °C` : '--',
-      status: temp > 65 ? 'critical' : temp > 55 ? 'warning' : 'ok',
+      status: temp >= 60 ? 'critical' : temp >= 55 ? 'warning' : 'ok',
     },
     {
       id: '0x09',
@@ -178,6 +197,42 @@ export function adaptSmartHealth(
     },
   ]
 
+  // A driver may expose only its overall status. A missing ATA counter
+  // must remain distinguishable from an observed raw value of zero.
+  for (const row of metrics) {
+    const id = Number(row.id)
+    const measured =
+      raw.attributes?.some((attr) => attr.id === id) || (id === 198 && raw.source === 'native-nvme')
+    if (!measured && (row.value === '0' || row.value === '--')) {
+      row.value = '未获取'
+      row.status = 'unavailable'
+    }
+  }
+
+  const nvme = (
+    id: string,
+    name: string,
+    n: number | undefined,
+    status: SmartMetricRow['status'],
+    unit = '',
+  ) => {
+    if (n != null) metrics.push({ id, name, value: n + unit, status })
+  }
+  nvme('WARN', 'NVMe 关键警告', raw.criticalWarning, raw.criticalWarning ? 'critical' : 'ok')
+  nvme('MEDIA', 'NVMe 介质错误', raw.mediaErrors, raw.mediaErrors ? 'critical' : 'ok')
+  nvme(
+    'USED',
+    'NVMe 已用寿命指标',
+    raw.percentageUsed,
+    (raw.percentageUsed ?? 0) >= 100
+      ? 'critical'
+      : (raw.percentageUsed ?? 0) >= 90
+        ? 'warning'
+        : 'ok',
+    '%',
+  )
+  nvme('SPARE', 'NVMe 可用备用空间', raw.availableSpare, lowSpare ? 'critical' : 'ok', '%')
+  nvme('LIMIT', 'NVMe 备用空间阈值', raw.spareThreshold, 'ok', '%')
   return {
     available: true,
     isNVMeBlocked: false,

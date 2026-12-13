@@ -297,19 +297,25 @@ func TestDecryptedReader_CacheEvicts(t *testing.T) {
 
 	// 读 sector 0..9 → 每次都 miss + decrypt = 10
 	for i := int64(0); i < 10; i++ {
-		dr.ReadAt(got, i*512)
+		if n, err := dr.ReadAt(got, i*512); err != nil || n != len(got) {
+			t.Fatalf("ReadAt: n=%d, err=%v", n, err)
+		}
 	}
 	if fc.calls != 10 {
 		t.Errorf("初次读 10 个 sector 应有 10 次 Decrypt, got %d", fc.calls)
 	}
 	// 此时 cache 里是 sector 6..9（最近的 4 个）
 	// 重读 sector 0 → 已被淘汰 → 再 decrypt
-	dr.ReadAt(got, 0)
+	if n, err := dr.ReadAt(got, 0); err != nil || n != len(got) {
+		t.Fatalf("ReadAt: n=%d, err=%v", n, err)
+	}
 	if fc.calls != 11 {
 		t.Errorf("被淘汰 sector 重读应再次 Decrypt, got %d", fc.calls)
 	}
 	// 重读 sector 9 → 仍在 cache → 不增
-	dr.ReadAt(got, 9*512)
+	if n, err := dr.ReadAt(got, 9*512); err != nil || n != len(got) {
+		t.Fatalf("ReadAt: n=%d, err=%v", n, err)
+	}
 	if fc.calls != 11 {
 		t.Errorf("仍在 cache 的 sector 不应再 Decrypt, got %d", fc.calls)
 	}
@@ -335,7 +341,10 @@ func TestDecryptedReader_CacheConcurrent(t *testing.T) {
 			defer wg.Done()
 			buf := make([]byte, 512)
 			for i := 0; i < 100; i++ {
-				dr.ReadAt(buf, int64(i%64)*512)
+				if n, err := dr.ReadAt(buf, int64(i%64)*512); err != nil || n != len(buf) {
+					t.Errorf("ReadAt: n=%d, err=%v", n, err)
+					return
+				}
 			}
 		}()
 	}

@@ -3,10 +3,12 @@
 package disk
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"sync"
+	"syscall"
 )
 
 // unixReader 非 Windows 平台的磁盘读取器
@@ -15,6 +17,7 @@ type unixReader struct {
 	path       string
 	file       *os.File
 	sectorSize int
+	size       int64
 	mu         sync.Mutex
 }
 
@@ -47,6 +50,7 @@ func (r *unixReader) Open() error {
 	}
 
 	r.file = f
+	r.sectorSize, r.size = deviceGeometry(f)
 	return nil
 }
 
@@ -68,13 +72,14 @@ func (r *unixReader) Close() error {
 }
 
 // ReadAt 从指定偏移量读取数据到 buf
-// Unix 平台无需手动扇区对齐，操作系统会处理
+// 原始字符设备可能要求偏移和长度都对齐到逻辑扇区。
 func (r *unixReader) ReadAt(buf []byte, offset int64) (int, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	f, sector := r.file, r.sectorSize
+	r.mu.Unlock()
 
-	if r.file == nil {
-		return 0, fmt.Errorf("设备未打开，请先调用 Open()")
+	if f == nil {
+		return 0, fmt.Errorf("设备未打开，请先调用 Open(): %w", os.ErrClosed)
 	}
 
 	if len(buf) == 0 {
@@ -85,7 +90,7 @@ func (r *unixReader) ReadAt(buf []byte, offset int64) (int, error) {
 		return 0, fmt.Errorf("无效的偏移量: %d", offset)
 	}
 
-	n, err := r.file.ReadAt(buf, offset)
+	n, err := readAlignedAt(f, buf, offset, sector)
 	if err != nil && err != io.EOF {
 		return n, fmt.Errorf("读取偏移 %d 处数据失败: %w", offset, err)
 	}
@@ -98,9 +103,12 @@ func (r *unixReader) Size() (int64, error) {
 	defer r.mu.Unlock()
 
 	if r.file == nil {
-		return 0, fmt.Errorf("设备未打开，请先调用 Open()")
+		return 0, fmt.Errorf("设备未打开，请先调用 Open(): %w", os.ErrClosed)
 	}
 
+	if r.size > 0 {
+		return r.size, nil
+	}
 	// 先尝试 Seek 到末尾获取大小（适用于设备文件和普通文件）
 	size, err := r.file.Seek(0, io.SeekEnd)
 	if err == nil && size > 0 {
@@ -125,6 +133,8 @@ func (r *unixReader) Size() (int64, error) {
 
 // SectorSize 返回扇区大小（默认 512 字节）
 func (r *unixReader) SectorSize() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	return r.sectorSize
 }
 
@@ -135,12 +145,49 @@ func (r *unixReader) DevicePath() string {
 
 // Cancel 关闭 file handle，让阻塞中的 ReadAt syscall 立刻返回 EBADF/closed file。
 // 等价于 Close，但语义上表达"中断"而非"释放"—— 配合上层 Stop。
-//
-// 不持 mu：ReadAt 持锁时若死等，Cancel 拿不到锁就会等 ReadAt 完成 → 防御失效。
-func (r *unixReader) Cancel() error {
-	f := r.file
-	if f == nil {
-		return nil
+func (r *unixReader) Cancel() error { return r.Close() }
+
+func (r *unixReader) Reopen() (DiskReader, error) { return reopenPath(r.DevicePath()) }
+
+// readAlignedAt reads full sectors directly into the caller buffer, allocating
+// one scratch sector only for a partial first or last sector.
+func readAlignedAt(r io.ReaderAt, b []byte, offset int64, sector int) (int, error) {
+	if sector <= 0 || offset%int64(sector) == 0 && len(b)%sector == 0 {
+		return r.ReadAt(b, offset)
 	}
-	return f.Close()
+	tmp := make([]byte, sector)
+	done := 0
+	for done < len(b) {
+		pos := offset + int64(done)
+		skip := int(pos % int64(sector))
+		if full := (len(b) - done) / sector * sector; skip == 0 && full > 0 {
+			n, err := r.ReadAt(b[done:done+full], pos)
+			done += n
+			if err != nil {
+				return done, err
+			}
+			if n != full {
+				return done, io.ErrUnexpectedEOF
+			}
+			continue
+		}
+		n, err := r.ReadAt(tmp, pos-int64(skip))
+		if n > skip {
+			done += copy(b[done:], tmp[skip:n])
+		}
+		if done == len(b) {
+			return done, nil
+		}
+		if err != nil {
+			return done, err
+		}
+		if n != sector {
+			return done, io.ErrUnexpectedEOF
+		}
+	}
+	return done, nil
+}
+
+func deviceDisconnected(err error) bool {
+	return errors.Is(err, syscall.ENODEV) || errors.Is(err, syscall.ENXIO)
 }

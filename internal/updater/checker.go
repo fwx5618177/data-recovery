@@ -114,16 +114,12 @@ func CheckLatest(ctx context.Context, owner, repo string) (*CheckResult, error) 
 		return &CheckResult{HasUpdate: false, CurrentVersion: Version}, nil
 	}
 
-	// 把 githubAsset → Asset（显式 map 因为 JSON tag 不同：browser_download_url → downloadUrl）
-	// 不能用类型转换 Asset(a) —— struct literal 是有意的
 	assets := make([]Asset, 0, len(rel.Assets))
 	for _, a := range rel.Assets {
-		//lint:ignore S1016 JSON tag 差异，struct literal 是故意的
-		assets = append(assets, Asset{
-			Name:        a.Name,
-			Size:        a.Size,
-			DownloadURL: a.DownloadURL,
-		})
+		if strings.HasPrefix(a.Name, "disk-cli-") {
+			continue
+		} // CLI 压缩包不能作为桌面更新安装
+		assets = append(assets, Asset(a))
 	}
 
 	result := &CheckResult{

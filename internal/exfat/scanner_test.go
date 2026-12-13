@@ -142,7 +142,6 @@ func buildSyntheticExFATImage(t *testing.T) []byte {
 	// 3. 长文件名（20 UTF-16 码元）"long_filename_example.pdf"
 	es3 := buildFileEntrySet("long_filename_example.pdf", 200, 40, true, false)
 	copy(img[pos:], es3)
-	pos += len(es3)
 
 	return img
 }

@@ -1,4 +1,4 @@
-.PHONY: dev dev-elevated check-perms build build-windows build-windows-arm64 build-darwin build-darwin-universal \
+.PHONY: cli cli-package test-surface test-wish check test-review test-go test-frontend dev dev-elevated check-perms build build-windows build-windows-arm64 build-darwin build-darwin-universal \
         build-linux build-linux-arm64 build-all test lint clean deps install-wails check-wails \
         verify-platforms drift-check drift-check-strict tesseract-bundle
 
@@ -15,7 +15,7 @@ WAILS := $(GOPATH_BIN)/wails
 # 安装 Wails CLI
 install-wails:
 	@echo "📦 安装 Wails CLI..."
-	go install github.com/wailsapp/wails/v2/cmd/wails@latest
+	go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0
 	@echo "✅ Wails CLI 已安装到 $(WAILS)"
 
 # 检查 wails 是否可用
@@ -76,8 +76,36 @@ build-linux-arm64: check-wails
 build-all: build-darwin build-linux build-windows
 
 # ===== 质量 =====
-test:
-	go test -race ./...
+cli:
+	go build -trimpath -o build/bin/data-recovery-cli$(shell go env GOEXE) ./cmd/data-recovery-cli
+
+cli-package:
+	bash scripts/package-disk-cli.sh $(or $(TARGET_OS),$(shell go env GOOS)) $(or $(TARGET_ARCH),$(shell go env GOARCH))
+
+test-wish: cli
+	go test -count=1 ./internal/wish ./internal/cloudpublish ./internal/storageplan ./internal/targetrecovery ./internal/volumeload ./internal/surfaceimport ./cmd/data-recovery-cli
+	python3 scripts/verify-wish.py build/bin/data-recovery-cli$(shell go env GOEXE)
+
+test-surface: cli
+	go test -count=1 ./internal/surface... ./internal/windowcapture ./cmd/data-recovery-cli
+	DR_SURFACE_STRESS=1 go test -count=1 -run '^TestVirtualMultiTiB$$' ./internal/surface
+	python3 scripts/verify-surface.py build/bin/data-recovery-cli$(shell go env GOEXE)
+	python3 scripts/verify-local.py build/bin/data-recovery-cli$(shell go env GOEXE)
+
+test: test-go test-frontend
+
+test-review:
+	go test -count=1 -run '^TestReview' -v ./internal/recovery
+
+test-go:
+	go test -v -count=1 ./...
+	go test -race -short -count=1 -timeout=8m ./...
+
+test-frontend:
+	cd frontend && pnpm test
+
+check: lint drift-check-strict test
+	cd frontend && pnpm run format:check && pnpm build
 
 lint:
 	go vet ./...
@@ -135,10 +163,10 @@ tesseract-bundle:
 deps:
 	@echo "📦 使用 GOPROXY=$(GOPROXY)"
 	go mod tidy
-	cd frontend && pnpm install
+	cd frontend && pnpm install --frozen-lockfile
 
 # 清理
 clean:
 	rm -rf build/bin
-	rm -rf frontend/dist
+	rm -rf frontend/dist/*
 	rm -rf frontend/node_modules

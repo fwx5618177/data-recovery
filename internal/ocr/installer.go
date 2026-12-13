@@ -5,12 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"data-recovery/internal/safefile"
 )
 
 // 用户在 OCR Modal 里点 "+ 添加语言" 时调这里。从官方 tessdata_fast 仓库
@@ -114,8 +115,8 @@ func ListAvailableLanguages() ([]LanguageInfo, error) {
 // 不放 ctx 超时是因为 chi_tra ~50MB 在慢网下也得 1+ min；用户取消通过 ctx.Cancel。
 func DownloadLanguage(ctx context.Context, code string) error {
 	code = strings.TrimSpace(code)
-	if code == "" {
-		return fmt.Errorf("语言代码为空")
+	if !languageCode(code) {
+		return fmt.Errorf("无效的 OCR 语言代码")
 	}
 	if HasEmbeddedLang(code) {
 		// 内嵌语言不下载，确保 cache 里是 embed 出来的版本
@@ -126,7 +127,7 @@ func DownloadLanguage(ctx context.Context, code string) error {
 		return err
 	}
 	dst := filepath.Join(tessdir, code+".traineddata")
-	if st, err := os.Stat(dst); err == nil && st.Size() > 1024 {
+	if languageInstalled(dst) {
 		return nil // 已装
 	}
 	url := tessdataFastBaseURL + code + ".traineddata"
@@ -134,7 +135,7 @@ func DownloadLanguage(ctx context.Context, code string) error {
 	if err != nil {
 		return err
 	}
-	cli := &http.Client{Timeout: 5 * time.Minute}
+	cli := &http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := cli.Do(req)
 	if err != nil {
 		return fmt.Errorf("下载 %s 失败：%w", code, err)
@@ -143,30 +144,14 @@ func DownloadLanguage(ctx context.Context, code string) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("下载 %s 失败：HTTP %d", code, resp.StatusCode)
 	}
-	tmp := dst + ".part"
-	out, err := os.Create(tmp)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, resp.Body); err != nil {
-		out.Close()
-		os.Remove(tmp)
-		return fmt.Errorf("写 %s.traineddata: %w", code, err)
-	}
-	out.Close()
-	// sanity：体积 < 50KB 大概率是 GitHub 404 HTML 页面
-	if st, err := os.Stat(tmp); err != nil || st.Size() < 50*1024 {
-		os.Remove(tmp)
-		return fmt.Errorf("下载到的 %s.traineddata 体积异常（%d 字节）—— 可能 GitHub 404", code, st.Size())
-	}
-	return os.Rename(tmp, dst)
+	return storeCache(dst, resp.Body, 50*1024)
 }
 
 // DeleteLanguage 把已下载的语言从 cache 里删掉。内置语言（eng / chi_sim）不允许删。
 func DeleteLanguage(code string) error {
 	code = strings.TrimSpace(code)
-	if code == "" {
-		return fmt.Errorf("语言代码为空")
+	if !languageCode(code) {
+		return fmt.Errorf("无效的 OCR 语言代码")
 	}
 	if HasEmbeddedLang(code) {
 		return fmt.Errorf("%s 是内置语言，不可删除", code)
@@ -176,26 +161,32 @@ func DeleteLanguage(code string) error {
 		return err
 	}
 	path := filepath.Join(tessdir, code+".traineddata")
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return nil
+	st, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if !st.Mode().IsRegular() {
+		return fmt.Errorf("只能移除普通 OCR 语言包文件")
 	}
 	return os.Remove(path)
 }
 
 // LanguageSHA256 给运维 / 取证用，确认 cache 里的 traineddata 没被篡改
 func LanguageSHA256(code string) (string, error) {
+	if !languageCode(code) {
+		return "", fmt.Errorf("无效的 OCR 语言代码")
+	}
 	tessdir, err := TessdataDir()
 	if err != nil {
 		return "", err
 	}
-	f, err := os.Open(filepath.Join(tessdir, code+".traineddata"))
+	b, err := safefile.Read(filepath.Join(tessdir, code+".traineddata"), maxLanguageBytes)
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
 }

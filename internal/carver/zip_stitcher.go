@@ -191,7 +191,7 @@ type eocdRecord struct {
 func (s *ZIPStitcher) findEOCD() (int64, *eocdRecord, error) {
 	// EOCD 可变长：22 字节固定 + comment（0..65535）
 	// 策略：读末尾 65KB + 22，从后往前扫 signature
-	searchSize := int64(65535 + 22)
+	searchSize := int64(65535 + 22 + 20) // Include the ZIP64 locator even with a maximum-length comment.
 	if searchSize > s.ZipMaxSize {
 		searchSize = s.ZipMaxSize
 	}
@@ -228,8 +228,13 @@ func (s *ZIPStitcher) findEOCD() (int64, *eocdRecord, error) {
 		// ZIP64 扩展：值为 0xFFFFFFFF 时实际值在 ZIP64 EOCD 里
 		if rec.cdOffset == 0xFFFFFFFF || rec.cdSize == 0xFFFFFFFF || rec.totalEntries == 0xFFFF {
 			if err := s.fillZIP64(&tail, i, rec); err != nil {
-				// 降级：ZIP64 读失败就用原 32-bit 值
+				// Sentinel fields are not real offsets or sizes. Keep looking for
+				// another EOCD or let Stitch fall back to local headers.
+				continue
 			}
+		}
+		if int(rec.commentLen) > n-i-22 || rec.cdOffset > uint64(eocdPosAbs) || rec.cdSize > uint64(eocdPosAbs)-rec.cdOffset || rec.totalEntries > rec.cdSize/46 {
+			continue
 		}
 		return eocdPosAbs, rec, nil
 	}
@@ -248,10 +253,16 @@ func (s *ZIPStitcher) fillZIP64(tail *[]byte, eocdIdx int, rec *eocdRecord) erro
 	}
 	zip64EOCDOffset := binary.LittleEndian.Uint64(loc[8:16])
 	// 读 ZIP64 EOCD Record（56 字节固定）
+	if s.ZipMaxSize < 56 || zip64EOCDOffset > uint64(s.ZipMaxSize-56) {
+		return fmt.Errorf("ZIP64 EOCD 偏移越界")
+	}
 	hdr := make([]byte, 56)
-	_, err := s.Reader.ReadAt(hdr, s.ZipStart+int64(zip64EOCDOffset))
+	n, err := s.Reader.ReadAt(hdr, s.ZipStart+int64(zip64EOCDOffset))
 	if err != nil {
 		return err
+	}
+	if n != len(hdr) {
+		return io.ErrUnexpectedEOF
 	}
 	if binary.LittleEndian.Uint32(hdr[0:4]) != eocd64Sig {
 		return fmt.Errorf("ZIP64 EOCD signature mismatch")
@@ -280,8 +291,8 @@ func (s *ZIPStitcher) parseCentralDir(cdBuf []byte, expectedCount int) ([]ZIPEnt
 		commentLen := binary.LittleEndian.Uint16(cdBuf[pos+32 : pos+34])
 		localHdrOff := uint64(binary.LittleEndian.Uint32(cdBuf[pos+42 : pos+46]))
 		nameStart := pos + 46
-		if nameStart+int(fileNameLen) > len(cdBuf) {
-			break
+		if nameStart+int(fileNameLen)+int(extraLen)+int(commentLen) > len(cdBuf) {
+			return nil, io.ErrUnexpectedEOF
 		}
 		name := string(cdBuf[nameStart : nameStart+int(fileNameLen)])
 

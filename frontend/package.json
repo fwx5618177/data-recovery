@@ -1,6 +1,7 @@
 {
   "name": "data-recovery-frontend",
   "private": true,
+  "packageManager": "pnpm@10.33.2",
   "version": "1.0.0",
   "scripts": {
     "dev": "vite",

@@ -1,8 +1,11 @@
 {
   "$schema": "https://wails.io/schemas/config.v2.json",
   "name": "data-recovery",
+  "info": {
+    "productVersion": "2.10.0"
+  },
   "outputfilename": "DataRecovery",
-  "frontend:install": "pnpm install",
+  "frontend:install": "pnpm install --frozen-lockfile",
   "frontend:build": "pnpm run build",
   "frontend:dev:watcher": "pnpm run dev",
   "frontend:dev:serverUrl": "auto",

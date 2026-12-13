@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"io"
+	"math"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"data-recovery/internal/disk"
 	"data-recovery/internal/hfsplus"
@@ -241,9 +244,12 @@ func hfsplusFileToRecoveredFile(f *hfsplus.CatalogFile, fullPath string, v *hfsp
 	if v.IsHFSX {
 		desc = "HFSX"
 	}
+	var birth time.Time
+	if f.CreateDate != 0 {
+		birth = time.Date(1904, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(f.CreateDate) * time.Second)
+	}
 	return &types.RecoveredFile{
-		ID:           id,
-		Source:       "hfsplus",
+		ID: id, Source: "hfsplus", CreatedTime: timePtrIfNonZero(birth),
 		FileName:     name,
 		Extension:    ext,
 		Category:     category,
@@ -266,59 +272,31 @@ func (e *Engine) cacheHFSPlusSource(id string, src hfsplusRecoverySource) {
 	e.hfsplusSources[id] = src
 }
 
-// recoverHFSPlusFile 按 ForkExtent 顺序读 + 拼到 outputPath。
-// 注意：HFS+ 文件超过 8 个 extent 的部分在 extents overflow tree 里，本实现不处理
-// （>8 extent 的文件极少；视频/超大文件可能命中）。
-func (e *Engine) recoverHFSPlusFile(file *types.RecoveredFile, outputPath string) error {
+// recoverHFSPlusFile clips the last allocation unit to the data fork size.
+func (e *Engine) recoverHFSPlusFile(w *SafeWriter, f *types.RecoveredFile, path string) error {
 	e.mu.RLock()
-	src, ok := e.hfsplusSources[file.ID]
-	reader := e.reader
+	src, ok := e.hfsplusSources[f.ID]
 	e.mu.RUnlock()
-	if !ok {
-		return fmt.Errorf("找不到 HFS+ 文件源信息: %s", file.ID)
+	if !ok || src.BlockSize == 0 || src.VolumeOffset < 0 || src.LogicalSize > math.MaxInt64 {
+		return fmt.Errorf("HFS+ 恢复源无效 (ID=%s)", f.ID)
 	}
-	if reader == nil {
-		return fmt.Errorf("engine reader 为 nil")
-	}
-
-	out, err := openOutputForWrite(outputPath)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-
-	remain := int64(src.LogicalSize)
-	for _, ex := range src.Extents {
-		if ex.BlockCount == 0 || remain <= 0 {
-			break
-		}
-		extentLen := int64(ex.BlockCount) * int64(src.BlockSize)
-		if extentLen > remain {
-			extentLen = remain
-		}
-		extentStart := src.VolumeOffset + int64(ex.StartBlock)*int64(src.BlockSize)
-		const ioChunk = int64(1 << 20)
-		left := extentLen
-		readOff := extentStart
-		for left > 0 {
-			w := ioChunk
-			if w > left {
-				w = left
+	return w.output(f, path, int64(src.LogicalSize), func(out io.Writer) error {
+		remaining := int64(src.LogicalSize)
+		buf := make([]byte, min(int64(w.bufSize), remaining))
+		for _, ext := range src.Extents {
+			if remaining == 0 || ext.BlockCount == 0 {
+				break
 			}
-			buf := make([]byte, w)
-			n, err := reader.ReadAt(buf, readOff)
-			if n > 0 {
-				if _, werr := out.Write(buf[:n]); werr != nil {
-					return werr
-				}
+			if int64(ext.StartBlock) > (math.MaxInt64-src.VolumeOffset)/int64(src.BlockSize) {
+				return fmt.Errorf("HFS+ extent 地址溢出")
 			}
-			if err != nil && n == 0 {
-				return fmt.Errorf("HFS+ extent 读失败 @%d: %w", readOff, err)
+			offset := src.VolumeOffset + int64(ext.StartBlock)*int64(src.BlockSize)
+			length := int64(min(uint64(remaining), uint64(ext.BlockCount)*uint64(src.BlockSize)))
+			if err := streamRange(out, w.reader, offset, length, false, buf); err != nil {
+				return err
 			}
-			left -= int64(n)
-			readOff += int64(n)
-			remain -= int64(n)
+			remaining -= length
 		}
-	}
-	return nil
+		return nil
+	})
 }

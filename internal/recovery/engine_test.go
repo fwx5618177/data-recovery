@@ -121,7 +121,7 @@ func TestOpenPreviewReader_WrapsTimeoutReader(t *testing.T) {
 		t.Fatalf("写测试镜像失败: %v", err)
 	}
 
-	reader, err := openPreviewReader(imgPath)
+	reader, err := openPreviewReader(disk.NewReader(imgPath))
 	if err != nil {
 		t.Fatalf("openPreviewReader(%q) 失败: %v", imgPath, err)
 	}

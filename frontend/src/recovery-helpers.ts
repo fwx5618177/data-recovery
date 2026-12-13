@@ -520,6 +520,7 @@ export function filterFiles(files: any[], filter: FileFilter): any[] {
   const sources = filter.sources instanceof Set ? filter.sources : null
   const validityMode = filter.validity || 'all' // all | valid | invalid
   const hideSystemFiles = !!filter.hideSystemFiles
+  const predicate = keyword.includes(':') ? parseAdvancedQuery(keyword) : null
 
   const out: any[] = []
   for (let i = 0; i < files.length; i++) {
@@ -532,9 +533,8 @@ export function filterFiles(files: any[], filter: FileFilter): any[] {
     if (validityMode === 'invalid' && f.isValid) continue
     if (keyword) {
       // 含 ":" 用高级语法（size:>100MB type:image deleted:yes path:/Users）
-      if (keyword.indexOf(':') >= 0) {
-        const pred = parseAdvancedQuery(keyword)
-        if (!pred(f)) continue
+      if (predicate) {
+        if (!predicate(f)) continue
       } else {
         const name = (f.fileName || '').toLowerCase()
         const path = (f.originalPath || '').toLowerCase()

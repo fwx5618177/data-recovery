@@ -137,7 +137,7 @@ func TestExportManifestJSON_EmptyDirErrors(t *testing.T) {
 	}
 }
 
-func TestExportManifestJSON_OverwritesExisting(t *testing.T) {
+func TestExportManifestJSON_PreservesExisting(t *testing.T) {
 	dir := t.TempDir()
 	// 先写一份旧 manifest
 	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte("stale"), 0o644); err != nil {
@@ -148,17 +148,19 @@ func TestExportManifestJSON_OverwritesExisting(t *testing.T) {
 	records := []*FileRecoveryRecord{
 		{FileID: "x", State: RecoveryStateSuccess, CompletedAt: time.Now()},
 	}
-	if _, err := ExportManifestJSON(records, files, dir); err != nil {
-		t.Fatalf("导出失败: %v", err)
+	path, err := ExportManifestJSON(records, files, dir)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	raw, _ := os.ReadFile(filepath.Join(dir, "manifest.json"))
-	if string(raw) == "stale" {
-		t.Error("旧 manifest 应被覆盖")
+	if path != filepath.Join(dir, "manifest-2.json") {
+		t.Fatalf("unexpected manifest name %s", path)
 	}
-	// 覆盖后应是合法 JSON
-	var m Manifest
-	if err := json.Unmarshal(raw, &m); err != nil {
-		t.Errorf("覆盖后 manifest 不是合法 JSON: %v", err)
+	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil || string(raw) != "stale" {
+		t.Fatalf("existing manifest changed: %s (%v)", raw, err)
+	}
+	raw, err = os.ReadFile(path)
+	if err != nil || !json.Valid(raw) {
+		t.Fatalf("invalid new manifest: %s (%v)", raw, err)
 	}
 }

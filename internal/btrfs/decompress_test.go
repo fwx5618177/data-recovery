@@ -25,7 +25,9 @@ func TestDecompressExtent_Zlib(t *testing.T) {
 	plain := []byte("the quick brown fox jumps over the lazy dog")
 	var buf bytes.Buffer
 	w := zlib.NewWriter(&buf)
-	w.Write(plain)
+	if _, err := w.Write(plain); err != nil {
+		t.Fatal(err)
+	}
 	w.Close()
 
 	got, err := DecompressExtent(buf.Bytes(), BTRFS_COMPRESSION_ZLIB, uint64(len(plain)), 0)
@@ -42,7 +44,9 @@ func TestDecompressExtent_ZlibWithOffset(t *testing.T) {
 	plain := bytes.Repeat([]byte("ABCD"), 256) // 1024 字节
 	var buf bytes.Buffer
 	w := zlib.NewWriter(&buf)
-	w.Write(plain)
+	if _, err := w.Write(plain); err != nil {
+		t.Fatal(err)
+	}
 	w.Close()
 
 	got, err := DecompressExtent(buf.Bytes(), BTRFS_COMPRESSION_ZLIB, 100, 200)

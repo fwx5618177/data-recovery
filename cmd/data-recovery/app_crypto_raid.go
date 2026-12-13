@@ -6,8 +6,6 @@ import (
 	"strings"
 	"time"
 
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
-
 	"data-recovery/internal/apfs"
 	"data-recovery/internal/bitlocker"
 	"data-recovery/internal/disk"
@@ -15,7 +13,6 @@ import (
 	"data-recovery/internal/hfsplus"
 	"data-recovery/internal/luks"
 	"data-recovery/internal/raid"
-	"data-recovery/internal/recovery"
 	"data-recovery/internal/refs"
 	"data-recovery/internal/sed"
 	"data-recovery/internal/types"
@@ -53,9 +50,8 @@ func (a *App) UnlockBitLockerAndScan(drivePath, volumeOffsetHex, recoveryKey, mo
 		mode = string(types.ScanFull)
 	}
 
-	// BitLocker 卷必然在物理盘 / 卷设备上，读 \\.\PhysicalDriveN 等原始设备
-	// 一定要管理员权限。提前告诉用户比让他们看 "Access is denied" 友好。
-	if !a.IsAdmin() {
+	// Ordinary image files only require read access.
+	if disk.IsDevicePath(drivePath) && !a.IsAdmin() {
 		return fmt.Errorf("需要管理员 / root 权限才能读原始磁盘设备解锁 BitLocker；请以管理员身份重启本工具")
 	}
 
@@ -91,7 +87,7 @@ func (a *App) UnlockBitLockerAndScan(drivePath, volumeOffsetHex, recoveryKey, mo
 	appLogger.Info("BitLocker 解锁开始", "drive", drivePath, "offset", volumeOffset)
 
 	progressCb := func(done, total uint64) {
-		wailsRuntime.EventsEmit(a.ctx, "bitlocker:keyDeriving", map[string]uint64{
+		a.emitEvent("bitlocker:keyDeriving", map[string]uint64{
 			"done":  done,
 			"total": total,
 		})
@@ -108,72 +104,12 @@ func (a *App) UnlockBitLockerAndScan(drivePath, volumeOffsetHex, recoveryKey, mo
 		"encryption_method", fmt.Sprintf("0x%04X", result.EncryptionMethod),
 		"volume_uuid", fmt.Sprintf("%X", result.VolumeIdentifier))
 
-	wailsRuntime.EventsEmit(a.ctx, "bitlocker:unlocked", map[string]any{
+	a.emitEvent("bitlocker:unlocked", map[string]any{
 		"encryptionMethod": fmt.Sprintf("0x%04X", result.EncryptionMethod),
 		"volumeUUID":       fmt.Sprintf("%X", result.VolumeIdentifier),
 	})
 
-	// 记录上下文 + 初始化快照（与 StartScan 对齐）
-	a.mu.Lock()
-	a.currentDrive = types.DriveInfo{Path: drivePath + " (BitLocker 已解锁)"}
-	a.currentMode = mode
-	a.mu.Unlock()
-
-	a.scanSnapshotMu.Lock()
-	a.scanProgress = types.ScanProgress{}
-	a.scanFiles = nil
-	a.scanActive = true
-	a.scanSnapshotMu.Unlock()
-
-	callbacks := recovery.ScanCallbacks{
-		OnProgress: func(p types.ScanProgress) {
-			a.scanSnapshotMu.Lock()
-			merged := mergeScanProgress(a.scanProgress, p)
-			a.scanProgress = merged
-			a.scanSnapshotMu.Unlock()
-			wailsRuntime.EventsEmit(a.ctx, "scan:progress", merged)
-		},
-		OnFileFound: func(f *types.RecoveredFile) {
-			a.scanSnapshotMu.Lock()
-			a.scanFiles = append(a.scanFiles, f)
-			a.scanSnapshotMu.Unlock()
-			a.emitFileFoundBatched(f)
-		},
-	}
-
-	stopPersist := make(chan struct{})
-	go a.persistLoop(stopPersist)
-
-	stopHeartbeat := make(chan struct{})
-	go a.emitScanHeartbeat(stopHeartbeat, time.Now())
-
-	go func() {
-		defer func() {
-			// 扫描结束统一关闭 reader 链（DecryptingReader.Close 会透传到 underlying）
-			if err := result.Reader.Close(); err != nil {
-				appLogger.Warn("关闭 BitLocker DecryptingReader 失败", "err", err)
-			}
-		}()
-
-		scanResult, err := a.engine.ScanWithReader(result.Reader, types.ScanMode(mode), callbacks)
-		close(stopPersist)
-		close(stopHeartbeat)
-
-		a.scanSnapshotMu.Lock()
-		a.scanActive = false
-		a.scanSnapshotMu.Unlock()
-
-		if err != nil {
-			appLogger.Warn("BitLocker 卷扫描出错", "err", err)
-			a.emitScanError(err.Error())
-			return
-		}
-		appLogger.Info("BitLocker 卷扫描完成", "files", len(scanResult.Files))
-		a.saveSnapshot(true)
-		a.emitScanCompleted(scanResult)
-	}()
-
-	return nil
+	return a.startVirtualScan(drivePath+" (BitLocker 已解锁)", mode, result.Reader, func() { _ = result.Reader.Close() })
 }
 
 // UnlockBitLockerWithMemoryImage 用一份"内存镜像 / 休眠文件"里搜出来的 VMK 解锁
@@ -250,7 +186,7 @@ func (a *App) UnlockBitLockerWithMemoryImage(
 
 	// 4. 内存搜 VMK，进度回调到前端
 	progressCb := func(scanned, total int64) {
-		wailsRuntime.EventsEmit(a.ctx, "bitlocker:memScanProgress", map[string]int64{
+		a.emitEvent("bitlocker:memScanProgress", map[string]int64{
 			"scanned": scanned,
 			"total":   total,
 		})
@@ -289,15 +225,14 @@ func (a *App) UnlockBitLockerWithMemoryImage(
 		dec.SetPlainTextHeaderEnd(vh.PlaintextHeaderSize)
 	}
 
-	wailsRuntime.EventsEmit(a.ctx, "bitlocker:unlocked", map[string]any{
+	a.emitEvent("bitlocker:unlocked", map[string]any{
 		"encryptionMethod": fmt.Sprintf("0x%04X", method),
 		"volumeUUID":       fmt.Sprintf("%X", mb.VolumeIdentifier),
 		"unlockMode":       "memory-image",
 	})
 
 	// 6. 走和 UnlockBitLockerAndScan 完全一致的扫描启动流程
-	a.startScanWithUnlockedReader(dec, drivePath+" (BitLocker via memory image)", mode)
-	return nil
+	return a.startVirtualScan(drivePath+" (BitLocker via memory image)", mode, dec, func() { _ = dec.Close() })
 }
 
 // loadFirstFVEMetadata 把 UnlockBitLockerVolumeWithRecoveryKey 里"试三个 metadata block"
@@ -322,59 +257,6 @@ func loadFirstFVEMetadata(underlying disk.DiskReader, bvolume *bitlocker.Volume)
 		return nil, lastErr
 	}
 	return nil, fmt.Errorf("三个 FVE metadata block 全部解析失败")
-}
-
-// startScanWithUnlockedReader 把 UnlockBitLockerAndScan 里的"goroutine 启动 + 事件桥"
-// 抽出来共用，给两种解锁路径（recovery key / memory image）都用同一段流程。
-func (a *App) startScanWithUnlockedReader(reader *bitlocker.DecryptingReader, driveLabel, mode string) {
-	a.mu.Lock()
-	a.currentDrive = types.DriveInfo{Path: driveLabel}
-	a.currentMode = mode
-	a.mu.Unlock()
-
-	a.scanSnapshotMu.Lock()
-	a.scanProgress = types.ScanProgress{}
-	a.scanFiles = nil
-	a.scanActive = true
-	a.scanSnapshotMu.Unlock()
-
-	callbacks := recovery.ScanCallbacks{
-		OnProgress: func(p types.ScanProgress) {
-			a.scanSnapshotMu.Lock()
-			merged := mergeScanProgress(a.scanProgress, p)
-			a.scanProgress = merged
-			a.scanSnapshotMu.Unlock()
-			wailsRuntime.EventsEmit(a.ctx, "scan:progress", merged)
-		},
-		OnFileFound: func(f *types.RecoveredFile) {
-			a.scanSnapshotMu.Lock()
-			a.scanFiles = append(a.scanFiles, f)
-			a.scanSnapshotMu.Unlock()
-			a.emitFileFoundBatched(f)
-		},
-	}
-
-	stopPersist := make(chan struct{})
-	go a.persistLoop(stopPersist)
-
-	stopHeartbeat := make(chan struct{})
-	go a.emitScanHeartbeat(stopHeartbeat, time.Now())
-
-	go func() {
-		defer reader.Close()
-		scanResult, err := a.engine.ScanWithReader(reader, types.ScanMode(mode), callbacks)
-		close(stopPersist)
-		close(stopHeartbeat)
-		a.scanSnapshotMu.Lock()
-		a.scanActive = false
-		a.scanSnapshotMu.Unlock()
-		if err != nil {
-			a.emitScanError(err.Error())
-			return
-		}
-		a.saveSnapshot(true)
-		a.emitScanCompleted(scanResult)
-	}()
 }
 
 // SummarizeBitLockerProtectors 暴露给前端的"该 BitLocker 卷有哪些保护器、各能不能解"
@@ -439,8 +321,10 @@ func (a *App) StartRAIDScan(req RAIDScanRequest) error {
 	if len(req.DiskPaths) < 2 {
 		return fmt.Errorf("RAID 至少 2 块盘")
 	}
-	if !a.IsAdmin() {
-		return fmt.Errorf("需要管理员 / root 权限才能读原始磁盘设备")
+	for _, path := range req.DiskPaths {
+		if disk.IsDevicePath(path) && !a.IsAdmin() {
+			return fmt.Errorf("需要管理员 / root 权限才能读原始磁盘设备")
+		}
 	}
 	a.mu.Lock()
 	if a.engine.IsScanning() {
@@ -498,54 +382,7 @@ func (a *App) StartRAIDScan(req RAIDScanRequest) error {
 
 	appLogger.Info("启动 RAID 扫描", "level", req.Level, "disks", len(req.DiskPaths), "stripe", req.StripeBytes)
 
-	// 走和 BitLocker 解锁后扫描相同的"goroutine + 事件桥"模板
-	a.mu.Lock()
-	a.currentDrive = types.DriveInfo{Path: fmt.Sprintf("RAID(%s, %d 盘)", req.Level, len(req.DiskPaths))}
-	a.currentMode = req.Mode
-	a.mu.Unlock()
-
-	a.scanSnapshotMu.Lock()
-	a.scanProgress = types.ScanProgress{}
-	a.scanFiles = nil
-	a.scanActive = true
-	a.scanSnapshotMu.Unlock()
-
-	callbacks := recovery.ScanCallbacks{
-		OnProgress: func(p types.ScanProgress) {
-			a.scanSnapshotMu.Lock()
-			merged := mergeScanProgress(a.scanProgress, p)
-			a.scanProgress = merged
-			a.scanSnapshotMu.Unlock()
-			wailsRuntime.EventsEmit(a.ctx, "scan:progress", merged)
-		},
-		OnFileFound: func(f *types.RecoveredFile) {
-			a.scanSnapshotMu.Lock()
-			a.scanFiles = append(a.scanFiles, f)
-			a.scanSnapshotMu.Unlock()
-			a.emitFileFoundBatched(f)
-		},
-	}
-
-	stopPersist := make(chan struct{})
-	go a.persistLoop(stopPersist)
-	stopHeartbeat := make(chan struct{})
-	go a.emitScanHeartbeat(stopHeartbeat, time.Now())
-	go func() {
-		defer rdr.Close()
-		scanResult, err := a.engine.ScanWithReader(rdr, types.ScanMode(req.Mode), callbacks)
-		close(stopPersist)
-		close(stopHeartbeat)
-		a.scanSnapshotMu.Lock()
-		a.scanActive = false
-		a.scanSnapshotMu.Unlock()
-		if err != nil {
-			a.emitScanError(err.Error())
-			return
-		}
-		a.saveSnapshot(true)
-		a.emitScanCompleted(scanResult)
-	}()
-	return nil
+	return a.startVirtualScan(fmt.Sprintf("RAID(%s, %d 盘)", req.Level, len(req.DiskPaths)), req.Mode, rdr, func() { _ = rdr.Close() })
 }
 
 // ScanEncryptedVolumes 在指定盘上检测 BitLocker / APFS / FileVault 卷。
@@ -573,17 +410,23 @@ func (a *App) ScanEncryptedVolumes(drivePath string) ([]EncryptedVolumeInfo, err
 	// 1. BitLocker 卷扫描（Windows 加密）
 	// 用 FindVolumesFast：只检测 offset 0 + GPT/MBR 分区起始，
 	// 避免在多 TB 盘上做几分钟的全盘 brute-force（启动阶段对所有盘并行扫）。
-	blScanner := bitlocker.NewScanner(reader)
-	if vols, err := blScanner.FindVolumesFast(); err == nil {
-		for _, v := range vols {
-			out = append(out, EncryptedVolumeInfo{
-				DrivePath: drivePath,
-				Kind:      "bitlocker",
-				Offset:    v.Offset,
-				Encrypted: true,
-				Note:      "BitLocker 加密卷。本工具支持用 recovery key 解锁；也可用 dislocker / R-Studio / Windows 系统恢复",
-			})
-		}
+	blScanner := bitlocker.NewScanner(disk.NewTimeoutReader(reader, 5*time.Second))
+	volumes, probeErr := blScanner.FindVolumesFast()
+	for _, v := range volumes {
+		out = append(out, EncryptedVolumeInfo{
+			DrivePath: drivePath,
+			Kind:      "bitlocker",
+			Offset:    v.Offset,
+			Encrypted: true,
+			Note:      "BitLocker 加密卷。可用恢复密钥解锁。",
+		})
+	}
+	if probeErr != nil {
+		out = append(out, EncryptedVolumeInfo{
+			DrivePath: drivePath, Kind: "probe-error",
+			Note: fmt.Sprintf("BitLocker 检测未完成。%v", probeErr),
+		})
+		return dedupeEncryptedVolumes(out), nil
 	}
 
 	// 2a. HFS+ / HFSX 卷（老 macOS / Time Machine 备份盘）—— 诊断用，fast path 即可

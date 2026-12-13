@@ -106,7 +106,7 @@ func portmapGetPort(ctx context.Context, host string, prog, vers uint32) (uint32
 	args.writeUint32(ipprotoTCP)
 	args.writeUint32(0) // port 字段，请求时无意义
 
-	result, err := c.call(progPortmap, portmapVers, portmapProcGetPort, args.Bytes(), false)
+	result, err := c.call(ctx, progPortmap, portmapVers, portmapProcGetPort, args.Bytes(), false)
 	if err != nil {
 		return 0, err
 	}
@@ -162,7 +162,7 @@ func (m *MountClient) Close() error {
 
 // Export 返回服务端所有 export 点。部分 NAS（如群晖 DSM < 7）会拒绝，非致命。
 func (m *MountClient) Export(ctx context.Context) ([]MountExport, error) {
-	result, err := m.rpc.call(progMount, mountVers3, mountProcExport, nil, true)
+	result, err := m.rpc.call(ctx, progMount, mountVers3, mountProcExport, nil, true)
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +205,7 @@ func (m *MountClient) Export(ctx context.Context) ([]MountExport, error) {
 func (m *MountClient) Mnt(ctx context.Context, path string) ([]byte, error) {
 	var args xdrWriter
 	args.writeString(path)
-	result, err := m.rpc.call(progMount, mountVers3, mountProcMnt, args.Bytes(), true)
+	result, err := m.rpc.call(ctx, progMount, mountVers3, mountProcMnt, args.Bytes(), true)
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +229,7 @@ func (m *MountClient) Mnt(ctx context.Context, path string) ([]byte, error) {
 func (m *MountClient) Umnt(ctx context.Context, path string) error {
 	var args xdrWriter
 	args.writeString(path)
-	_, err := m.rpc.call(progMount, mountVers3, mountProcUmnt, args.Bytes(), true)
+	_, err := m.rpc.call(ctx, progMount, mountVers3, mountProcUmnt, args.Bytes(), true)
 	return err
 }
 
@@ -301,7 +301,7 @@ type NFSDirEntry struct {
 func (c *NFSClient) Getattr(ctx context.Context, fh []byte) (*NFSAttr, error) {
 	var args xdrWriter
 	args.writeOpaque(fh)
-	result, err := c.rpc.call(progNFS, nfsVers3, nfsProcGetattr, args.Bytes(), true)
+	result, err := c.rpc.call(ctx, progNFS, nfsVers3, nfsProcGetattr, args.Bytes(), true)
 	if err != nil {
 		return nil, err
 	}
@@ -321,7 +321,7 @@ func (c *NFSClient) Lookup(ctx context.Context, dirFH []byte, name string) ([]by
 	var args xdrWriter
 	args.writeOpaque(dirFH)
 	args.writeString(name)
-	result, err := c.rpc.call(progNFS, nfsVers3, nfsProcLookup, args.Bytes(), true)
+	result, err := c.rpc.call(ctx, progNFS, nfsVers3, nfsProcLookup, args.Bytes(), true)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -343,7 +343,9 @@ func (c *NFSClient) Lookup(ctx context.Context, dirFH []byte, name string) ([]by
 		return fh, nil, err
 	}
 	// post_op_attr (父) 丢弃
-	_, _ = readPostOpAttr(r)
+	if _, err = readPostOpAttr(r); err != nil {
+		return nil, nil, err
+	}
 	return fh, attr, nil
 }
 
@@ -358,7 +360,7 @@ func (c *NFSClient) Read(ctx context.Context, fh []byte, offset uint64, count ui
 	args.writeOpaque(fh)
 	args.writeUint64(offset)
 	args.writeUint32(count)
-	result, err := c.rpc.call(progNFS, nfsVers3, nfsProcRead, args.Bytes(), true)
+	result, err := c.rpc.call(ctx, progNFS, nfsVers3, nfsProcRead, args.Bytes(), true)
 	if err != nil {
 		return nil, false, err
 	}
@@ -368,11 +370,13 @@ func (c *NFSClient) Read(ctx context.Context, fh []byte, offset uint64, count ui
 		return nil, false, err
 	}
 	// post_op_attr 无论成功失败都有
-	_, _ = readPostOpAttr(r)
+	if _, err = readPostOpAttr(r); err != nil {
+		return nil, false, err
+	}
 	if status != NFS3_OK {
 		return nil, false, fmt.Errorf("READ 失败, status=%d", status)
 	}
-	_, err = r.readUint32() // count_returned (冗余，data 的长度前缀更权威)
+	returned, err := r.readUint32()
 	if err != nil {
 		return nil, false, err
 	}
@@ -383,6 +387,9 @@ func (c *NFSClient) Read(ctx context.Context, fh []byte, offset uint64, count ui
 	data, err := r.readOpaque(int(count))
 	if err != nil {
 		return nil, false, err
+	}
+	if int(returned) != len(data) {
+		return nil, false, fmt.Errorf("READ 返回的字节数不一致")
 	}
 	return data, eof, nil
 }
@@ -406,7 +413,7 @@ func (c *NFSClient) Readdirplus(
 	args.writeUint32(dircount)
 	args.writeUint32(maxcount)
 
-	result, err := c.rpc.call(progNFS, nfsVers3, nfsProcReaddirplus, args.Bytes(), true)
+	result, err := c.rpc.call(ctx, progNFS, nfsVers3, nfsProcReaddirplus, args.Bytes(), true)
 	if err != nil {
 		return nil, false, nil, err
 	}
@@ -415,10 +422,11 @@ func (c *NFSClient) Readdirplus(
 	if err != nil {
 		return nil, false, nil, err
 	}
-	// dir_attributes
-	_, _ = readPostOpAttr(r)
 	if status != NFS3_OK {
 		return nil, false, nil, fmt.Errorf("READDIRPLUS 失败, status=%d", status)
+	}
+	if _, err = readPostOpAttr(r); err != nil {
+		return nil, false, nil, err
 	}
 	// cookieverf (8 字节固定)
 	if r.remaining() < 8 {
@@ -480,7 +488,7 @@ func (c *NFSClient) Access(ctx context.Context, fh []byte, want uint32) (uint32,
 	var args xdrWriter
 	args.writeOpaque(fh)
 	args.writeUint32(want)
-	result, err := c.rpc.call(progNFS, nfsVers3, nfsProcAccess, args.Bytes(), true)
+	result, err := c.rpc.call(ctx, progNFS, nfsVers3, nfsProcAccess, args.Bytes(), true)
 	if err != nil {
 		return 0, err
 	}
@@ -507,7 +515,7 @@ func (c *NFSClient) Access(ctx context.Context, fh []byte, want uint32) (uint32,
 func (c *NFSClient) Readlink(ctx context.Context, fh []byte) (string, error) {
 	var args xdrWriter
 	args.writeOpaque(fh)
-	result, err := c.rpc.call(progNFS, nfsVers3, nfsProcReadlink, args.Bytes(), true)
+	result, err := c.rpc.call(ctx, progNFS, nfsVers3, nfsProcReadlink, args.Bytes(), true)
 	if err != nil {
 		return "", err
 	}
@@ -543,7 +551,7 @@ type NFSFSInfo struct {
 func (c *NFSClient) FSInfo(ctx context.Context, fh []byte) (*NFSFSInfo, error) {
 	var args xdrWriter
 	args.writeOpaque(fh)
-	result, err := c.rpc.call(progNFS, nfsVers3, nfsProcFsinfo, args.Bytes(), true)
+	result, err := c.rpc.call(ctx, progNFS, nfsVers3, nfsProcFsinfo, args.Bytes(), true)
 	if err != nil {
 		return nil, err
 	}
@@ -615,7 +623,7 @@ type NFSFSStat struct {
 func (c *NFSClient) FSStat(ctx context.Context, fh []byte) (*NFSFSStat, error) {
 	var args xdrWriter
 	args.writeOpaque(fh)
-	result, err := c.rpc.call(progNFS, nfsVers3, nfsProcFsstat, args.Bytes(), true)
+	result, err := c.rpc.call(ctx, progNFS, nfsVers3, nfsProcFsstat, args.Bytes(), true)
 	if err != nil {
 		return nil, err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -14,7 +15,6 @@ import (
 	"data-recovery/internal/forensics"
 	"data-recovery/internal/logging"
 	"data-recovery/internal/recovery"
-	"data-recovery/internal/types"
 	"data-recovery/internal/updater"
 )
 
@@ -54,101 +54,29 @@ func (a *App) StartRecoveryEx(fileIDs []string, outputDir string, allowSameDisk 
 }
 
 func (a *App) startRecoveryInternal(fileIDs []string, outputDir string, allowSameDisk, archiveByExifDate bool) error {
-	if len(fileIDs) == 0 {
-		return fmt.Errorf("未选择任何文件进行恢复")
-	}
-	if outputDir == "" {
-		return fmt.Errorf("未指定输出目录")
-	}
-	if !allowSameDisk {
-		if err := a.engine.ValidateRecoveryTarget(outputDir); err != nil {
-			return err
-		}
-	}
-
-	appLogger.Info("开始恢复",
-		"files", len(fileIDs),
-		"output_dir", outputDir,
-		"allow_same_disk", allowSameDisk,
-	)
-
-	callbacks := recovery.RecoverCallbacks{
-		OnProgress: func(p types.RecoveryProgress) {
-			wailsRuntime.EventsEmit(a.ctx, "recovery:progress", p)
-		},
-	}
-
-	opts := recovery.RecoverOptions{AllowSameDisk: allowSameDisk, ArchiveByExifDate: archiveByExifDate}
-
-	go func() {
-		result, err := a.engine.RecoverWithOptions(fileIDs, outputDir, opts, callbacks)
-		if err != nil {
-			appLogger.Warn("恢复出错", "err", err)
-			wailsRuntime.EventsEmit(a.ctx, "recovery:error", err.Error())
-			return
-		}
-		appLogger.Info("恢复结果已发送", "success", result.Succeeded, "failed", result.Failed)
-
-		// v2.8.28: 把 recovery:completed 事件**立刻**发出，让前端立刻切到"恢复完成"页 ——
-		// 之前会等 5 个 forensics 步骤（SHA256 walk outputDir / 签名 / TSA / HTML / zip 打包）
-		// 跑完才发，期间前端卡在"正在恢复文件 100%"还显示"停止"按钮，外加 outputDir
-		// 全盘 SHA256 walk 让用户磁盘 IO 持续几十秒，看起来像"扫描没停"。
-		wailsRuntime.EventsEmit(a.ctx, "recovery:completed", result)
-
-		// 取证后处理放到独立 goroutine 跑 —— 用户体验上不阻塞任何东西；失败也只影响
-		// 取证证据包，不影响用户已经看到的恢复结果。
-		if result.Succeeded > 0 {
-			go a.runForensicsPostProcess(outputDir, result)
-		}
-	}()
-
-	return nil
+	_, err := a.launchRecovery(fileIDs, outputDir, recovery.RecoverOptions{AllowSameDisk: allowSameDisk, ArchiveByExifDate: archiveByExifDate}, true)
+	return err
 }
 
-// runForensicsPostProcess 跑取证证据链（manifest / 签名 / HTML / zip bundle）。
-//
-// v2.8.28 抽到独立 goroutine 跑 —— recovery:completed 事件不再被它阻塞。
-// v2.8.30 改用 BuildAndWriteFromPaths —— 只 hash 实际写盘的恢复文件，不再 walk
-// 整个 outputDir。修 v2.8.21 用户报"恢复完成后磁盘 IO 不停"的真正成因：
-// 之前 BuildAndWrite 用 filepath.Walk(outputDir) 走整个盘根目录（用户经常选 C:\），
-// 几十 GB 数据每个文件算 SHA256 是磁盘 IO 灾难，要好几分钟才完成。
-func (a *App) runForensicsPostProcess(outputDir string, result *recovery.RecoveryResult) {
+// Build evidence only for this task's files. Keep ordinary recovery offline;
+// an external timestamp requires an explicitly configured HTTPS endpoint.
+func (a *App) runForensicsPostProcess(outputDir string, result *recovery.RecoveryResult, source string, started time.Time) (string, error) {
 	custody := forensics.Custody{
-		ToolName:     "DataRecovery",
-		ToolVersion:  updater.Version,
-		StartedAt:    time.Now().UTC(),
-		SourceDevice: a.currentDrive.Path,
+		ToolName: "DataRecovery", ToolVersion: updater.Version, StartedAt: started, SourceDevice: source,
 	}
-
-	// 收集本次实际写盘的文件 —— 只 hash 这些（毫秒级），不 walk outputDir。
-	var recoveredPaths []string
-	if result != nil {
-		for _, r := range result.Records {
-			if r == nil || r.OutputPath == "" {
-				continue
+	var files []forensics.CustodyFile
+	for _, r := range result.Records {
+		if r != nil && (r.State == recovery.RecoveryStateSuccess || r.State == recovery.RecoveryStatePartial) {
+			if r.OutputPath == "" {
+				return "", fmt.Errorf("恢复记录缺少文件路径 %s", r.FileID)
 			}
-			// 只 hash 真正写盘的：State==success 或 partial
-			if r.State == recovery.RecoveryStateSuccess || r.State == recovery.RecoveryStatePartial {
-				recoveredPaths = append(recoveredPaths, r.OutputPath)
-			}
+			files = append(files, forensics.CustodyFile{Path: r.OutputPath, SHA256: r.SHA256})
 		}
 	}
-
-	// v2.8.30: 用 path-based 接口，只 hash 实际恢复的文件，不 walk outputDir。
-	// 之前 BuildSignAndWrite 内部又走一遍 walk，所以走 path-based sign 变种。
-	sp, err := forensics.BuildSignAndWriteFromPaths(outputDir, custody, recoveredPaths)
-	if err != nil {
-		appLogger.Warn("签名保管链生成失败（不影响恢复结果）", "err", err)
-		return
+	if len(files) == 0 {
+		return "", fmt.Errorf("没有可核实的恢复文件")
 	}
-	appLogger.Info("签名保管链已生成", "path", sp, "files", len(recoveredPaths))
-
-	if rp, err := forensics.GenerateHTMLReport(outputDir); err == nil {
-		appLogger.Info("HTML 取证报告已生成", "path", rp)
-	}
-	if zp, err := forensics.BundleEvidence(outputDir); err == nil {
-		appLogger.Info("Evidence Bundle 已生成", "path", zp)
-	}
+	return forensics.WriteRecoveryEvidence(outputDir, custody, files)
 }
 
 // RetryFailedRecovery 基于上一次恢复记录，只对失败/跳过的文件重试。
@@ -220,7 +148,7 @@ func (a *App) ExportRecoveryReport(outputDir string) (string, error) {
 // StopRecovery 停止当前正在执行的恢复任务
 func (a *App) StopRecovery() {
 	appLogger.Info("正在停止恢复")
-	a.engine.StopRecovery()
+	a.stopRecoveryTask("", true)
 }
 
 // DumpDisk 把源盘整盘 dump 到镜像文件，支持坏道跳过。
@@ -233,6 +161,13 @@ func (a *App) DumpDisk(srcDevicePath string, dstImagePath string) error {
 		return fmt.Errorf("源盘或目标路径为空")
 	}
 
+	if !filepath.IsAbs(dstImagePath) {
+		return fmt.Errorf("请选择其他磁盘上的绝对路径")
+	}
+	if err := disk.ValidateOutputPath(srcDevicePath, filepath.Dir(dstImagePath)); err != nil {
+		return err
+	}
+
 	// 只允许一次 dump 并行运行
 	if !imagingMu.TryLock() {
 		return fmt.Errorf("已有镜像任务正在进行中，请等待完成或取消")
@@ -240,12 +175,18 @@ func (a *App) DumpDisk(srcDevicePath string, dstImagePath string) error {
 
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.mu.Lock()
+	if a.surfaceTask.active() || a.wishState.running != nil {
+		a.mu.Unlock()
+		cancel()
+		imagingMu.Unlock()
+		return fmt.Errorf("扫盘或存储助手任务进行中，请先停止")
+	}
 	a.diskDumpCancel = cancel
 	a.mu.Unlock()
 
 	go func() {
 		defer func() {
-			imagingMu.Unlock()
+			defer imagingMu.Unlock()
 			cancel()
 			a.mu.Lock()
 			a.diskDumpCancel = nil

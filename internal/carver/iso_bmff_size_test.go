@@ -33,11 +33,11 @@ import (
 func buildSTSZ(defaultSize uint32, sampleSizes []uint32) []byte {
 	var p bytes.Buffer
 	p.Write([]byte{0, 0, 0, 0}) // version + flags
-	binary.Write(&p, binary.BigEndian, defaultSize)
-	binary.Write(&p, binary.BigEndian, uint32(len(sampleSizes)))
+	mustWriteFixture(&p, binary.BigEndian, defaultSize)
+	mustWriteFixture(&p, binary.BigEndian, uint32(len(sampleSizes)))
 	if defaultSize == 0 {
 		for _, s := range sampleSizes {
-			binary.Write(&p, binary.BigEndian, s)
+			mustWriteFixture(&p, binary.BigEndian, s)
 		}
 	}
 	return p.Bytes()
@@ -47,11 +47,11 @@ func buildSTSZ(defaultSize uint32, sampleSizes []uint32) []byte {
 func buildSTSC(entries [][3]uint32) []byte {
 	var p bytes.Buffer
 	p.Write([]byte{0, 0, 0, 0}) // version + flags
-	binary.Write(&p, binary.BigEndian, uint32(len(entries)))
+	mustWriteFixture(&p, binary.BigEndian, uint32(len(entries)))
 	for _, e := range entries {
-		binary.Write(&p, binary.BigEndian, e[0])
-		binary.Write(&p, binary.BigEndian, e[1])
-		binary.Write(&p, binary.BigEndian, e[2])
+		mustWriteFixture(&p, binary.BigEndian, e[0])
+		mustWriteFixture(&p, binary.BigEndian, e[1])
+		mustWriteFixture(&p, binary.BigEndian, e[2])
 	}
 	return p.Bytes()
 }
@@ -60,9 +60,9 @@ func buildSTSC(entries [][3]uint32) []byte {
 func buildSTCO(offsets []uint32) []byte {
 	var p bytes.Buffer
 	p.Write([]byte{0, 0, 0, 0})
-	binary.Write(&p, binary.BigEndian, uint32(len(offsets)))
+	mustWriteFixture(&p, binary.BigEndian, uint32(len(offsets)))
 	for _, o := range offsets {
-		binary.Write(&p, binary.BigEndian, o)
+		mustWriteFixture(&p, binary.BigEndian, o)
 	}
 	return p.Bytes()
 }
@@ -71,9 +71,9 @@ func buildSTCO(offsets []uint32) []byte {
 func buildCO64(offsets []uint64) []byte {
 	var p bytes.Buffer
 	p.Write([]byte{0, 0, 0, 0})
-	binary.Write(&p, binary.BigEndian, uint32(len(offsets)))
+	mustWriteFixture(&p, binary.BigEndian, uint32(len(offsets)))
 	for _, o := range offsets {
-		binary.Write(&p, binary.BigEndian, o)
+		mustWriteFixture(&p, binary.BigEndian, o)
 	}
 	return p.Bytes()
 }
@@ -350,9 +350,9 @@ func TestDetectISOBMFFSize_MissingMoov(t *testing.T) {
 func TestDetectISOBMFFSize_CorruptedSTSZ(t *testing.T) {
 	// 故意造 sample_count = 0xFFFFFFFF 的 stsz（损坏）
 	var corruptStsz bytes.Buffer
-	corruptStsz.Write([]byte{0, 0, 0, 0})                            // version+flags
-	binary.Write(&corruptStsz, binary.BigEndian, uint32(0))          // default size
-	binary.Write(&corruptStsz, binary.BigEndian, uint32(0xFFFFFFFF)) // 损坏的 count
+	corruptStsz.Write([]byte{0, 0, 0, 0})                                // version+flags
+	mustWriteFixture(&corruptStsz, binary.BigEndian, uint32(0))          // default size
+	mustWriteFixture(&corruptStsz, binary.BigEndian, uint32(0xFFFFFFFF)) // 损坏的 count
 
 	stsc := buildSTSC([][3]uint32{{1, 1, 1}})
 	stco := buildSTCO([]uint32{100})
@@ -446,6 +446,10 @@ func TestDetectMP4Size_Integration_Size0Mdat(t *testing.T) {
 
 	reader := testutil.NewMemReader(img.Bytes())
 	const maxSize = 4 * 1024 * 1024 * 1024 // 4 GB（模拟 signature.MaxSize）
+	shifted := testutil.NewMemReader(append(make([]byte, 8192), img.Bytes()...))
+	if got := detectMP4Size(shifted, 8192, maxSize); got != expectedSize {
+		t.Errorf("non-zero disk offset: got %d, want %d", got, expectedSize)
+	}
 	got := detectMP4Size(reader, 0, maxSize)
 	if got != expectedSize {
 		t.Errorf("detectMP4Size 集成测试 size=0 mdat 失败：got %d, want %d", got, expectedSize)
@@ -453,5 +457,23 @@ func TestDetectMP4Size_Integration_Size0Mdat(t *testing.T) {
 	// 关键断言：以前 v2.8.13 之前会返回 4GB，现在不应该
 	if got >= 4*1024*1024*1024 {
 		t.Errorf("v2.8.14 应该从 sample table 算精确大小，不应该返回 maxSize=%d", got)
+	}
+}
+
+func TestDetectMP4SizeDoesNotGuessMaxSize(t *testing.T) {
+	var img bytes.Buffer
+	writeBoxTo(&img, "ftyp", make([]byte, 16))
+	img.Write([]byte{0, 0, 0, 0, 'm', 'd', 'a', 't'})
+	if got := detectMP4Size(testutil.NewMemReader(img.Bytes()), 0, 4<<30); got != 0 {
+		t.Fatalf("unknown final box length returned %d", got)
+	}
+	img.Reset()
+	writeBoxTo(&img, "ftyp", make([]byte, 16))
+	writeBoxTo(&img, "mdat", make([]byte, 4096))
+	size := int64(img.Len())
+	writeBoxTo(&img, "ftyp", make([]byte, 16))
+	writeBoxTo(&img, "mdat", make([]byte, 4096))
+	if got := detectMP4Size(testutil.NewMemReader(img.Bytes()), 0, 4<<30); got != size {
+		t.Fatalf("adjacent media: got %d, want %d", got, size)
 	}
 }

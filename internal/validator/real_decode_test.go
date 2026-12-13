@@ -89,3 +89,38 @@ func TestValidatePNG_CorruptedImageRejected(t *testing.T) {
 		t.Errorf("破损 PNG 不应通过: %+v", res)
 	}
 }
+
+func TestValidatePNGRejectsBrokenIHDRWithoutFullDecode(t *testing.T) {
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	data := buf.Bytes()
+	data[29] ^= 1 // IHDR CRC field
+	for _, input := range [][]byte{data, data[:13]} {
+		v := NewValidator(&mockReader{data: input})
+		if result := v.validatePNG(0, int64(len(data))); result.IsValid {
+			t.Fatalf("invalid IHDR accepted: %+v", result)
+		}
+	}
+}
+
+type frameProbeReader struct {
+	*mockReader
+	reads int
+}
+
+func (r *frameProbeReader) ReadAt(buf []byte, off int64) (int, error) {
+	r.reads++
+	return r.mockReader.ReadAt(buf, off)
+}
+
+func TestMP3FrameProbeReadsOneWindow(t *testing.T) {
+	data := make([]byte, 8192)
+	copy(data[8188:], []byte{0xff, 0xfb, 0x90, 0x64})
+	r := &frameProbeReader{mockReader: &mockReader{data: data}}
+	result := NewValidator(r).validateMP3(0, int64(len(data)))
+	if !result.IsValid || r.reads > 2 {
+		t.Fatalf("reads=%d result=%+v", r.reads, result)
+	}
+}

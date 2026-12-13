@@ -9,6 +9,7 @@
 package ocr
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +18,9 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"data-recovery/internal/imagefile"
 )
 
 // ErrTesseractNotInstalled tesseract 二进制找不到时返回
@@ -36,53 +40,91 @@ func IsAvailable() bool {
 // 用 app 自管的 cache/tessdata（含内嵌 eng + chi_sim + 用户下载的额外语言），
 // **不依赖**系统 tessdata 目录，跨发行版行为一致。
 func Recognize(imagePath string, langs []string) (string, error) {
+	return RecognizeContext(context.Background(), imagePath, langs)
+}
+
+// RecognizeContext verifies the image before executing Tesseract. Stdin
+// avoids a second open after validation, including symlink substitutions.
+func RecognizeContext(ctx context.Context, imagePath string, langs []string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	bin, err := FindTesseractBin()
 	if err != nil {
 		return "", ErrTesseractNotInstalled
 	}
-	if imagePath == "" {
-		return "", fmt.Errorf("imagePath 为空")
+	raw, err := imagefile.Read(ctx, imagePath)
+	if err != nil {
+		return "", err
 	}
-	if _, err := os.Stat(imagePath); err != nil {
-		return "", fmt.Errorf("图片不存在: %w", err)
+	defer clear(raw)
+	if !validImage(raw) {
+		return "", errors.New("图片格式不受支持、文件损坏或尺寸超过限制")
 	}
 	if len(langs) == 0 {
 		langs = []string{"eng"}
 	}
-	if err := EnsureBuiltinLangs(); err != nil {
-		return "", err
+	if len(langs) > 32 {
+		return "", errors.New("OCR 语言数量过多")
 	}
-	tessdir, err := TessdataDir()
-	if err != nil {
-		return "", err
-	}
-	lang := strings.Join(langs, "+")
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, imagePath, "stdout",
-		"-l", lang,
-		"--tessdata-dir", tessdir,
-		"--psm", "3",
-	)
-	// 也设 env var 兜底（某些 tesseract 版本忽视 --tessdata-dir）
-	cmd.Env = append(os.Environ(), "TESSDATA_PREFIX="+tessdir)
-	// Windows: 阻止子进程弹出黑色 cmd.exe 窗口（v2.8.16，see exec_windows.go）
-	hideCmdWindow(cmd)
-	out, err := cmd.Output()
-	if err != nil {
-		// 把 stderr 的"找不到语言包"错误转成对用户更有用的话
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			stderr := string(ee.Stderr)
-			if strings.Contains(stderr, "Failed loading language") || strings.Contains(stderr, "could not be loaded") {
-				return "", fmt.Errorf("tesseract 找不到语言包 %q —— 请在 OCR 设置里下载该语言后再试。原始错误：%s", lang, strings.TrimSpace(stderr))
-			}
-			return "", fmt.Errorf("tesseract 失败: %w（stderr: %s）", err, strings.TrimSpace(stderr))
+	for _, lang := range langs {
+		if !languageCode(lang) {
+			return "", errors.New("OCR 语言代码无效")
 		}
-		return "", fmt.Errorf("tesseract 失败: %w", err)
 	}
-	return string(out), nil
+	if err = EnsureBuiltinLangs(); err != nil {
+		return "", err
+	}
+	dir, err := TessdataDir()
+	if err != nil {
+		return "", err
+	}
+	for _, lang := range langs {
+		if !languageInstalled(filepath.Join(dir, lang+".traineddata")) {
+			return "", fmt.Errorf("OCR 缺少可用的 %s 语言包", lang)
+		}
+	}
+	child, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(child, bin, "stdin", "stdout", "-l", strings.Join(langs, "+"), "--tessdata-dir", dir, "--psm", "3")
+	cmd.Env = append(os.Environ(), "TESSDATA_PREFIX="+dir)
+	hideCmdWindow(cmd)
+	return runRecognition(child, cmd, raw)
+}
+
+type limitedText struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (w *limitedText) Write(p []byte) (int, error) {
+	if len(p) > w.limit-w.buf.Len() {
+		return 0, errors.New("OCR 输出超出限额")
+	}
+	return w.buf.Write(p)
+}
+
+func runRecognition(ctx context.Context, cmd *exec.Cmd, raw []byte) (string, error) {
+	out, logs := &limitedText{limit: 4 << 20}, &limitedText{limit: 64 << 10}
+	cmd.Stdin = bytes.NewReader(raw)
+	cmd.Stdout, cmd.Stderr = out, logs
+	cmd.WaitDelay = 250 * time.Millisecond
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if err != nil {
+		return "", fmt.Errorf("调用 Tesseract 识别失败: %w", err)
+	}
+	// Tesseract may return success after loading only some of the languages.
+	log := strings.ToLower(logs.buf.String())
+	if strings.Contains(log, "failed loading language") || strings.Contains(log, "error opening data file") || strings.Contains(log, "could not be loaded") {
+		return "", errors.New("调用 Tesseract 时未能载入指定的全部语言包")
+	}
+	if !utf8.Valid(out.buf.Bytes()) {
+		return "", errors.New("识别结果的文本编码无效")
+	}
+	return out.buf.String(), nil
 }
 
 // SearchInImages 给一组图片 + 关键词，返回包含关键词的图片路径列表。
@@ -127,42 +169,51 @@ func SearchInDirectory(
 	onProgress func(SearchProgress),
 	onHit func(path string),
 ) ([]string, error) {
+	return searchDirectory(ctx, dir, keyword, langs, onProgress, onHit, false, RecognizeContext)
+}
+
+// SearchDirectoryStrict never reports an empty match list for a failed
+// image, a partial language load or an incomplete directory traversal.
+func SearchDirectoryStrict(ctx context.Context, dir, keyword string, langs []string) ([]string, error) {
+	return searchDirectory(ctx, dir, keyword, langs, nil, nil, true, RecognizeContext)
+}
+
+func searchDirectory(ctx context.Context, dir, keyword string, langs []string, onProgress func(SearchProgress), onHit func(string), strict bool, recognize func(context.Context, string, []string) (string, error)) ([]string, error) {
 	keyword = strings.ToLower(strings.TrimSpace(keyword))
 	if keyword == "" {
-		return nil, fmt.Errorf("关键词为空")
+		return nil, errors.New("关键词为空")
 	}
-	if dir == "" {
-		return nil, fmt.Errorf("目录为空")
-	}
-	if _, err := os.Stat(dir); err != nil {
-		return nil, fmt.Errorf("目录不存在: %w", err)
-	}
-	images, err := walkImages(dir)
+	var images []string
+	err := imagefile.Walk(ctx, dir, strict, func(p string) error {
+		switch strings.ToLower(filepath.Ext(p)) {
+		case ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp":
+			images = append(images, p)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("枚举图片: %w", err)
 	}
 	if len(images) == 0 {
-		return nil, fmt.Errorf("目录下没找到任何图片（支持 .png/.jpg/.jpeg/.bmp/.tiff/.webp）")
+		return nil, errors.New("目录下没找到任何图片（支持 .png/.jpg/.jpeg/.bmp/.tiff/.webp）")
 	}
-
-	var hits []string
+	hits := []string{}
 	for i, p := range images {
-		select {
-		case <-ctx.Done():
+		if ctx.Err() != nil {
 			return hits, ctx.Err()
-		default:
 		}
 		if onProgress != nil {
-			onProgress(SearchProgress{
-				Current:     i + 1,
-				Total:       len(images),
-				CurrentFile: p,
-				HitCount:    len(hits),
-			})
+			onProgress(SearchProgress{Current: i + 1, Total: len(images), CurrentFile: p, HitCount: len(hits)})
 		}
-		text, err := Recognize(p, langs)
-		if err != nil {
-			continue // 跳过损坏 / 不支持的图片
+		text, e := recognize(ctx, p, langs)
+		if ctx.Err() != nil {
+			return hits, ctx.Err()
+		}
+		if e != nil {
+			if strict {
+				return nil, fmt.Errorf("第 %d/%d 张图片 %q 识别失败: %w", i+1, len(images), p, e)
+			}
+			continue
 		}
 		if strings.Contains(strings.ToLower(text), keyword) {
 			hits = append(hits, p)
@@ -172,37 +223,7 @@ func SearchInDirectory(
 		}
 	}
 	if onProgress != nil {
-		onProgress(SearchProgress{
-			Current:     len(images),
-			Total:       len(images),
-			CurrentFile: "",
-			HitCount:    len(hits),
-		})
+		onProgress(SearchProgress{Current: len(images), Total: len(images), HitCount: len(hits)})
 	}
-	return hits, nil
-}
-
-// walkImages 列出 dir 下（递归）所有图片扩展名匹配的文件
-func walkImages(dir string) ([]string, error) {
-	var imgs []string
-	exts := map[string]bool{
-		".png": true, ".jpg": true, ".jpeg": true,
-		".bmp": true, ".tif": true, ".tiff": true,
-		".webp": true,
-	}
-	err := filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
-		if err != nil {
-			// 单个文件读不了不致命，继续
-			return nil
-		}
-		if info.IsDir() {
-			return nil
-		}
-		ext := strings.ToLower(filepath.Ext(p))
-		if exts[ext] {
-			imgs = append(imgs, p)
-		}
-		return nil
-	})
-	return imgs, err
+	return hits, ctx.Err()
 }

@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import type { RecoveryTask, FileRecoveryRecord, RecoveryProgress } from '../types/wails'
+import React, { useMemo, useState } from 'react'
 import {
   IconAlertTriangle,
   IconArrowLeft,
@@ -15,7 +16,7 @@ import { formatSize, clampPercent } from '../formatters'
 /**
  * RecoveryPage —— 既是"正在恢复"的进度页，也是"已结束"的结果报告。
  *
- * 在 isActive=true 期间，展示总体进度 + 当前文件；
+ * 在 running 或 stopping 期间，展示总体进度 + 当前文件；
  * 结束后，展示汇总 + 详细每文件记录（带筛选），并提供：
  *  - 打开目标文件夹
  *  - 导出 CSV 报告
@@ -24,12 +25,13 @@ import { formatSize, clampPercent } from '../formatters'
  *  - 开始新扫描
  */
 interface RecoveryPageProps {
-  isActive: boolean
-  progress: any
-  records: any[] | null
+  state: RecoveryTask['state']
+  error?: string
+  evidenceDir?: string
+  progress: RecoveryProgress
+  records: FileRecoveryRecord[]
   outputDir: string
   onStopRecovery: () => void
-  onForceComplete: (arg?: any) => void
   onOpenFolder: (dir?: string) => void
   onRetryFailed: () => void
   onExportReport: () => void
@@ -38,12 +40,13 @@ interface RecoveryPageProps {
 }
 
 export default function RecoveryPage({
-  isActive,
+  state,
+  error,
+  evidenceDir,
   progress,
   records,
   outputDir,
   onStopRecovery,
-  onForceComplete,
   onOpenFolder,
   onRetryFailed,
   onExportReport,
@@ -94,38 +97,16 @@ export default function RecoveryPage({
 
   const percent = clampPercent(progress?.total > 0 ? (progress.current / progress.total) * 100 : 0)
   const hasFailures = counts.failed + counts.partial + counts.skipped > 0
-  // v2.8.30 Issue 3: 进度跑满后展示"下一步"按钮 + 自动 5 秒倒计时切到结果页。
-  // 用户期望"理想效果是执行完之后进行倒计时若干秒后自动进入恢复结果页面"。
-  // 这是 isActive=true 还卡着的兜底（如果 recovery:completed 事件延迟没触发）。
-  const isFinished = isActive && percent >= 99.95 && (progress?.total ?? 0) > 0
-  const [countdown, setCountdown] = useState(5)
-
-  useEffect(() => {
-    if (!isFinished) {
-      setCountdown(5)
-      return
-    }
-    if (countdown <= 0) {
-      onForceComplete?.()
-      return
-    }
-    const id = setTimeout(() => setCountdown((c) => c - 1), 1000)
-    return () => clearTimeout(id)
-  }, [isFinished, countdown, onForceComplete])
-
-  // 活动中：只显示实时进度
-  if (isActive) {
+  const stopping = state === 'stopping'
+  const finalizing = state === 'finalizing'
+  if (state === 'running' || stopping || finalizing) {
     return (
       <div className="page">
         <div className="page__header">
           <div className="page__title">
-            {isFinished ? '✅ 文件恢复完成 — 正在切换...' : '正在恢复文件…'}
+            {finalizing ? '正在生成取证包…' : stopping ? '正在停止恢复…' : '正在恢复文件…'}
           </div>
-          <div className="page__subtitle">
-            {isFinished
-              ? `${countdown} 秒后自动进入恢复结果页面，或点右侧"下一步"立刻查看`
-              : '请勿拔出源盘或目标盘。单个文件写入完成后会做 SHA256 二次校验。'}
-          </div>
+          <div className="page__subtitle">请勿拔出源盘或目标盘。等待后台完成写入与校验。</div>
         </div>
 
         <div className="page__body flex-col gap-4">
@@ -140,17 +121,13 @@ export default function RecoveryPage({
                   {(progress?.total ?? 0).toLocaleString()}
                 </div>
               </div>
-              <div className="btn-group">
-                {isFinished ? (
-                  <button className="btn btn--primary" onClick={onForceComplete}>
-                    下一步 ({countdown}s) →
+              {!finalizing && (
+                <div className="btn-group">
+                  <button className="btn btn--danger" onClick={onStopRecovery} disabled={stopping}>
+                    <IconStop size={14} /> {stopping ? '停止中…' : '停止'}
                   </button>
-                ) : (
-                  <button className="btn btn--danger" onClick={onStopRecovery}>
-                    <IconStop size={14} /> 停止
-                  </button>
-                )}
-              </div>
+                </div>
+              )}
             </div>
             <div className="progress" style={{ position: 'relative' }}>
               <div className="progress__fill" style={{ width: `${percent}%` }} />
@@ -234,8 +211,19 @@ export default function RecoveryPage({
   return (
     <div className="page">
       <div className="page__header">
-        <div className="page__title">{hasFailures ? '恢复完成（有失败项）' : '恢复完成'}</div>
+        <div className="page__title">
+          {state === 'cancelled'
+            ? '恢复已取消'
+            : state === 'failed'
+              ? counts.success + counts.partial > 0
+                ? '文件已保留，报告未完整生成'
+                : '恢复失败'
+              : hasFailures
+                ? '恢复完成（有失败项）'
+                : '恢复完成'}
+        </div>
         <div className="page__subtitle">
+          {error && <div role="alert">{error}</div>}
           输出目录：<span className="mono">{outputDir || '(未知)'}</span>
         </div>
       </div>
@@ -247,7 +235,7 @@ export default function RecoveryPage({
               <IconCheck size={14} /> 高可靠
             </div>
             <div className="stat-card__value">{counts.highConfidence.toLocaleString()}</div>
-            <div className="stat-card__hint">能正常打开（真实解码验证通过）</div>
+            <div className="stat-card__hint">已成功写入，请抽查文件内容</div>
           </div>
           <div className={`stat-card ${counts.lowConfidence > 0 ? 'stat-card--warning' : ''}`}>
             <div className="stat-card__label">
@@ -308,6 +296,11 @@ export default function RecoveryPage({
           >
             <IconFolderOpen size={14} /> 打开输出目录
           </button>
+          {evidenceDir && (
+            <button className="btn" onClick={() => onOpenFolder(evidenceDir)} title={evidenceDir}>
+              <IconFolderOpen size={14} /> 打开取证目录
+            </button>
+          )}
           <button className="btn" onClick={onExportReport} disabled={!records?.length}>
             <IconDownload size={14} /> 导出恢复报告 (CSV)
           </button>

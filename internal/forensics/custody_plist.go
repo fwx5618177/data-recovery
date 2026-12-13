@@ -42,6 +42,9 @@ func custodyToValue(c Custody) *ios.Value {
 		"manifestSHA256": {Kind: ios.KindString, String: c.ManifestSHA256},
 		"outputFiles":    {Kind: ios.KindArray, Array: files},
 	}
+	if c.EvidenceDir != "" {
+		dict["evidenceDir"] = &ios.Value{Kind: ios.KindString, String: c.EvidenceDir}
+	}
 	if c.SourceSize > 0 {
 		dict["sourceSize"] = &ios.Value{Kind: ios.KindInt, Int: c.SourceSize}
 	}
@@ -59,14 +62,21 @@ func WriteCustodyPlist(outputDir string, c Custody) (string, error) {
 	if outputDir == "" {
 		return "", fmt.Errorf("outputDir 为空")
 	}
-	root := custodyToValue(c)
-	encoded, err := ios.EncodePlist(root)
+	root, err := os.OpenRoot(outputDir)
 	if err != nil {
-		return "", fmt.Errorf("EncodePlist: %w", err)
+		return "", err
 	}
-	dest := filepath.Join(outputDir, "custody.plist")
-	if err := os.WriteFile(dest, encoded, 0o644); err != nil {
-		return "", fmt.Errorf("写 custody.plist: %w", err)
+	defer root.Close()
+	if err := writePlist(root, c); err != nil {
+		return "", err
 	}
-	return dest, nil
+	return filepath.Join(outputDir, "custody.plist"), nil
+}
+
+func writePlist(root *os.Root, c Custody) error {
+	encoded, err := ios.EncodePlist(custodyToValue(c))
+	if err != nil {
+		return fmt.Errorf("EncodePlist: %w", err)
+	}
+	return writeBytes(root, "custody.plist", encoded)
 }

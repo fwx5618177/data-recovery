@@ -1,0 +1,4 @@
+interface:
+  display_name: "磁盘检测、定级与报告"
+  short_description: "用 CLI 或 MCP 对指定磁盘或镜像执行只读检测，跟踪任务，保存数据并生成单盘和整批报告"
+  default_prompt: "使用 $disk-surface 检测我指定的来源，保存数据和 PDF，按盘列出覆盖率、异常、SMART、等级及依据，并汇总整批结果。"

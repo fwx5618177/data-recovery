@@ -13,7 +13,7 @@ import (
 // atomLen = 24 够完整 ftyp 结构用。
 func buildFtypHeader(brand string, atomLen uint32) []byte {
 	b := &bytes.Buffer{}
-	binary.Write(b, binary.BigEndian, atomLen)
+	mustWriteFixture(b, binary.BigEndian, atomLen)
 	b.WriteString("ftyp")
 	b.WriteString(brand)
 	b.Write([]byte{0, 0, 0, 0}) // minor version

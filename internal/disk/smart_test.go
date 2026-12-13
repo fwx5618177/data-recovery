@@ -98,9 +98,9 @@ func TestQuerySmart_NoSmartctl(t *testing.T) {
 		t.Skip("本机装了 smartctl，跳过 not-installed 测试")
 	}
 	// 直接调 QuerySmart 应返回 Available=false 而不是 fail
-	h, err := QuerySmart(context.Background(), "/dev/sda")
+	h, err := QuerySmart(context.Background(), "/dev/data-recovery-test-missing")
 	if err != nil {
-		t.Skip("ctx 某些 Go 版本行为异常；跳过")
+		t.Fatal(err)
 	}
 	if h != nil && h.Available {
 		t.Error("没装 smartctl 时 Available 应 false")
@@ -185,5 +185,51 @@ func TestQuerySmart_EmptyPath(t *testing.T) {
 	_, err := QuerySmart(context.Background(), "")
 	if err == nil {
 		t.Error("空路径应返回 error")
+	}
+}
+
+func TestSmartctlEvidence(t *testing.T) {
+	if parseSmartctlOutput("Read Device Identity failed: Permission denied").Available || parseATASmartData(make([]byte, 512)).Available {
+		t.Fatal("缺失数据不应判为健康")
+	}
+	h := parseSmartctlOutput(smartctlHealthyOutput + "\n196 Reallocated_Event_Count 0x0032 100 095 001 Old_age Always - 7 (Min/Max 1/35)\n")
+	if len(h.Attributes) != 6 {
+		t.Fatal(h.Attributes)
+	}
+	a := h.Attributes[5]
+	if a.Raw != 7 || a.Current != 100 || a.Worst != 95 || a.Threshold == nil || *a.Threshold != 1 {
+		t.Fatalf("属性错误 %+v", a)
+	}
+}
+
+func TestStorageIdentity(t *testing.T) {
+	d := make([]byte, 88)
+	d[8], d[16], d[24] = 1, 40, 60
+	copy(d[40:], "Model A ")
+	copy(d[60:], "SN0007")
+	if model, sn := storageIdentity(d); model != "Model A" || sn != "SN0007" {
+		t.Fatal(model, sn)
+	}
+	if model, sn := storageIdentity(d[:41]); model != "" || sn != "" {
+		t.Fatal("truncated descriptor accepted")
+	}
+}
+
+func TestPredictFailureWithoutAttributes(t *testing.T) {
+	if !predictedHealth(nil, true).HasCriticalIssue() || predictedHealth(nil, false).Available {
+		t.Fatal("failed to distinguish pre-fail and unknown")
+	}
+}
+
+func TestSmartctlNVMe(t *testing.T) {
+	base := "SMART overall-health self-assessment test result: PASSED\n"
+	for _, line := range []string{"Critical Warning: 0x02", "Percentage Used: 100%", "Media and Data Integrity Errors: 1,240", "Available Spare: 8%\nAvailable Spare Threshold: 10%"} {
+		if !parseSmartctlOutput(base + line).HasCriticalIssue() {
+			t.Fatal(line)
+		}
+	}
+	h := parseSmartctlOutput(base + "Critical Warning: 0x00\nPercentage Used: 0%\nMedia and Data Integrity Errors: 0\nUnsafe Shutdowns: 1,234")
+	if h.HasCriticalIssue() || h.PercentageUsed == nil || *h.PercentageUsed != 0 || h.MediaErrors == nil || h.UnsafeShutdowns != 1234 {
+		t.Fatalf("%+v", h)
 	}
 }

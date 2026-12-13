@@ -27,10 +27,13 @@ import (
 //   - PowerOnHours: 取 Power On Hours 的低 64 bit（NVMe 实际写满 16 字节几乎不可能）
 //   - UncorrectableErrors: Media and Data Integrity Errors 低 64 bit
 //   - Temperature: Composite Temperature (kelvin) - 273
-//   - Reallocated: NVMe 无直接对应字段 —— 用 Unsafe Shutdowns 代替（同样表征"非正常运行"），
-//     但语义不一样，所以注释清楚
+//   - UnsafeShutdowns: 非正常关机次数，单独记录。
 func parseNVMeSmartHealthLog(log []byte) *SmartHealth {
 	if len(log) < 192 {
+		return nil
+	}
+	// Some bridges return a zero-filled buffer with a successful ioctl.
+	if allZeroNVMe(log[:192]) {
 		return nil
 	}
 	h := &SmartHealth{Available: true, Healthy: true}
@@ -52,16 +55,19 @@ func parseNVMeSmartHealthLog(log []byte) *SmartHealth {
 	if percentageUsed >= 100 {
 		h.Healthy = false
 	}
-	if mediaErrorsLo > 0 {
+	if mediaErrorsLo > 0 || binary.LittleEndian.Uint64(log[168:176]) != 0 {
 		h.Healthy = false
 	}
 	if availableSpareThreshold > 0 && availableSpare < availableSpareThreshold {
 		h.Healthy = false
 	}
 
+	h.CriticalWarning, h.PercentageUsed = &criticalWarning, &percentageUsed
+	h.AvailableSpare, h.SpareThreshold = &availableSpare, &availableSpareThreshold
+	h.MediaErrors = &mediaErrorsLo
 	h.PowerOnHours = powerOnHoursLo
 	h.UncorrectableErrors = mediaErrorsLo
-	h.Reallocated = unsafeShutdownsLo // NVMe 无 "重映射坏扇区"，用 Unsafe Shutdowns 占位
+	h.UnsafeShutdowns = unsafeShutdownsLo
 	if tempKelvin > 273 && tempKelvin < 573 {
 		h.Temperature = int(tempKelvin) - 273
 	}
@@ -73,4 +79,30 @@ func parseNVMeSmartHealthLog(log []byte) *SmartHealth {
 	}
 
 	return h
+}
+
+// Keep a portable description of the Linux read-only request for fixture
+// tests on all hosts. Layout matches struct nvme_passthru_cmd.
+type linuxNVMeCommand struct {
+	Opcode, Flags                            uint8
+	Reserved                                 uint16
+	NSID                                     uint32
+	CDW2, CDW3                               uint32
+	Metadata, Address                        uint64
+	MetadataBytes, DataBytes                 uint32
+	CDW10, CDW11, CDW12, CDW13, CDW14, CDW15 uint32
+	TimeoutMS, Result                        uint32
+}
+
+func linuxHealthCommand() linuxNVMeCommand {
+	return linuxNVMeCommand{Opcode: 2, NSID: 0xffffffff, DataBytes: 512, CDW10: (512/4-1)<<16 | 2, TimeoutMS: 4000}
+}
+
+func allZeroNVMe(b []byte) bool {
+	for _, v := range b {
+		if v != 0 {
+			return false
+		}
+	}
+	return true
 }

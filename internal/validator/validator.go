@@ -11,6 +11,7 @@ import (
 
 	"data-recovery/internal/disk"
 	"data-recovery/internal/types"
+	"data-recovery/internal/zipstructure"
 )
 
 // Result 验证结果
@@ -91,7 +92,7 @@ func (v *Validator) ValidateWithMode(file *types.RecoveredFile, mode Mode) Resul
 		result = v.validatePNG(file.Offset, file.Size)
 	case "pdf":
 		result = v.validatePDF(file.Offset, file.Size)
-	case "zip", "docx", "xlsx", "pptx", "jar", "apk":
+	case "zip", "docx", "xlsx", "pptx", "jar", "apk", "odt", "ods", "odp", "epub":
 		result = v.validateZIP(file.Offset, file.Size)
 	case "mp4", "m4v", "m4a", "mov":
 		result = v.validateMP4(file.Offset, file.Size)
@@ -379,52 +380,24 @@ func (v *Validator) validatePNG(offset, size int64) Result {
 		}
 	}
 
-	// 读取第一个 chunk，验证是 IHDR
-	// chunk 结构: [4字节 length][4字节 type][length字节 data][4字节 CRC]
-	ihdrPresent := false
-	crcValid := false
-
-	if size >= 33 { // 8(签名) + 4(length) + 4(type) + 13(IHDR data) + 4(CRC) = 33
-		chunkHeader, err := v.readAt(offset+8, 8)
-		if err == nil {
-			chunkLength := binary.BigEndian.Uint32(chunkHeader[0:4])
-			chunkType := string(chunkHeader[4:8])
-
-			if chunkType == "IHDR" {
-				ihdrPresent = true
-				confidence += 0.2
-				messages = append(messages, "IHDR chunk 存在")
-
-				// 验证 CRC32: CRC 覆盖 chunk type + chunk data
-				if chunkLength <= 1024 { // IHDR 标准长度为13，但容忍合理值
-					crcData, err := v.readAt(offset+12, int(4+chunkLength)) // type + data
-					if err == nil {
-						storedCRCBytes, err := v.readAt(offset+12+int64(4+chunkLength), 4)
-						if err == nil {
-							storedCRC := binary.BigEndian.Uint32(storedCRCBytes)
-							computedCRC := crc32.ChecksumIEEE(crcData)
-							if storedCRC == computedCRC {
-								crcValid = true
-								confidence += 0.3
-								messages = append(messages, "IHDR CRC32 校验正确")
-							} else {
-								messages = append(messages, fmt.Sprintf("IHDR CRC32 不匹配: 计算=%08X, 存储=%08X", computedCRC, storedCRC))
-							}
-						}
-					}
-				}
-			} else {
-				messages = append(messages, fmt.Sprintf("首个 chunk 非 IHDR: %s", chunkType))
-			}
-		}
+	// IHDR is always a 13-byte payload. Read its type, data and checksum
+	// together, without crossing the candidate file boundary.
+	if size < 33 {
+		return Result{Message: "PNG 验证: 文件缺少完整 IHDR"}
 	}
-
-	if !ihdrPresent {
-		messages = append(messages, "未找到 IHDR chunk")
+	chunk, err := v.readAt(offset+8, 25)
+	if err != nil || len(chunk) != 25 {
+		return Result{Message: "PNG 验证: 读取 IHDR 不完整"}
 	}
-	if !crcValid && ihdrPresent {
-		// CRC 验证未通过时不额外添加消息（已在上方添加）
+	if binary.BigEndian.Uint32(chunk[:4]) != 13 || string(chunk[4:8]) != "IHDR" {
+		return Result{Message: "PNG 验证: IHDR 长度或类型无效"}
 	}
+	computed, stored := crc32.ChecksumIEEE(chunk[4:21]), binary.BigEndian.Uint32(chunk[21:])
+	if computed != stored {
+		return Result{Message: fmt.Sprintf("PNG 验证: IHDR CRC32 不匹配: 计算=%08X, 存储=%08X", computed, stored)}
+	}
+	confidence += 0.5
+	messages = append(messages, "IHDR CRC32 校验正确")
 
 	// 检查文件末尾是否有 IEND chunk
 	// IEND chunk: [00 00 00 00][49 45 4E 44][AE 42 60 82]
@@ -690,7 +663,7 @@ func (v *Validator) validateZIP(offset, size int64) Result {
 				messages = append(messages, fmt.Sprintf("本地文件头有效 (版本: %d.%d)", versionNeeded/10, versionNeeded%10))
 
 				// 读取 filename
-				if int64(30+filenameLen) <= size {
+				if 30+int64(filenameLen) <= size {
 					filenameBytes, err := v.readAt(offset+30, int(filenameLen))
 					if err == nil {
 						filename := string(filenameBytes)
@@ -726,25 +699,12 @@ func (v *Validator) validateZIP(offset, size int64) Result {
 		messages = append(messages, "文件名不可读")
 	}
 
-	// 检查 EOCD (End of Central Directory): PK\x05\x06
-	eocdFound := false
-	// EOCD 通常在文件末尾 22-65557 字节范围内
-	searchSize := int64(65558)
-	if searchSize > size {
-		searchSize = size
+	if !zipstructure.ValidRange(v.reader, offset, size) {
+		messages = append(messages, "中央目录或 EOCD 与 ZIP 文件边界不符")
+		return Result{IsValid: false, Confidence: min(confidence, 0.4), Message: fmt.Sprintf("ZIP 验证: %s", joinMessages(messages))}
 	}
-	eocdData, err := v.readAt(offset+size-searchSize, int(searchSize))
-	if err == nil {
-		eocdSig := []byte{0x50, 0x4B, 0x05, 0x06}
-		if bytes.Contains(eocdData, eocdSig) {
-			eocdFound = true
-			confidence += 0.3
-			messages = append(messages, "EOCD 记录存在")
-		}
-	}
-	if !eocdFound {
-		messages = append(messages, "未找到 EOCD 记录")
-	}
+	confidence += 0.3
+	messages = append(messages, "中央目录和 EOCD 边界正确")
 
 	if confidence > 1.0 {
 		confidence = 1.0
@@ -996,20 +956,16 @@ func (v *Validator) validateMP3(offset, size int64) Result {
 	// 查找帧同步字节并验证帧头
 	frameHeaderValid := false
 	consecutiveFrames := 0
-	frameOffset := frameSearchStart
-
-	// 在前 8KB 范围内搜索帧同步
-	searchLimit := int64(8192)
-	if searchLimit > size-frameSearchStart {
-		searchLimit = size - frameSearchStart
-	}
-
-	for scanPos := int64(0); scanPos < searchLimit-1; scanPos++ {
-		syncBuf, err := v.readAt(offset+frameSearchStart+scanPos, 4)
-		if err != nil || len(syncBuf) < 4 {
-			break
+	// Read the search window once instead of issuing an I/O for every byte.
+	var window []byte
+	if n := min(int64(8192), size-frameSearchStart); n >= 4 {
+		window, err = v.readAt(offset+frameSearchStart, int(n))
+		if err != nil {
+			return Result{Message: fmt.Sprintf("读取 MP3 帧头失败: %v", err)}
 		}
-
+	}
+	for scanPos := 0; scanPos+4 <= len(window); scanPos++ {
+		syncBuf := window[scanPos : scanPos+4]
 		// 帧同步: 11 位全 1 (0xFFE0 mask)
 		if syncBuf[0] != 0xFF || (syncBuf[1]&0xE0) != 0xE0 {
 			continue
@@ -1021,7 +977,7 @@ func (v *Validator) validateMP3(offset, size int64) Result {
 			continue
 		}
 
-		frameOffset = frameSearchStart + scanPos
+		frameOffset := frameSearchStart + int64(scanPos)
 		frameHeaderValid = true
 
 		// 计算帧大小并验证连续帧

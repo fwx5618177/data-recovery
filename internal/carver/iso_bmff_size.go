@@ -2,6 +2,7 @@ package carver
 
 import (
 	"encoding/binary"
+	"math"
 
 	"data-recovery/internal/disk"
 )
@@ -62,7 +63,7 @@ type box struct {
 //  3. 每个 trak 走到 mdia/minf/stbl
 //  4. stbl 下读 stsc + stsz + stco|co64
 //  5. 算每个 chunk 的 (chunk_offset + chunk_size)
-//  6. 全部 trak 的 max chunk_end - file_offset = 文件大小
+//  6. 取所有 trak 的最大 chunk_end，同时保留尾部的 moov
 func detectISOBMFFSizeFromSampleTable(reader disk.DiskReader, offset int64, maxSize int64) int64 {
 	// ---- 1. 顶层找 moov ----
 	moov, ok := findTopLevelBox(reader, offset, offset+maxSize, "moov")
@@ -103,17 +104,11 @@ func detectISOBMFFSizeFromSampleTable(reader disk.DiskReader, offset int64, maxS
 		}
 	}
 
-	if maxEnd <= offset {
+	// stco / co64 已是相对于文件开头的偏移，不能再减去磁盘偏移。
+	if maxEnd <= 0 || maxEnd > maxSize {
 		return 0
 	}
-
-	// chunk offsets 是文件绝对偏移（从 ftyp 起），所以 maxEnd 已经是文件大小了
-	// 但我们的 reader.ReadAt 是基于 disk-absolute offset，所以减回 file offset
-	fileSize := maxEnd - offset
-	if fileSize <= 0 || fileSize > maxSize {
-		return 0
-	}
-	return fileSize
+	return max(maxEnd, moov.startOffset-offset+moov.totalSize)
 }
 
 // findTopLevelBox 在 [searchStart, searchEnd) 范围内顺序遍历 box，找指定 type。
@@ -125,12 +120,15 @@ func findTopLevelBox(reader disk.DiskReader, searchStart, searchEnd int64, wantT
 		if !ok {
 			return box{}, false
 		}
-		if b.boxType == wantType {
-			return b, true
+		if pos > searchStart && b.boxType == "ftyp" {
+			return box{}, false
 		}
 		// 防 size=0 / 损坏：size=0 表示延伸到文件末尾，对找特定 box 来说我们停下
 		if b.totalSize <= 0 || b.totalSize > searchEnd-pos {
 			return box{}, false
+		}
+		if b.boxType == wantType {
+			return b, true
 		}
 		pos += b.totalSize
 	}
@@ -148,7 +146,7 @@ func findChildBoxes(reader disk.DiskReader, parent box, wantType string, maxResu
 		if !ok || b.totalSize <= 0 {
 			break
 		}
-		if pos+b.totalSize > end {
+		if b.totalSize > end-pos {
 			break // box 越界 → 损坏
 		}
 		if b.boxType == wantType {
@@ -168,7 +166,7 @@ func findFirstChildBox(reader disk.DiskReader, parent box, wantType string) (box
 		if !ok || b.totalSize <= 0 {
 			return box{}, false
 		}
-		if pos+b.totalSize > end {
+		if b.totalSize > end-pos {
 			return box{}, false
 		}
 		if b.boxType == wantType {
@@ -249,14 +247,15 @@ func computeTrackEndByte(reader disk.DiskReader, stbl box) (int64, bool) {
 	var maxEnd int64 = 0
 	var sampleIdx uint32 = 0 // 已处理 sample 数（0-indexed）
 
-	// chunk index 在 ISO BMFF 是 1-indexed
+	// chunk 和 stsc 均按序遍历，每个 run 只访问一次。
+	run := 0
 	for chunkIdx := uint32(1); chunkIdx <= uint32(len(chunkOffsets)); chunkIdx++ {
-		samplesHere := samplesInChunk(chunkIdx, stscRuns)
-		if samplesHere == 0 {
-			continue
+		for run+1 < len(stscRuns) && stscRuns[run+1].firstChunk <= chunkIdx {
+			run++
 		}
-		if sampleIdx+samplesHere > sampleCount {
-			samplesHere = sampleCount - sampleIdx
+		samplesHere := stscRuns[run].samplesPerChunk
+		if samplesHere == 0 || samplesHere > sampleCount-sampleIdx {
+			return 0, false
 		}
 
 		var chunkSize int64 = 0
@@ -273,6 +272,9 @@ func computeTrackEndByte(reader disk.DiskReader, stbl box) (int64, bool) {
 			}
 		}
 
+		if chunkSize > math.MaxInt64-chunkOffsets[chunkIdx-1] {
+			return 0, false
+		}
 		chunkEnd := chunkOffsets[chunkIdx-1] + chunkSize
 		if chunkEnd > maxEnd {
 			maxEnd = chunkEnd
@@ -284,7 +286,7 @@ func computeTrackEndByte(reader disk.DiskReader, stbl box) (int64, bool) {
 		}
 	}
 
-	if maxEnd <= 0 {
+	if maxEnd <= 0 || sampleIdx != sampleCount {
 		return 0, false
 	}
 	return maxEnd, true
@@ -295,22 +297,6 @@ func computeTrackEndByte(reader disk.DiskReader, stbl box) (int64, bool) {
 type stscRun struct {
 	firstChunk      uint32 // 1-indexed
 	samplesPerChunk uint32
-}
-
-// samplesInChunk 在 stsc runs 表里查询第 chunkIdx 个 chunk 包含多少 sample。
-// chunkIdx 是 1-indexed per ISO BMFF spec。
-func samplesInChunk(chunkIdx uint32, runs []stscRun) uint32 {
-	if len(runs) == 0 {
-		return 0
-	}
-	current := uint32(0)
-	for _, run := range runs {
-		if run.firstChunk > chunkIdx {
-			break
-		}
-		current = run.samplesPerChunk
-	}
-	return current
 }
 
 // readSTSZ 解析 stsz (Sample Size) full box。
@@ -418,6 +404,9 @@ func readSTSC(reader disk.DiskReader, stbl box) ([]stscRun, bool) {
 		runs[i] = stscRun{
 			firstChunk:      binary.BigEndian.Uint32(entriesBuf[off : off+4]),
 			samplesPerChunk: binary.BigEndian.Uint32(entriesBuf[off+4 : off+8]),
+		}
+		if i > 0 && runs[i].firstChunk <= runs[i-1].firstChunk {
+			return nil, false
 		}
 	}
 	// 合理性：第一个 entry 的 firstChunk 应当是 1

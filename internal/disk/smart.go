@@ -2,8 +2,9 @@ package disk
 
 import (
 	"context"
-	"encoding/binary"
 	"fmt"
+	"strings"
+	"unicode"
 
 	"data-recovery/internal/logging"
 )
@@ -22,24 +23,65 @@ var smartLogger = logging.L().With("component", "smart")
 //
 //   - Linux:   HDIO_DRIVE_CMD ioctl 直接拿 ATA SMART 512 字节数据
 //   - Windows: IOCTL_STORAGE_PREDICT_FAILURE + IOCTL_ATA_PASS_THROUGH
-//   - macOS:   `diskutil info -plist` + `system_profiler SPSerialATADataType`
+//   - macOS:   `diskutil info -plist`
 //             （都是 OS 自带，不需要装东西）
 //
 // 找不到原生路径时退化到 smartctl —— 但用户不会再因为没装 smartctl 就完全看不到健康。
 
+// SmartAttribute preserves the normalized values and the original ATA number.
+// A nil threshold means the device or driver did not supply it.
+type SmartAttribute struct {
+	ID        uint8  `json:"id"`
+	Name      string `json:"name,omitempty"`
+	Current   uint8  `json:"current"`
+	Worst     uint8  `json:"worst"`
+	Threshold *uint8 `json:"threshold,omitempty"`
+	Raw       uint64 `json:"raw"`
+}
+
+func IsDevicePath(path string) bool { return looksLikeDevicePath(path) }
+
 // SmartHealth 是用户视角的健康摘要，避免暴露原始 SMART 属性 ID（用户看不懂）。
 type SmartHealth struct {
-	Available           bool   `json:"available"` // 数据是否成功拿到
-	Healthy             bool   `json:"healthy"`   // 总体 PASS / FAIL
-	Model               string `json:"model"`
-	Serial              string `json:"serial"`
-	PowerOnHours        uint64 `json:"powerOnHours"`        // 累计通电小时数
-	Reallocated         uint64 `json:"reallocated"`         // 已重映射坏扇区数
-	PendingSectors      uint64 `json:"pendingSectors"`      // 等待重映射的"摇摆扇区"
-	UncorrectableErrors uint64 `json:"uncorrectableErrors"` // 不可纠正错误次数
-	Temperature         int    `json:"temperature"`         // °C
-	Notes               string `json:"notes"`               // 给用户友好的话
-	Source              string `json:"source"`              // "native" / "smartctl" / "diskutil" / "unavailable"
+	CriticalWarning *uint8  `json:"criticalWarning,omitempty"`
+	PercentageUsed  *uint8  `json:"percentageUsed,omitempty"`
+	AvailableSpare  *uint8  `json:"availableSpare,omitempty"`
+	SpareThreshold  *uint8  `json:"spareThreshold,omitempty"`
+	MediaErrors     *uint64 `json:"mediaErrors,omitempty"`
+
+	UnsafeShutdowns     uint64           `json:"unsafeShutdowns,omitempty"`
+	Firmware            string           `json:"firmware,omitempty"`
+	Attributes          []SmartAttribute `json:"attributes,omitempty"`
+	Available           bool             `json:"available"` // 数据是否成功拿到
+	Healthy             bool             `json:"healthy"`   // 总体 PASS / FAIL
+	Model               string           `json:"model"`
+	Serial              string           `json:"serial"`
+	PowerOnHours        uint64           `json:"powerOnHours"`        // 累计通电小时数
+	Reallocated         uint64           `json:"reallocated"`         // 已重映射坏扇区数
+	PendingSectors      uint64           `json:"pendingSectors"`      // 等待重映射的"摇摆扇区"
+	UncorrectableErrors uint64           `json:"uncorrectableErrors"` // 不可纠正错误次数
+	Temperature         int              `json:"temperature"`         // °C
+	Notes               string           `json:"notes"`               // 给用户友好的话
+	Source              string           `json:"source"`              // "native" / "smartctl" / "diskutil" / "unavailable"
+}
+
+// ValidSerial rejects common bridge placeholders. A match is still required
+// against the operator-supplied identifier when one is provided.
+func ValidSerial(s string) bool {
+	if strings.TrimSpace(s) != s || strings.IndexFunc(s, unicode.IsControl) >= 0 {
+		return false
+	}
+	id := strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return unicode.ToUpper(r)
+		}
+		return -1
+	}, s)
+	switch id {
+	case "", "NA", "UNKNOWN", "NULL", "NONE", "NOTAVAILABLE", "UNSPECIFIED", "DEFAULTSTRING", "TOBEFILLEDBYOEM", "NOSERIAL", "NOSERIALNUMBER":
+		return false
+	}
+	return strings.Trim(id, "0") != "" && (len(id) < 4 || strings.Trim(id, "F") != "")
 }
 
 // HasCriticalIssue 任意一项不可恢复错误存在就返回 true，UI 应弹"立刻 ddrescue 镜像"警告
@@ -47,10 +89,32 @@ func (h *SmartHealth) HasCriticalIssue() bool {
 	if !h.Available {
 		return false
 	}
-	return !h.Healthy ||
+	// Older offline reports may only retain the raw ATA table.
+	for _, a := range h.Attributes {
+		if (a.ID == 5 || a.ID == 197 || a.ID == 198) && a.Raw != 0 {
+			return true
+		}
+	}
+	return !h.Healthy || h.nvmeRisk() ||
 		h.Reallocated > 0 ||
 		h.PendingSectors > 0 ||
 		h.UncorrectableErrors > 0
+}
+
+func (h *SmartHealth) nvmeRisk() bool {
+	return h.CriticalWarning != nil && *h.CriticalWarning != 0 ||
+		h.PercentageUsed != nil && *h.PercentageUsed >= 100 ||
+		h.MediaErrors != nil && *h.MediaErrors > 0 ||
+		h.AvailableSpare != nil && h.SpareThreshold != nil && *h.AvailableSpare < *h.SpareThreshold
+}
+
+// Keep the driver's explicit warning even when the bridge strips the ATA table.
+func predictedHealth(data []byte, failure bool) *SmartHealth {
+	h := parseATASmartData(data)
+	if failure {
+		h.Available, h.Healthy = true, false
+	}
+	return h
 }
 
 // QuerySmart 是对外唯一入口。先尝试 OS 原生路径，失败再退化到 smartctl，
@@ -98,6 +162,85 @@ func QuerySmart(ctx context.Context, devicePath string) (*SmartHealth, error) {
 	}, nil
 }
 
+// QueryDetailedSmart supplements the requested device only. Keep the fast
+// QuerySmart path for GUI preflight and avoid overriding a native warning.
+func QueryDetailedSmart(ctx context.Context, path string) (*SmartHealth, error) {
+	h, err := QuerySmart(ctx, path)
+	if err != nil || !h.Available || h.Source == "smartctl" || h.Source == "native-nvme" && ValidSerial(h.Serial) {
+		return h, err
+	}
+	return combineSmart(h, querySmartViaSmartctl(ctx, path)), nil
+}
+
+func combineSmart(h, extra *SmartHealth) *SmartHealth {
+	if extra == nil || !extra.Available {
+		return h
+	}
+	if ValidSerial(h.Serial) && ValidSerial(extra.Serial) && h.Serial != extra.Serial {
+		return &SmartHealth{Source: "identity-conflict", Notes: "两种查询得到不同的序列号，无法确认设备身份"}
+	}
+	if !ValidSerial(h.Serial) && ValidSerial(extra.Serial) {
+		h.Serial = extra.Serial
+	}
+	if h.Model == "" {
+		h.Model = extra.Model
+	}
+	if h.Firmware == "" {
+		h.Firmware = extra.Firmware
+	}
+	if extra.HasCriticalIssue() {
+		h.Healthy = false
+	}
+	if h.PercentageUsed == nil {
+		h.PercentageUsed = extra.PercentageUsed
+	}
+	if h.CriticalWarning == nil {
+		h.CriticalWarning = extra.CriticalWarning
+	}
+	if h.MediaErrors == nil {
+		h.MediaErrors = extra.MediaErrors
+	}
+	if h.AvailableSpare == nil {
+		h.AvailableSpare = extra.AvailableSpare
+	}
+	if h.SpareThreshold == nil {
+		h.SpareThreshold = extra.SpareThreshold
+	}
+	h.UnsafeShutdowns = max(h.UnsafeShutdowns, extra.UnsafeShutdowns)
+	h.PowerOnHours = max(h.PowerOnHours, extra.PowerOnHours)
+	h.Temperature = max(h.Temperature, extra.Temperature)
+	for _, b := range extra.Attributes {
+		found := false
+		for i, a := range h.Attributes {
+			if a.ID != b.ID {
+				continue
+			}
+			found = true
+			if b.Threshold != nil {
+				h.Attributes[i].Threshold = b.Threshold
+			}
+			if b.Name != "" {
+				h.Attributes[i].Name = b.Name
+			}
+			// Never hide a nonzero counter or an increase supplied by either query.
+			switch a.ID {
+			case 5, 197, 198, 199:
+				h.Attributes[i].Raw = max(a.Raw, b.Raw)
+			}
+			break
+		}
+		if !found {
+			h.Attributes = append(h.Attributes, b)
+		}
+	}
+	h.Reallocated = max(h.Reallocated, extra.Reallocated)
+	h.PendingSectors = max(h.PendingSectors, extra.PendingSectors)
+	h.UncorrectableErrors = max(h.UncorrectableErrors, extra.UncorrectableErrors)
+	h.Source += "+smartctl"
+	writeNotes(h)
+	return h
+}
+
 // writeNotes 把 SmartHealth 各项数据合成一句给用户看的话。
 // 各 OS 实现都调它，保证文案一致。
 func writeNotes(h *SmartHealth) {
@@ -106,19 +249,21 @@ func writeNotes(h *SmartHealth) {
 	}
 	switch {
 	case !h.Healthy:
-		h.Notes = "SMART 报告盘已经处于失败状态。立刻用 ddrescue 抢救成镜像，再扫镜像。"
+		h.Notes = "SMART 报告失败状态或介质属性出现异常。请优先保护数据，建议先做镜像。"
 	case h.Reallocated > 100 || h.PendingSectors > 50:
 		h.Notes = fmt.Sprintf("已重映射 %d 个坏扇区 + %d 个摇摆扇区。建议先做镜像。",
 			h.Reallocated, h.PendingSectors)
 	case h.UncorrectableErrors > 0:
 		h.Notes = fmt.Sprintf("发现 %d 次不可纠正错误。建议先做镜像。", h.UncorrectableErrors)
+	case h.PendingSectors > 0 || h.Reallocated > 0:
+		h.Notes = "发现重映射或待映射扇区，请先保护数据。"
 	case h.PowerOnHours > 50000:
-		h.Notes = fmt.Sprintf("通电时间 %d 小时（约 %d 年），机械盘已超过设计寿命。建议先做镜像。",
+		h.Notes = fmt.Sprintf("通电时间 %d 小时（约 %d 年）。请结合设备型号、工作负载和错误记录评估。",
 			h.PowerOnHours, h.PowerOnHours/24/365)
 	case h.Temperature > 60:
 		h.Notes = fmt.Sprintf("当前温度 %d°C 偏高，长时间扫描风险大。", h.Temperature)
 	default:
-		h.Notes = "SMART 健康检查通过。"
+		h.Notes = "已获取的 SMART 指标检查通过。未获取的项目无法判断。"
 	}
 }
 
@@ -157,21 +302,10 @@ func parseATASmartData(data []byte) *SmartHealth {
 			uint64(data[off+8])<<24 |
 			uint64(data[off+9])<<32 |
 			uint64(data[off+10])<<40
-		switch id {
-		case 5: // Reallocated_Sector_Ct
-			h.Reallocated = raw
-		case 9: // Power_On_Hours —— 取低 16 位（高位常是噪声 / vendor flag）
-			h.PowerOnHours = raw & 0xFFFFFFFF
-		case 194: // Temperature_Celsius —— 低字节是当前温度
-			t := int(raw & 0xFF)
-			if t > 0 && t < 200 {
-				h.Temperature = t
-			}
-		case 197: // Current_Pending_Sector
-			h.PendingSectors = raw
-		case 198: // Offline_Uncorrectable
-			h.UncorrectableErrors = raw
-		}
+		h.addAttribute(SmartAttribute{ID: id, Current: data[off+3], Worst: data[off+4], Raw: raw})
+	}
+	if len(h.Attributes) == 0 {
+		return &SmartHealth{}
 	}
 	// 没有 SMART RETURN STATUS 时从属性反推 health：任何"重映射 / 摇摆 / 不可纠错" > 0 即不健康
 	if h.Reallocated > 0 || h.PendingSectors > 0 || h.UncorrectableErrors > 0 {
@@ -180,8 +314,25 @@ func parseATASmartData(data []byte) *SmartHealth {
 	return h
 }
 
-// 让 binary 不报 unused（部分 OS 实现里用到，统一导入）
-var _ = binary.LittleEndian
+func (h *SmartHealth) addAttribute(attr SmartAttribute) {
+	h.Attributes = append(h.Attributes, attr)
+	id, raw := attr.ID, attr.Raw
+	switch id {
+	case 5: // Reallocated_Sector_Ct
+		h.Reallocated = raw
+	case 9: // Power_On_Hours —— 取低 32 位（高位常是噪声 / vendor flag）
+		h.PowerOnHours = raw & 0xFFFFFFFF
+	case 194: // Temperature_Celsius —— 低字节是当前温度
+		t := int(raw & 0xFF)
+		if t > 0 && t < 200 {
+			h.Temperature = t
+		}
+	case 197: // Current_Pending_Sector
+		h.PendingSectors = raw
+	case 198: // Offline_Uncorrectable
+		h.UncorrectableErrors = raw
+	}
+}
 
 // unavailableHint 返回"SMART 不可用"时给用户的解释。各平台不同：
 //   - macOS：可能是 USB 桥不透传 SMART
@@ -189,5 +340,5 @@ var _ = binary.LittleEndian
 //   - Windows：可能是没有管理员 / 虚拟盘 / USB 桥
 func unavailableHint() string {
 	return "无法读取 SMART —— 多见于 U 盘 / SD 卡（USB 桥不透传 SMART 命令），" +
-		"以及虚拟盘、镜像文件、网络盘。对扫描没影响，可以继续。"
+		"以及虚拟盘、镜像文件、网络盘。无法据此判断介质健康状况。"
 }

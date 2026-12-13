@@ -23,7 +23,10 @@ func TestDownloadAsset_RoundTripAndSHA256(t *testing.T) {
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", "204800")
-		w.Write(payload)
+		if _, err := w.Write(payload); err != nil {
+			t.Error(err)
+			return
+		}
 	}))
 	defer server.Close()
 
@@ -56,7 +59,10 @@ func TestDownloadAsset_RoundTripAndSHA256(t *testing.T) {
 func TestDownloadAsset_ProgressCallbackFires(t *testing.T) {
 	payload := make([]byte, 5*1024*1024) // 5MB 足够触发至少一次进度回调
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write(payload)
+		if _, err := w.Write(payload); err != nil {
+			t.Error(err)
+			return
+		}
 	}))
 	defer server.Close()
 
@@ -86,7 +92,9 @@ func TestDownloadAsset_CtxCancel(t *testing.T) {
 		buf := make([]byte, 1024)
 		flusher, _ := w.(http.Flusher)
 		for i := 0; i < 1000; i++ {
-			w.Write(buf)
+			if _, err := w.Write(buf); err != nil {
+				return
+			}
 			if flusher != nil {
 				flusher.Flush()
 			}
@@ -197,7 +205,10 @@ func TestDownloadAsset_StallWatchdogTriggers(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", "1048576") // 声明 1MB，实际只发 100
 		w.(http.Flusher).Flush()
-		w.Write(make([]byte, 100))
+		if _, err := w.Write(make([]byte, 100)); err != nil {
+			t.Error(err)
+			return
+		}
 		w.(http.Flusher).Flush()
 		// Hang 到测试结束
 		<-blockCh
@@ -246,7 +257,10 @@ func TestDownloadAsset_SlowButProgressingNotFalseTriggered(t *testing.T) {
 		w.Header().Set("Content-Length", "1000")
 		w.(http.Flusher).Flush()
 		for i := 0; i < 10; i++ {
-			w.Write(make([]byte, 100))
+			if _, err := w.Write(make([]byte, 100)); err != nil {
+				t.Error(err)
+				return
+			}
 			w.(http.Flusher).Flush()
 			time.Sleep(100 * time.Millisecond)
 		}

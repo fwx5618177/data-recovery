@@ -1,9 +1,13 @@
 package recovery
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -27,21 +31,25 @@ func ExportReportCSV(records []*FileRecoveryRecord, dir string) (string, error) 
 	}
 
 	filename := fmt.Sprintf("recovery-report-%s.csv", time.Now().Format("20060102-150405"))
-	fullPath := filepath.Join(dir, filename)
+	fullPath := resolveConflict(filepath.Join(dir, filename))
 
-	f, err := os.Create(fullPath)
+	f, err := os.OpenFile(fullPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return "", fmt.Errorf("创建报告文件失败: %w", err)
 	}
-	defer f.Close()
-
+	ok := false
+	defer func() {
+		if !ok {
+			_ = f.Close()
+			_ = os.Remove(fullPath)
+		}
+	}()
 	// UTF-8 BOM，让 Windows Excel 打开时中文不乱码
 	if _, err := f.Write([]byte{0xEF, 0xBB, 0xBF}); err != nil {
 		return "", fmt.Errorf("写入 BOM 失败: %w", err)
 	}
 
 	w := csv.NewWriter(f)
-	defer w.Flush()
 
 	header := []string{"file_id", "file_name", "category", "size_bytes", "size_human",
 		"state", "output_path", "message", "duration_ms", "completed_at"}
@@ -71,6 +79,10 @@ func ExportReportCSV(records []*FileRecoveryRecord, dir string) (string, error) 
 	if err := w.Error(); err != nil {
 		return "", fmt.Errorf("CSV flush 失败: %w", err)
 	}
+	if err := f.Close(); err != nil {
+		return "", err
+	}
+	ok = true
 	return fullPath, nil
 }
 
@@ -121,7 +133,7 @@ type ManifestSummary struct {
 }
 
 // ExportManifestJSON 把每文件记录 + 原始 RecoveredFile 元数据合并成一份 manifest.json。
-// dir 必须是用户可写目录，文件名固定为 manifest.json；已存在则覆盖（每次恢复以最新为准）。
+// 首次写入 manifest.json。后续任务保留原文件，在名称中附加递增序号。
 // 返回最终 manifest 的绝对路径。
 func ExportManifestJSON(records []*FileRecoveryRecord, files []*types.RecoveredFile, dir string) (string, error) {
 	if dir == "" {
@@ -131,6 +143,16 @@ func ExportManifestJSON(records []*FileRecoveryRecord, files []*types.RecoveredF
 		return "", fmt.Errorf("创建导出目录失败: %w", err)
 	}
 
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	path, _, err := exportManifest(records, files, root)
+	return path, err
+}
+
+func exportManifest(records []*FileRecoveryRecord, files []*types.RecoveredFile, root *os.Root) (string, string, error) {
 	// 以 FileID 索引原始文件元数据
 	fileByID := make(map[string]*types.RecoveredFile, len(files))
 	for _, f := range files {
@@ -200,19 +222,37 @@ func ExportManifestJSON(records []*FileRecoveryRecord, files []*types.RecoveredF
 		Files:         entries,
 	}
 
-	fullPath := filepath.Join(dir, "manifest.json")
-	f, err := os.Create(fullPath)
+	tmp := ".manifest-" + rand.Text()
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		return "", fmt.Errorf("创建 manifest 文件失败: %w", err)
+		return "", "", fmt.Errorf("创建 manifest 文件失败: %w", err)
 	}
+	defer func() { _ = root.Remove(tmp) }()
 	defer f.Close()
-
-	enc := json.NewEncoder(f)
+	h := sha256.New()
+	enc := json.NewEncoder(io.MultiWriter(f, h))
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(manifest); err != nil {
-		return "", fmt.Errorf("写入 manifest 失败: %w", err)
+		return "", "", fmt.Errorf("写入 manifest 失败: %w", err)
 	}
-	return fullPath, nil
+	if err := f.Sync(); err != nil {
+		return "", "", err
+	}
+	if err := f.Close(); err != nil {
+		return "", "", err
+	}
+	digest := h.Sum(nil)
+	name := "manifest.json"
+	for i := 2; ; i++ {
+		err := publishExclusive(root, tmp, name, digest)
+		if err == nil {
+			return filepath.Join(root.Name(), name), fmt.Sprintf("%x", digest), nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", "", fmt.Errorf("发布 manifest 失败: %w", err)
+		}
+		name = fmt.Sprintf("manifest-%d.json", i)
+	}
 }
 
 // containsCaseInsensitive 判断 substr 是否以大小写不敏感方式出现在 s 中。

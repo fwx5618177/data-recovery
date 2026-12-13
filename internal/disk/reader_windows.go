@@ -3,7 +3,11 @@
 package disk
 
 import (
+	"errors"
 	"fmt"
+	"io"
+	"math"
+	"os"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -21,7 +25,8 @@ var alignedBufPool = [...]struct {
 	{max: 64 * 1024, pool: sync.Pool{New: func() any { b := make([]byte, 64*1024); return &b }}},
 	{max: 1 * 1024 * 1024, pool: sync.Pool{New: func() any { b := make([]byte, 1*1024*1024); return &b }}},
 	{max: 4 * 1024 * 1024, pool: sync.Pool{New: func() any { b := make([]byte, 4*1024*1024); return &b }}},
-	{max: 8 * 1024 * 1024, pool: sync.Pool{New: func() any { b := make([]byte, 8*1024*1024); return &b }}},
+	// 8 MiB 扫描块还包括跨块签名和对齐所需的尾部。
+	{max: 8<<20 + 64<<10, pool: sync.Pool{New: func() any { b := make([]byte, 8<<20+64<<10); return &b }}},
 }
 
 // getAlignedBuf 获取长度至少 size 的缓冲区，返回 (buf, release)。
@@ -116,6 +121,7 @@ type windowsReader struct {
 	// v2.8.23 加 —— Cancel 现在会强制关 handle（兜底 race window），
 	// 后续 deferred Close 不能重复关，否则 Windows API 抛 ERROR_INVALID_HANDLE。
 	closeOnce sync.Once
+	handleMu  sync.Mutex // protects handle writes against Cancel without blocking on ReadAt
 }
 
 // newPlatformReader 创建 Windows 平台磁盘读取器
@@ -134,6 +140,12 @@ func (r *windowsReader) Open() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	if r.cancelled.Load() {
+		return ErrReaderCancelled
+	}
+	if r.handle != windows.InvalidHandle {
+		return fmt.Errorf("设备已打开: %s", r.path)
+	}
 	pathPtr, err := windows.UTF16PtrFromString(r.path)
 	if err != nil {
 		return fmt.Errorf("无效的设备路径 %q: %w", r.path, err)
@@ -156,7 +168,14 @@ func (r *windowsReader) Open() error {
 		return fmt.Errorf("无法打开设备 %q: %w", r.path, err)
 	}
 
+	r.handleMu.Lock()
+	if r.cancelled.Load() {
+		r.handleMu.Unlock()
+		_ = windows.CloseHandle(handle)
+		return ErrReaderCancelled
+	}
 	r.handle = handle
+	r.handleMu.Unlock()
 
 	// 尝试获取扇区大小
 	r.detectSectorSize()
@@ -173,11 +192,13 @@ func (r *windowsReader) Open() error {
 // Close 关闭设备句柄。v2.8.23 起通过 closeOnce 与 Cancel 协作幂等 ——
 // Cancel 已强制关 handle 的话，这里就 no-op，不会触发 Windows ERROR_INVALID_HANDLE。
 func (r *windowsReader) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	var err error
 	r.closeOnce.Do(func() {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-
+		r.handleMu.Lock()
+		defer r.handleMu.Unlock()
+		r.cancelled.Store(true)
 		if r.handle == windows.InvalidHandle {
 			return
 		}
@@ -202,8 +223,11 @@ func (r *windowsReader) ReadAt(buf []byte, offset int64) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	if r.cancelled.Load() {
+		return 0, ErrReaderCancelled
+	}
 	if r.handle == windows.InvalidHandle {
-		return 0, fmt.Errorf("设备未打开，请先调用 Open()")
+		return 0, fmt.Errorf("设备未打开，请先调用 Open(): %w", os.ErrClosed)
 	}
 
 	if len(buf) == 0 {
@@ -211,6 +235,9 @@ func (r *windowsReader) ReadAt(buf []byte, offset int64) (int, error) {
 	}
 
 	sectorSize := int64(r.sectorSize)
+	if offset < 0 || offset > math.MaxInt64-int64(len(buf))-sectorSize {
+		return 0, fmt.Errorf("无效的读取偏移: %d", offset)
+	}
 
 	// 计算扇区对齐的偏移量和大小
 	alignedOffset := offset - (offset % sectorSize)
@@ -227,6 +254,9 @@ func (r *windowsReader) ReadAt(buf []byte, offset int64) (int, error) {
 
 	// 设置文件指针到对齐位置
 	err := setFilePointerEx(r.handle, alignedOffset, nil, windows.FILE_BEGIN)
+	if r.cancelled.Load() {
+		return 0, ErrReaderCancelled
+	}
 	if err != nil {
 		return 0, fmt.Errorf("定位到偏移量 %d 失败: %w", alignedOffset, err)
 	}
@@ -234,6 +264,9 @@ func (r *windowsReader) ReadAt(buf []byte, offset int64) (int, error) {
 	// 读取对齐后的数据
 	var bytesRead uint32
 	err = windows.ReadFile(r.handle, alignedBuf, &bytesRead, nil)
+	if r.cancelled.Load() {
+		return 0, ErrReaderCancelled
+	}
 	if err != nil {
 		return 0, fmt.Errorf("读取偏移量 %d 处数据失败: %w", alignedOffset, err)
 	}
@@ -249,6 +282,9 @@ func (r *windowsReader) ReadAt(buf []byte, offset int64) (int, error) {
 	}
 
 	n := copy(buf, alignedBuf[copyStart:copyEnd])
+	if n < len(buf) {
+		return n, io.EOF
+	}
 	return n, nil
 }
 
@@ -257,14 +293,16 @@ func (r *windowsReader) Size() (int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	if r.cancelled.Load() {
+		return 0, ErrReaderCancelled
+	}
+	if r.handle == windows.InvalidHandle {
+		return 0, fmt.Errorf("设备未打开，请先调用 Open(): %w", os.ErrClosed)
+	}
+
 	if r.diskSize > 0 {
 		return r.diskSize, nil
 	}
-
-	if r.handle == windows.InvalidHandle {
-		return 0, fmt.Errorf("设备未打开，请先调用 Open()")
-	}
-
 	size, err := r.getDiskSize()
 	if err != nil {
 		return 0, err
@@ -333,6 +371,8 @@ func (r *windowsReader) detectSectorSize() {
 
 // SectorSize 返回扇区大小
 func (r *windowsReader) SectorSize() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	return r.sectorSize
 }
 
@@ -361,17 +401,20 @@ func (r *windowsReader) Cancel() error {
 	if !r.cancelled.CompareAndSwap(false, true) {
 		return nil // 已经取消过
 	}
-	h := r.handle
-	if h == windows.InvalidHandle {
-		return nil
-	}
-	_ = cancelIoEx(h)
-	// 关 handle 让所有 race window 里的 ReadAt 也 fail —— ResilientReader 看到
-	// 透传的 error 后立刻退（v2.8.23 ResilientReader 改成 cancel-error 不 0-fill）。
-	// 不通过 r.Close()：Close 持 mu 会死等 in-flight ReadAt；CancelIoEx + CloseHandle
-	// 已经让 in-flight 醒来。closeOnce 保证后续 deferred Close 不重复关。
 	r.closeOnce.Do(func() {
-		_ = windows.CloseHandle(h)
+		r.handleMu.Lock()
+		defer r.handleMu.Unlock()
+		h := r.handle
+		if h != windows.InvalidHandle {
+			_ = cancelIoEx(h)
+			_ = windows.CloseHandle(h)
+		}
 	})
 	return nil
+}
+
+func (r *windowsReader) Reopen() (DiskReader, error) { return reopenPath(r.DevicePath()) }
+
+func deviceDisconnected(err error) bool {
+	return errors.Is(err, windows.ERROR_DEVICE_NOT_CONNECTED) || errors.Is(err, windows.ERROR_INVALID_HANDLE) || errors.Is(err, windows.ERROR_OPERATION_ABORTED)
 }

@@ -3,7 +3,9 @@ package carver
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	"data-recovery/internal/logging"
 	"data-recovery/internal/signature"
 	"data-recovery/internal/types"
+	"data-recovery/internal/zipstructure"
 )
 
 var logger = logging.L().With("component", "carver")
@@ -43,9 +46,9 @@ type chunk struct {
 // chunk 数据已经在内存里 —— 复用它就够了，detector header 解析 30-100 字节，
 // 32KB 足够覆盖 99% 的 JPEG / PNG / MP4 ftyp / TIFF IFD / GIF / BMP 用例。
 type rawMatch struct {
+	chunkDone bool // marker sent after every match in this chunk
 	Offset    int64
 	Signature *types.FileSignature
-	Pattern   []byte
 	Header    []byte // 32KB 切片副本（来自 chunk）；detector 优先用，未命中再 fallback 底层
 }
 
@@ -109,6 +112,8 @@ type Engine struct {
 
 	// 统计
 	bytesScanned atomic.Int64
+	committed    atomic.Int64
+	failures     readStats
 	filesFound   atomic.Int32
 
 	// 每签名的 AC 命中数 / 最终产出数，便于在日志里定位"哪类签名在制造噪声"。
@@ -122,7 +127,8 @@ type Engine struct {
 	onFragmentation func(*types.RecoveredFile)
 
 	// 控制
-	cancel context.CancelFunc
+	controlMu sync.Mutex
+	cancel    context.CancelFunc
 }
 
 // SetOnFragmentation 注册可选的碎片化检测回调。
@@ -244,7 +250,13 @@ func NewEngine(reader disk.DiskReader, sigDB *signature.SignatureDB, cfg Config)
 				continue
 			}
 		}
-		matcher.AddPattern(entry.Pattern, entry.Signature)
+		// 每个 ZIP 成员都有本地头。只匹配归档尾记录，借中央目录反推
+		// 文件起点，避免对成千上万个成员分别向前扫描整个磁盘。
+		pattern := entry.Pattern
+		if entry.Signature != nil && entry.Signature.Extension == "zip" {
+			pattern = []byte(zipstructure.EOCD)
+		}
+		matcher.AddPattern(pattern, entry.Signature)
 		registered++
 	}
 	matcher.Build()
@@ -286,19 +298,37 @@ func (e *Engine) Scan(
 	onProgress func(types.ScanProgress),
 	onFound func(*types.RecoveredFile),
 ) error {
+	e.controlMu.Lock()
+	if e.cancel != nil {
+		e.controlMu.Unlock()
+		return fmt.Errorf("已有扫描正在运行")
+	}
 	ctx, cancel := context.WithCancel(parentCtx)
-	defer cancel()
 	e.cancel = cancel
+	e.controlMu.Unlock()
+	defer func() {
+		cancel()
+		e.controlMu.Lock()
+		e.cancel = nil
+		e.controlMu.Unlock()
+	}()
 
 	// 重置统计
 	e.bytesScanned.Store(0)
+	e.committed.Store(0)
+	e.failures.reset()
+	e.hitsByExt.Clear()
+	e.emittedByExt.Clear()
 	e.filesFound.Store(0)
 
 	totalBytes := endOffset - startOffset
-	if totalBytes <= 0 {
+	if startOffset < 0 || endOffset <= startOffset {
 		return fmt.Errorf("无效的扫描范围: start=0x%X end=0x%X", startOffset, endOffset)
 	}
 
+	if e.config.Workers <= 0 || e.config.ChunkSize <= 0 || e.config.ChunkSize > int64(int(^uint(0)>>1)-e.config.Overlap) {
+		return fmt.Errorf("无效的扫描配置: workers=%d chunkSize=%d", e.config.Workers, e.config.ChunkSize)
+	}
 	startTime := time.Now()
 
 	// 初始化 chunkPool（容量固定）—— 每次 Scan 都重建以避免跨 Scan 复用老 overlap 的缓冲
@@ -325,7 +355,14 @@ func (e *Engine) Scan(
 	// ================================================================
 	// IO Goroutine（1 个）：顺序读取磁盘数据块
 	// ================================================================
+	ioDone := make(chan struct{})
+	var readErr error
+	// 断点只覆盖连续、完整读出的前缀。会话未保存缺失区间时，越过
+	// 任何跳过或补零的块都会把上次的缺失数据误算成已读。
+	var checkpointLimit atomic.Int64
+	checkpointLimit.Store(totalBytes)
 	go func() {
+		defer close(ioDone)
 		defer close(chunkCh)
 
 		offset := startOffset
@@ -348,42 +385,30 @@ func (e *Engine) Scan(
 				readSize = endOffset - offset
 			}
 
-			n, err := e.reader.ReadAt(buf[:readSize], offset)
-			if n > 0 {
-				// 不再做拷贝：worker 直接对池化缓冲做 AC 搜索，
-				// 完成后通过 release 归还（AC Match.Pattern 指向签名表，不是数据切片）
-				sentBuf := bufPtr
-				ch := &chunk{
-					Data:   buf,
-					Offset: offset,
-					Size:   n,
-					release: func() {
-						e.chunkPool.Put(sentBuf)
-					},
-				}
-				select {
-				case chunkCh <- ch:
-				case <-ctx.Done():
-					ch.release()
-					return
-				}
-			} else {
-				// n==0 没进 channel，缓冲直接归还
+			span := min(e.config.ChunkSize, endOffset-offset)
+			n, err := e.readChunk(buf[:readSize], offset, span)
+			if disk.IsReaderUnavailable(err) {
 				e.chunkPool.Put(bufPtr)
+				readErr = fmt.Errorf("读取磁盘 0x%X 失败: %w", offset, err)
+				cancel()
+				return
 			}
 
-			if err != nil && n == 0 {
-				logger.Warn("读取磁盘块失败(跳过)", "offset", fmt.Sprintf("0x%X", offset), "err", err)
-				// 跳过此块，继续下一个
+			if e.bytesScanned.Load() < offset-startOffset+span {
+				checkpointLimit.CompareAndSwap(totalBytes, offset-startOffset)
 			}
-
-			// 步进 chunkSize（不含 overlap），使下一块与本块有 overlap 字节的重叠
-			offset += e.config.ChunkSize
-			scanned := e.config.ChunkSize
-			if offset > endOffset {
-				scanned = e.config.ChunkSize - (offset - endOffset)
+			// 整块跳过时仍传递空块，使乱序跟踪可以回收已处理的条目。
+			ch := &chunk{
+				Data: buf, Offset: offset, Size: n,
+				release: func() { e.chunkPool.Put(bufPtr) },
 			}
-			e.bytesScanned.Add(scanned)
+			select {
+			case chunkCh <- ch:
+			case <-ctx.Done():
+				ch.release()
+				return
+			}
+			offset += span
 		}
 	}()
 
@@ -411,12 +436,15 @@ func (e *Engine) Scan(
 					// v2.8.45: 在 chunk 释放前拷贝 match 起点附近的 header，让
 					// collector 端的 detector / classifier 完全从内存读，零额外 IO。
 					relOff := m.Offset - c.Offset
+					if relOff >= e.config.ChunkSize {
+						continue // overlap 内起始的签名由下一块负责
+					}
 					endRel := relOff + headerCopyBytes
 					if endRel > int64(c.Size) {
 						endRel = int64(c.Size)
 					}
 					var header []byte
-					if relOff >= 0 && relOff < endRel {
+					if relOff >= 0 && relOff < endRel && m.Signature.Extension != "zip" {
 						header = make([]byte, endRel-relOff)
 						copy(header, c.Data[relOff:endRel])
 					}
@@ -424,7 +452,6 @@ func (e *Engine) Scan(
 					case matchCh <- &rawMatch{
 						Offset:    m.Offset,
 						Signature: m.Signature,
-						Pattern:   m.Pattern,
 						Header:    header,
 					}:
 					case <-ctx.Done():
@@ -437,8 +464,11 @@ func (e *Engine) Scan(
 
 				// AC 搜索结果里的 Pattern 引用签名表常量，与 c.Data 无关；
 				// Header 已经在上面拷贝出来，与 c.Data 独立。这里归还缓冲安全。
-				if c.release != nil {
-					c.release()
+				c.release()
+				select {
+				case matchCh <- &rawMatch{Offset: c.Offset, chunkDone: true}:
+				case <-ctx.Done():
+					return
 				}
 			}
 		}(i)
@@ -473,14 +503,10 @@ func (e *Engine) Scan(
 				found := int(e.filesFound.Load())
 				elapsed := time.Since(startTime)
 
-				// 计算百分比
-				var percent float64
-				if totalBytes > 0 {
-					percent = float64(scanned) / float64(totalBytes) * 100.0
-					if percent > 100.0 {
-						percent = 100.0
-					}
-				}
+				skipped := e.failures.skipped.Load()
+				filled := e.failures.filled.Load()
+				attempted := min(totalBytes, scanned+skipped+filled)
+				percent := min(99.9, float64(attempted)/float64(totalBytes)*100)
 
 				// 计算速度 (bytes/sec)
 				var speed int64
@@ -492,7 +518,7 @@ func (e *Engine) Scan(
 				// 计算 ETA
 				var eta string
 				if speed > 0 {
-					remaining := totalBytes - scanned
+					remaining := totalBytes - attempted
 					if remaining < 0 {
 						remaining = 0
 					}
@@ -503,14 +529,16 @@ func (e *Engine) Scan(
 				}
 
 				onProgress(types.ScanProgress{
-					Phase:        "carving",
-					Percent:      percent,
-					BytesScanned: scanned,
-					TotalBytes:   totalBytes,
-					FilesFound:   found,
-					Speed:        speed,
-					ETA:          eta,
-					Elapsed:      types.FormatDuration(elapsedSec),
+					Phase:           "carving",
+					Percent:         percent,
+					BytesScanned:    scanned,
+					SkippedBytes:    skipped,
+					ZeroFilledBytes: filled,
+					TotalBytes:      totalBytes,
+					FilesFound:      found,
+					Speed:           speed,
+					ETA:             eta,
+					Elapsed:         types.FormatDuration(elapsedSec),
 				})
 			}
 		}
@@ -530,23 +558,17 @@ func (e *Engine) Scan(
 	go func() {
 		defer wgCollector.Done()
 
-		// 用 map 去重，同一偏移只处理一次。
-		// IO 顺序读使偏移近似单调递增——当 map 过大时丢掉"远远落在水位线后面"的旧偏移，
-		// 避免扫大盘时 map 无限膨胀（千万级 entry 会恶化 GC，让扫描越跑越慢）。
-		//
-		// 保留窗口必须 >= Worker 乱序处理引起的最大延迟，否则过早删除的条目可能在
-		// overlap 区因另一个 chunk 再次命中被误判为新条目：
-		//   - N 个 worker 并行处理，最迟到达的 chunk 可能落后 ~N * ChunkSize
-		//   - 再留 chunkCh / matchCh 的缓冲余量
+		// 同一偏移只处理一次。只在连续完成的水位线前移时批量裁剪，
+		// 避免特征密集区每个新命中都遍历整个 map。
 		seen := make(map[int64]bool)
-		const seenSoftCap = 200_000 // 达到这个规模就尝试裁剪
-		lagChunks := int64(e.config.Workers)*4 + 16
-		keepLagBytes := lagChunks * e.config.ChunkSize
-		var maxSeenOffset int64
+		const seenSoftCap = 200_000
+		lastPruned := startOffset
 
 		// 每种扩展名的序号计数器，用于生成可读文件名
 		extCounter := make(map[string]int)
 
+		next := startOffset
+		completed := make(map[int64]bool)
 		for m := range matchCh {
 			// v2.8.23: Collector 每轮先看一眼 ctx。matchCh 缓冲 1000 + workers
 			// 退出前的最后一波 send 可能让 Collector 在 Stop 之后还有几百个 match
@@ -559,26 +581,43 @@ func (e *Engine) Scan(
 			default:
 			}
 
-			// 追踪最大偏移作为水位线
-			if m.Offset > maxSeenOffset {
-				maxSeenOffset = m.Offset
+			// 不同 worker 可能乱序完成。只有连续块的全部回调都已返回，
+			// 才能把断点推进到下一块，防止读取预取导致恢复时遗漏结果。
+			if m.chunkDone {
+				completed[m.Offset] = true
+				for completed[next] {
+					delete(completed, next)
+					next += min(e.config.ChunkSize, endOffset-next)
+				}
+				e.committed.Store(min(next-startOffset, checkpointLimit.Load()))
+				if len(seen) > seenSoftCap && next > lastPruned {
+					for k := range seen {
+						if k < next {
+							delete(seen, k)
+						}
+					}
+					lastPruned = next
+				}
+				continue
 			}
 
-			// 去重
+			var fileSize int64
+			if m.Signature.Extension == "zip" {
+				limit := e.config.MaxFileSize
+				if m.Signature.MaxSize > 0 {
+					limit = min(limit, m.Signature.MaxSize)
+				}
+				start, end, ok := zipstructure.Bounds(e.reader, m.Offset, endOffset, limit)
+				if !ok {
+					continue
+				}
+				m.Offset, fileSize = start, end-start
+			}
+
 			if seen[m.Offset] {
 				continue
 			}
 			seen[m.Offset] = true
-
-			// 超阈值时裁剪：删掉距水位线太远的老条目
-			if len(seen) > seenSoftCap {
-				cutoff := maxSeenOffset - keepLagBytes
-				for k := range seen {
-					if k < cutoff {
-						delete(seen, k)
-					}
-				}
-			}
 
 			// 诊断：记录 AC 命中
 			bumpCounter(&e.hitsByExt, m.Signature.Extension)
@@ -594,8 +633,10 @@ func (e *Engine) Scan(
 			bbReader := newBufferBackedReader(e.reader, m.Offset, m.Header)
 
 			// 调用格式解析器确定文件大小
-			fileSize := e.determineFileSize(bbReader, m.Offset, m.Signature, m.Pattern)
-			if fileSize <= 0 {
+			if fileSize == 0 {
+				fileSize = e.determineFileSize(bbReader, m.Offset, m.Signature, endOffset-m.Offset)
+			}
+			if fileSize <= 0 || fileSize > endOffset-m.Offset {
 				continue
 			}
 
@@ -743,6 +784,8 @@ func (e *Engine) Scan(
 
 	// ---- 等待 Collector 完成（意味着所有匹配已处理）----
 	wgCollector.Wait()
+	wgWorkers.Wait()
+	<-ioDone
 
 	// 诊断：打印每签名的 AC 命中 vs 实际产出，帮助定位误报源
 	logCarverCounters(counterSnapshot(&e.hitsByExt), counterSnapshot(&e.emittedByExt))
@@ -750,39 +793,49 @@ func (e *Engine) Scan(
 	// v2.8.46: 主扫描结束后单独跑一遍碎片化检测。
 	// 候选按 offset 升序排序 → 顺序读 → 把"几百次随机 seek"转成"一次顺序 pass"。
 	// 真实盘 5h 主扫描后 fragmentation pass 通常 <1 分钟。
-	if parentCtx.Err() == nil { // 已取消则跳过
-		e.fragmentationPass(parentCtx, pendingFragFiles)
+	if ctx.Err() == nil {
+		e.fragmentationPass(ctx, pendingFragFiles)
 	}
 
-	// 停止 Progress Goroutine
+	scanErr := ctx.Err()
 	cancel()
 	<-progressDone
-
-	// 发送最终 100% 进度
-	if onProgress != nil {
-		elapsed := time.Since(startTime)
-		onProgress(types.ScanProgress{
-			Phase:        "carving",
-			Percent:      100.0,
-			BytesScanned: totalBytes,
-			TotalBytes:   totalBytes,
-			FilesFound:   int(e.filesFound.Load()),
-			Speed:        0,
-			ETA:          "0.0 秒",
-			Elapsed:      types.FormatDuration(elapsed.Seconds()),
-		})
-	}
-
-	// 仅当外部调用者主动取消时才返回错误
 	if parentCtx.Err() != nil {
 		return parentCtx.Err()
 	}
+	if readErr != nil {
+		return readErr
+	}
+	if scanErr != nil {
+		return scanErr
+	}
 
-	return nil
+	scanned := e.bytesScanned.Load()
+	percent := 100.0
+	if scanned == 0 {
+		percent = 0
+		scanErr = ErrNoReadableData
+	}
+	if onProgress != nil {
+		onProgress(types.ScanProgress{
+			Phase:           "carving",
+			Percent:         percent,
+			BytesScanned:    scanned,
+			SkippedBytes:    e.failures.skipped.Load(),
+			ZeroFilledBytes: e.failures.filled.Load(),
+			TotalBytes:      totalBytes,
+			FilesFound:      int(e.filesFound.Load()),
+			ETA:             "0.0 秒",
+			Elapsed:         types.FormatDuration(time.Since(startTime).Seconds()),
+		})
+	}
+	return scanErr
 }
 
 // Stop 停止正在进行的扫描
 func (e *Engine) Stop() {
+	e.controlMu.Lock()
+	defer e.controlMu.Unlock()
 	if e.cancel != nil {
 		e.cancel()
 	}
@@ -804,7 +857,7 @@ func (e *Engine) RecoverFile(
 	file *types.RecoveredFile,
 	reader disk.DiskReader,
 	outputPath string,
-) error {
+) (retErr error) {
 	if file == nil {
 		return fmt.Errorf("file 不能为 nil")
 	}
@@ -812,14 +865,38 @@ func (e *Engine) RecoverFile(
 		return fmt.Errorf("无效的文件大小: %d", file.Size)
 	}
 
-	outFile, err := os.Create(outputPath)
+	size, err := reader.Size()
+	if err != nil {
+		return err
+	}
+	if file.Offset < 0 || file.Offset > size || file.Size > size-file.Offset {
+		return fmt.Errorf("文件区间超出来源边界")
+	}
+	outputPath = filepath.Clean(outputPath)
+	paths := disk.SourcePaths(reader)
+	if len(paths) == 0 {
+		return fmt.Errorf("无法确认来源设备")
+	}
+	for _, source := range paths {
+		if err := disk.ValidateOutputPath(source, filepath.Dir(outputPath)); err != nil {
+			return err
+		}
+	}
+	outFile, err := os.OpenFile(outputPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return fmt.Errorf("创建输出文件失败 %s: %w", outputPath, err)
 	}
-	defer outFile.Close()
+	defer func() {
+		if closeErr := outFile.Close(); retErr == nil {
+			retErr = closeErr
+		}
+		if retErr != nil {
+			_ = os.Remove(outputPath)
+		}
+	}()
 
 	const bufSize = 4 * 1024 * 1024 // 4MB
-	buf := make([]byte, bufSize)
+	buf := make([]byte, min(bufSize, file.Size))
 
 	remaining := file.Size
 	offset := file.Offset
@@ -830,7 +907,16 @@ func (e *Engine) RecoverFile(
 			readLen = remaining
 		}
 
-		n, err := reader.ReadAt(buf[:readLen], offset)
+		var n int
+		if rr, ok := reader.(gapReader); ok {
+			missing := false
+			n, err = rr.ReadAtWithGaps(buf[:readLen], offset, func(disk.BadSector) { missing = true })
+			if missing {
+				return fmt.Errorf("文件包含不可读区间，无法完整恢复")
+			}
+		} else {
+			n, err = reader.ReadAt(buf[:readLen], offset)
+		}
 		if n > 0 {
 			if _, writeErr := outFile.Write(buf[:n]); writeErr != nil {
 				return fmt.Errorf("写入输出文件失败: %w", writeErr)
@@ -838,11 +924,11 @@ func (e *Engine) RecoverFile(
 			offset += int64(n)
 			remaining -= int64(n)
 		}
-		if err != nil {
-			if n == 0 {
-				return fmt.Errorf("读取偏移 0x%X 失败: %w", offset, err)
-			}
-			// n > 0 时部分读取成功，继续
+		if n == 0 && err == nil {
+			err = io.ErrNoProgress
+		}
+		if err != nil && remaining > 0 {
+			return fmt.Errorf("读取偏移 0x%X 失败: %w", offset, err)
 		}
 	}
 
@@ -947,15 +1033,13 @@ func (e *Engine) determineFileSize(
 	reader disk.DiskReader,
 	offset int64,
 	sig *types.FileSignature,
-	headerData []byte,
+	available int64,
 ) int64 {
 	maxSize := sig.MaxSize
 	if maxSize <= 0 {
 		maxSize = e.config.MaxFileSize
 	}
-	if maxSize > e.config.MaxFileSize {
-		maxSize = e.config.MaxFileSize
-	}
+	maxSize = min(maxSize, e.config.MaxFileSize, available)
 
 	var size int64
 

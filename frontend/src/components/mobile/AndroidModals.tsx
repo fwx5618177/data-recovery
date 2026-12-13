@@ -219,6 +219,7 @@ export function ADBPullModal({ wailsApp, outputDir, onClose, onStarted }: ModalP
   const [err, setErr] = useState('')
   // v2.8.29: adb 未装走专门的 banner，不挤在普通"失败"信息里
   const [adbMissing, setAdbMissing] = useState(false)
+  const [installing, setInstalling] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -300,25 +301,29 @@ export function ADBPullModal({ wailsApp, outputDir, onClose, onStarted }: ModalP
             <div className="banner__text" style={{ whiteSpace: 'pre-line', lineHeight: 1.7 }}>
               本工具调 adb 拉 Android 设备的目录（如 /sdcard/DCIM 整个相册）。 adb 是 Android
               官方调试桥，所有 Android 工具都用它。
-              {/* v2.8.53: Windows 上加一键 winget 安装按钮 */}
               {typeof navigator !== 'undefined' &&
                 navigator.platform?.toLowerCase().includes('win') && (
                   <>
                     {'\n\n'}
-                    <b>✨ 一键安装（推荐）：</b>
+                    <b>通过 WinGet 安装 Google.PlatformTools</b>
+                    {'\n'}确认后将联网下载并接受软件源和软件包协议。Windows 可能请求管理员授权。
                     {'\n'}
                     <button
                       type="button"
                       className="btn btn--sm btn--primary"
                       style={{ marginTop: 6 }}
-                      disabled={phase === 'starting'}
+                      disabled={installing || !wailsApp?.InstallADBViaWinget}
                       onClick={async () => {
                         setErr('')
-                        setPhase('starting')
+                        setInstalling(true)
                         try {
-                          // @ts-ignore wails-generated
-                          await wailsApp?.InstallADBViaWinget?.()
-                          // 安装成功 → 重检测
+                          await wailsApp.InstallADBViaWinget()
+                        } catch (e: unknown) {
+                          setErr(String(getErrorMessage(e)))
+                          setInstalling(false)
+                          return
+                        }
+                        try {
                           const status = await wailsApp?.MTPCheck?.()
                           if (status?.available) {
                             setAdbMissing(false)
@@ -326,20 +331,16 @@ export function ADBPullModal({ wailsApp, outputDir, onClose, onStarted }: ModalP
                             setDevs(list || [])
                             if (list?.[0]) setSerial(list[0].serial)
                           } else {
-                            setErr(
-                              'winget 报告装成功，但 adb 检测仍失败。可能需重启本工具让新 PATH 生效。',
-                            )
+                            setErr('WinGet 已完成，尚未检测到 adb。请重启本工具后重新检测。')
                           }
-                        } catch (e: any) {
-                          setErr('winget 安装失败：' + getErrorMessage(e))
+                        } catch (e: unknown) {
+                          setErr('WinGet 已完成，重新检测失败。' + getErrorMessage(e))
                         } finally {
-                          setPhase('input')
+                          setInstalling(false)
                         }
                       }}
                     >
-                      {phase === 'starting'
-                        ? '正在用 winget 安装...'
-                        : '🚀 用 winget 装 adb (Win10 1809+)'}
+                      {installing ? '等待确认或安装完成…' : '确认安装 adb'}
                     </button>
                     {'\n\n'}
                   </>

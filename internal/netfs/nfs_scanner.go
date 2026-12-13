@@ -9,7 +9,7 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"path"
+	"math"
 	"strings"
 	"time"
 )
@@ -160,6 +160,7 @@ func (s *NFSSession) WalkExport(
 	}
 	stack := []item{{fh: rootFH, path: "", depth: 0}}
 	fileCount := 0
+	var firstErr error
 
 	for len(stack) > 0 {
 		if ctx.Err() != nil {
@@ -177,63 +178,88 @@ func (s *NFSSession) WalkExport(
 				65535, // maxcount（整个应答上限；32-64KB 是业界 sweet spot）
 			)
 			if err != nil {
-				// 权限拒绝 / stale handle：跳过这个子目录而不是整体失败
+				if firstErr == nil {
+					firstErr = fmt.Errorf("NFS 目录 %q 未完整读取: %w", top.path, err)
+				}
 				break
+			}
+			if !eof && (len(entries) == 0 || entries[len(entries)-1].Cookie == cookie) {
+				return fmt.Errorf("NFS 目录分页未前进，已停止")
 			}
 			cookieverf = newCV
 			for _, e := range entries {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				cookie = e.Cookie
 				if e.Name == "." || e.Name == ".." {
-					if len(entries) > 0 {
-						cookie = entries[len(entries)-1].Cookie
+					continue
+				}
+				if err := s.completeEntry(ctx, top.fh, &e); err != nil {
+					if firstErr == nil {
+						firstErr = fmt.Errorf("NFS 条目 %q 无法核对: %w", e.Name, err)
 					}
+					continue
+				}
+				isDir := e.Attr.IsDir()
+				if !isDir && !e.Attr.IsRegular() {
 					continue
 				}
 				relPath := e.Name
 				if top.path != "" {
 					relPath = top.path + "/" + e.Name
 				}
-				isDir := e.Attr != nil && e.Attr.IsDir()
-				report := NFSDirEntryReport{
-					Host:   s.cfg.Host,
-					Export: exportPath,
-					Path:   relPath,
-					Name:   e.Name,
-					IsDir:  isDir,
-					Handle: e.Handle,
-				}
-				if e.Attr != nil {
-					report.Size = int64(e.Attr.Size)
-					report.Modified = e.Attr.Mtime
-				}
 				if !isDir {
 					fileCount++
 					if fileCount > maxFiles {
-						if onEntry != nil {
-							onEntry(report)
-						}
 						return fmt.Errorf("NFS 扫描文件数超限 (%d)，已停止", maxFiles)
 					}
 				}
 				if onEntry != nil {
-					onEntry(report)
-				}
-				if isDir && top.depth+1 <= maxDepth && len(e.Handle) > 0 {
-					stack = append(stack, item{
-						fh:    e.Handle,
-						path:  relPath,
-						depth: top.depth + 1,
+					onEntry(NFSDirEntryReport{
+						Host: s.cfg.Host, Export: exportPath, Path: relPath, Name: e.Name,
+						Size: int64(e.Attr.Size), IsDir: isDir, Modified: e.Attr.Mtime, Handle: e.Handle,
 					})
 				}
-				cookie = e.Cookie
+				if isDir && top.depth+1 <= maxDepth {
+					stack = append(stack, item{fh: e.Handle, path: relPath, depth: top.depth + 1})
+				}
 			}
 			if eof {
 				break
 			}
-			if len(entries) == 0 {
-				// 防御：server 返回空 batch 但 eof=false 的 bug，避免死循环
-				break
-			}
 		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return firstErr
+}
+
+// Both post-op fields are optional in READDIRPLUS. Missing metadata does
+// not imply a zero-byte file. Resolve it before publishing a recoverable ID.
+func (s *NFSSession) completeEntry(ctx context.Context, parent []byte, e *NFSDirEntry) error {
+	if e.Name == "" || strings.ContainsAny(e.Name, "/\x00") {
+		return fmt.Errorf("无效文件名")
+	}
+	var err error
+	if len(e.Handle) == 0 {
+		e.Handle, e.Attr, err = s.nfs.Lookup(ctx, parent, e.Name)
+		if err != nil {
+			return err
+		}
+		if len(e.Handle) == 0 {
+			return fmt.Errorf("缺少文件句柄")
+		}
+	}
+	if e.Attr == nil {
+		e.Attr, err = s.nfs.Getattr(ctx, e.Handle)
+		if err != nil {
+			return err
+		}
+	}
+	if e.Attr.Size > math.MaxInt64 || e.Attr.FileID != e.FileID {
+		return fmt.Errorf("文件身份或大小异常")
 	}
 	return nil
 }
@@ -293,6 +319,16 @@ func (r *NFSFileReader) SetReadChunk(n int) {
 	}
 }
 
+func (r *NFSFileReader) Metadata() (int64, time.Time, error) {
+	info, err := r.nfs.Getattr(r.ctx, r.fh)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	if !info.IsRegular() || info.Size > math.MaxInt64 {
+		return 0, time.Time{}, fmt.Errorf("NFS 文件类型或大小已变化")
+	}
+	return int64(info.Size), info.Mtime, nil
+}
 func (r *NFSFileReader) Size() int64  { return r.size }
 func (r *NFSFileReader) Close() error { return nil } // fh 没有显式 close 概念
 
@@ -356,6 +392,3 @@ func (s *NFSSession) ResolvePath(ctx context.Context, exportPath, relPath string
 	}
 	return fh, attr, nil
 }
-
-// 保留 path 引用让未来重构时 IDE 索引不丢
-var _ = path.Base

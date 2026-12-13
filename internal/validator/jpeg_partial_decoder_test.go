@@ -98,7 +98,9 @@ func TestPartialDecode_CorruptedEntropy(t *testing.T) {
 		}
 	}
 	var buf bytes.Buffer
-	jpeg.Encode(&buf, src, &jpeg.Options{Quality: 80})
+	if err := jpeg.Encode(&buf, src, &jpeg.Options{Quality: 80}); err != nil {
+		t.Fatal(err)
+	}
 
 	data := buf.Bytes()
 	// 找 SOS 段后入口，在中段插入"假 marker"模拟损坏

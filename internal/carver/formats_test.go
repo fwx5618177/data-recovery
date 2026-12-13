@@ -1,6 +1,7 @@
 package carver
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/binary"
 	"math/rand"
@@ -140,25 +141,21 @@ func TestDetectPDFSize(t *testing.T) {
 	}
 }
 
-// ZIP：local file header + EOCD
-func minimalZIP() []byte {
+func minimalZIP(t *testing.T) []byte {
+	t.Helper()
 	var buf bytes.Buffer
-	// Local file header: 504B0304 + 其他字段（简化，只需最小长度）
-	buf.Write([]byte{0x50, 0x4B, 0x03, 0x04})
-	buf.Write(make([]byte, 26))
-
-	// 空文件内容
-
-	// EOCD: 504B0506 + 18 字节字段（总 22 字节，comment length = 0）
-	eocd := []byte{0x50, 0x4B, 0x05, 0x06}
-	eocd = append(eocd, make([]byte, 16)...)
-	eocd = append(eocd, 0x00, 0x00) // comment length
-	buf.Write(eocd)
+	w := zip.NewWriter(&buf)
+	if _, err := w.Create("a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
 	return buf.Bytes()
 }
 
 func TestDetectZIPSize(t *testing.T) {
-	data := minimalZIP()
+	data := minimalZIP(t)
 	reader := testutil.NewMemReader(data)
 	size := detectZIPSize(reader, 0, int64(len(data)+1024))
 	if size == 0 {

@@ -35,5 +35,11 @@ func MergeProgress(prev, incoming types.ScanProgress) types.ScanProgress {
 	if out.Speed == 0 && prev.Speed > 0 {
 		out.Speed = prev.Speed
 	}
+	if out.SkippedBytes == 0 {
+		out.SkippedBytes = prev.SkippedBytes
+	}
+	if out.ZeroFilledBytes == 0 {
+		out.ZeroFilledBytes = prev.ZeroFilledBytes
+	}
 	return out
 }

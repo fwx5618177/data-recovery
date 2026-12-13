@@ -14,6 +14,50 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
+  surface-smoke:
+    name: Disk CLI and MCP on ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, macos-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test disk diagnostics and real stdio MCP
+        id: disk_cli
+        shell: bash
+        env:
+          DR_SURFACE_STRESS: '1'
+        run: |
+          go test -count=1 -timeout=5m ./internal/surface... ./internal/windowcapture ./internal/wish ./internal/cloudpublish ./internal/storageplan ./internal/targetrecovery ./internal/volumeload ./cmd/data-recovery-cli
+          cli="build/bin/data-recovery-cli$(go env GOEXE)"
+          go build -trimpath -o "$cli" ./cmd/data-recovery-cli
+          python scripts/verify-surface.py "$cli"
+          python scripts/verify-wish.py "$cli"
+          python scripts/verify-local.py "$cli"
+      - name: Verify Windows WinRT image and scanned PDF recognition when available
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 5
+        run: ./scripts/test-windows-native.ps1 -Check OCR
+      - name: Verify window capture, dynamic titles, delayed logs, PDF and file digests
+        if: runner.os == 'Windows' && !cancelled() && steps.disk_cli.outcome == 'success'
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          ./scripts/test-windows-native.ps1 -Check Capture -Cli "$PWD/build/bin/data-recovery-cli.exe"
+          New-Item -ItemType Directory -Path frontend/dist -Force | Out-Null
+          if (-not (Test-Path frontend/dist/.gitkeep)) { New-Item -ItemType File -Path frontend/dist/.gitkeep | Out-Null }
+          go build -trimpath -ldflags="-H windowsgui" -o build/bin/capture-host.exe .
+          if ($LASTEXITCODE -ne 0) { throw "Desktop capture host build failed" }
+          ./scripts/test-capture-disk-window.ps1 -Cli "$PWD/build/bin/capture-host.exe" -RequirePDF
+
   # 快速的 Go 侧体检 —— 不跑 wails，只跑单元测试 + 交叉编译冒烟
   go-check:
     name: Go test + cross-compile smoke
@@ -24,16 +68,20 @@ jobs:
         with:
           go-version-file: go.mod
 
-      # main.go 的 //go:embed all:frontend/dist 在没跑过前端构建时会让 go build 失败，
-      # 导致 vet/test/cross-compile 全挂。给一个占位目录满足 embed，不影响运行时语义
-      # （这个 job 不产出可执行文件）。
-      - name: Stub frontend/dist for //go:embed
-        run: |
-          mkdir -p frontend/dist
-          echo "ci stub, replaced by wails build" > frontend/dist/index.html
+      - name: Provide the embedded assets directory for Go-only checks
+        run: mkdir -p frontend/dist && touch frontend/dist/.gitkeep
 
-      - name: Go vet
-        run: go vet ./...
+      - name: Go vet (include platform-specific files)
+        run: |
+          go vet ./...
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./...
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go vet ./...
+
+      - name: Check scan and recovery contracts
+        run: |
+          go run ./cmd/drift-check -strict
+          make test-review
+          make cli
 
       - name: Install static analysis tools
         run: |
@@ -41,7 +89,10 @@ jobs:
           go install github.com/securego/gosec/v2/cmd/gosec@latest
 
       - name: staticcheck
-        run: staticcheck ./...
+        run: |
+          staticcheck ./...
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 staticcheck ./...
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 staticcheck ./...
 
       - name: gosec (数据恢复工具专用 exclude 列表)
         run: |
@@ -51,7 +102,9 @@ jobs:
           # G304: File inclusion via variable (=本工具核心功能，读用户指定盘)
           # G204: Subprocess (LookPath 后调固定工具)
           # G301/G302/G306: file permissions (取证输出目录)
-          gosec -severity=medium -exclude=G115,G104,G304,G204,G301,G302,G306 ./...
+          for platform in linux windows darwin; do
+            GOOS="$platform" GOARCH=amd64 CGO_ENABLED=0 gosec -severity=medium -exclude=G115,G104,G304,G204,G301,G302,G306 ./...
+          done
 
       - name: Go test (race, 3x, -short)
         # `-short` 跳过 VC 错密码穷举型测试 —— 它们在 race-mode CI runner 上
@@ -74,7 +127,7 @@ jobs:
         with:
           node-version: "20"
       - name: Install pnpm
-        run: npm install -g pnpm
+        run: npm install -g pnpm@10.33.2
       - name: Install frontend deps
         working-directory: frontend
         run: pnpm install --frozen-lockfile
@@ -84,6 +137,9 @@ jobs:
       - name: Typecheck and unit tests
         working-directory: frontend
         run: pnpm test
+      - name: Standalone production build
+        working-directory: frontend
+        run: pnpm build
 
   # 真正的 Wails 构建矩阵 —— 与 release.yml 保持一致，尽早暴露平台特有问题
   wails-build:
@@ -100,8 +156,14 @@ jobs:
             runner: windows-latest
             platform: windows/arm64
             source: build/bin/DataRecovery.exe
-          # macOS 暂时移除：darwin/universal 在新 macOS runner 上产物路径异常，
-          # darwin/arm64 和 darwin/amd64 分开构建也都拿不到 .app（需要进一步排查 Wails 与 Xcode 的兼容问题）
+          - name: darwin-arm64
+            runner: macos-latest
+            platform: darwin/arm64
+            source: build/bin/data-recovery.app
+          - name: darwin-amd64
+            runner: macos-latest
+            platform: darwin/amd64
+            source: build/bin/data-recovery.app
           # ubuntu-22.04 仍带 libwebkit2gtk-4.0-dev；ubuntu-latest（24.04）已废弃该包
           - name: linux-amd64
             runner: ubuntu-22.04
@@ -122,7 +184,7 @@ jobs:
           node-version: "20"
 
       - name: Install pnpm
-        run: npm install -g pnpm
+        run: npm install -g pnpm@10.33.2
 
       - name: Install Wails
         run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0
@@ -135,10 +197,14 @@ jobs:
 
       - name: Install frontend deps
         working-directory: frontend
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
 
       - name: Wails build
         run: wails build -platform ${{ matrix.platform }}
+
+      - name: Verify desktop artifact
+        shell: bash
+        run: test -e "${{ matrix.source }}"
 
       # 平台差异 debug：确认产物是否在预期路径；万一 wails 输出路径变了不用盲调 yaml
       - name: List build output

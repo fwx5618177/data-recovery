@@ -70,3 +70,19 @@ func TestScanMultiple_NaturalCompletionStillCleansUpWatcher(t *testing.T) {
 		t.Fatal("ScanMultiple 没自然返回 —— close(watcherDone) 没生效或死锁")
 	}
 }
+
+func TestCancellationSkipsQueuedDisks(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var starts int
+	jobs := []DiskJob{{DrivePath: "a.img"}, {DrivePath: "b.img"}, {DrivePath: "c.img"}}
+	got := ScanMultiple(ctx, jobs, 1, ScanCallback{OnDiskStart: func(DiskJob) { starts++; cancel() }})
+	if starts != 1 || len(got) != len(jobs) {
+		t.Fatalf("starts=%d results=%d", starts, len(got))
+	}
+	for i, r := range got {
+		if r.Err != context.Canceled || r.DrivePath != jobs[i].DrivePath {
+			t.Fatalf("job %d = %+v", i, r)
+		}
+	}
+}

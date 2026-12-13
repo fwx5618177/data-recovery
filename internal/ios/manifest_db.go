@@ -24,6 +24,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
 	"strings"
 
 	// 注册 SQLite 驱动
@@ -32,6 +33,8 @@ import (
 
 // FileRecord 一条 Manifest.db 的 Files 行
 type FileRecord struct {
+	source       os.FileInfo // present only on records enumerated from a session
+	unavailable  bool
 	FileID       string // sha1(domain-relativePath) hex
 	Domain       string // "CameraRollDomain" 等
 	RelativePath string // 域内相对路径
@@ -120,7 +123,12 @@ func OpenManifestDB(path string) (*sql.DB, error) {
 // onRecord 回调形式让调用方可以边扫边推到前端（备份最多几万文件，数据库
 // 能一次性读完但仍采用流式 API 统一风格）。
 func EnumerateFiles(ctx context.Context, db *sql.DB, onRecord func(FileRecord)) error {
-	rows, err := db.QueryContext(ctx, `SELECT fileID, domain, relativePath, flags, file FROM Files`)
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("开始只读事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, `SELECT fileID, domain, relativePath, flags, file FROM Files`)
 	if err != nil {
 		return fmt.Errorf("查 Files 表失败: %w", err)
 	}
@@ -135,7 +143,7 @@ func EnumerateFiles(ctx context.Context, db *sql.DB, onRecord func(FileRecord)) 
 		var flags sql.NullInt64
 		var blob []byte
 		if err := rows.Scan(&fileID, &domain, &relPath, &flags, &blob); err != nil {
-			continue
+			return fmt.Errorf("读取 Files 记录失败: %w", err)
 		}
 		r.FileID = fileID.String
 		r.Domain = domain.String
@@ -152,7 +160,13 @@ func EnumerateFiles(ctx context.Context, db *sql.DB, onRecord func(FileRecord)) 
 
 		onRecord(r)
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // extractFileAttrs 从一条 Files.file BLOB 里提取关键字段。
@@ -188,71 +202,84 @@ func extractFileAttrs(blob []byte, r *FileRecord) {
 		if v == nil {
 			return nil
 		}
-		if v.Kind == KindUID && int(v.UID) < len(objs) {
+		if v.Kind == KindUID && v.UID < uint64(len(objs)) {
 			return objs[int(v.UID)]
 		}
 		return v
 	}
 
-	// 找到第一个"有 NS.keys + NS.objects"的 dict —— 这是文件属性 record
-	for _, obj := range objs {
+	// MBFile can store named properties directly, including a UID that
+	// points to NSData. Older encoders use parallel dictionary arrays.
+	set := func(name string, v *Value) {
+		if v == nil {
+			return
+		}
+		switch name {
+		case "Size":
+			if v.Kind == KindInt {
+				r.Size = v.Int
+			}
+		case "Mode":
+			if v.Kind == KindInt {
+				r.Mode = uint32(v.Int)
+			}
+		case "UserID":
+			if v.Kind == KindInt {
+				r.UID = uint32(v.Int)
+			}
+		case "GroupID":
+			if v.Kind == KindInt {
+				r.GID = uint32(v.Int)
+			}
+		case "LastModified":
+			if v.Kind == KindInt {
+				r.MTime = v.Int
+			}
+		case "Birth":
+			if v.Kind == KindInt {
+				r.BTime = v.Int
+			}
+		case "ProtectionClass":
+			if v.Kind == KindInt {
+				r.ProtectionClass = uint32(v.Int)
+			}
+		case "EncryptionKey":
+			if v.Kind == KindDict {
+				v = deref(v.Dict["NS.data"])
+			}
+			if v != nil && v.Kind == KindData {
+				r.EncryptionKey = v.Data
+			}
+		}
+	}
+	read := func(obj *Value) bool {
 		if obj == nil || obj.Kind != KindDict {
-			continue
+			return false
 		}
-		keysRef := obj.Dict["NS.keys"]
-		valsRef := obj.Dict["NS.objects"]
-		if keysRef == nil || valsRef == nil {
-			continue
-		}
-		if keysRef.Kind != KindArray || valsRef.Kind != KindArray {
-			continue
-		}
-		if len(keysRef.Array) != len(valsRef.Array) {
-			continue
-		}
-		for i, kref := range keysRef.Array {
-			k := deref(kref)
-			v := deref(valsRef.Array[i])
-			if k == nil || v == nil || k.Kind != KindString {
-				continue
+		if obj.Dict["Size"] != nil || obj.Dict["EncryptionKey"] != nil {
+			for key, val := range obj.Dict {
+				set(key, deref(val))
 			}
-			switch k.String {
-			case "Size":
-				if v.Kind == KindInt {
-					r.Size = v.Int
-				}
-			case "Mode":
-				if v.Kind == KindInt {
-					r.Mode = uint32(v.Int)
-				}
-			case "UserID":
-				if v.Kind == KindInt {
-					r.UID = uint32(v.Int)
-				}
-			case "GroupID":
-				if v.Kind == KindInt {
-					r.GID = uint32(v.Int)
-				}
-			case "LastModified":
-				if v.Kind == KindInt {
-					r.MTime = v.Int
-				}
-			case "Birth":
-				if v.Kind == KindInt {
-					r.BTime = v.Int
-				}
-			case "ProtectionClass":
-				if v.Kind == KindInt {
-					r.ProtectionClass = uint32(v.Int)
-				}
-			case "EncryptionKey":
-				if v.Kind == KindData {
-					r.EncryptionKey = v.Data
-				}
+			return true
+		}
+		keys, vals := obj.Dict["NS.keys"], obj.Dict["NS.objects"]
+		if keys == nil || vals == nil || keys.Kind != KindArray || vals.Kind != KindArray || len(keys.Array) != len(vals.Array) {
+			return false
+		}
+		for i, kref := range keys.Array {
+			if k := deref(kref); k != nil && k.Kind == KindString {
+				set(k.String, deref(vals.Array[i]))
 			}
 		}
-		// 第一个"文件 record dict"拿到就够了
+		return true
+	}
+	if top := root.Dict["$top"]; top != nil && top.Kind == KindDict && read(deref(top.Dict["root"])) {
 		return
+	}
+	for _, obj := range objs {
+		if read(obj) {
+			return
+		}
 	}
 }
 

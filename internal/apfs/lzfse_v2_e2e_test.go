@@ -77,7 +77,9 @@ func TestLZFSEv2_RoundTrip_LargerVariedInput(t *testing.T) {
 
 	tmpIn := t.TempDir() + "/in.bin"
 	tmpOut := t.TempDir() + "/out.lzfse"
-	writeFile(tmpIn, original)
+	if err := writeFile(tmpIn, original); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command("compression_tool", "-encode", "-i", tmpIn, "-o", tmpOut, "-a", "lzfse")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("encode 失败：%v\n%s", err, out)

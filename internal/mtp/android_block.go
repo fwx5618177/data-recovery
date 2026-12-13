@@ -32,6 +32,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -42,6 +43,10 @@ type AndroidPartition struct {
 	BlockNode string // 例 "/dev/block/mmcblk0p25"
 	SizeBytes int64  // 0 表示未知
 }
+
+// Device-reported symlink targets also reach the remote shell. Accept
+// a single simple block node, never shell syntax or path traversal.
+var blockPath = regexp.MustCompile(`^/dev/block/[a-zA-Z0-9_][a-zA-Z0-9_-]{0,126}$`)
 
 // IsRooted 检测设备是否 root 过：adb shell su -c id 返回 uid=0
 //
@@ -54,9 +59,16 @@ func IsRooted(ctx context.Context, serial string) (bool, error) {
 		return false, ErrAdbNotInstalled
 	}
 	cmd := exec.CommandContext(ctx, "adb", "-s", serial, "shell", "su", "-c", "id")
-	out, err := cmd.Output()
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
 	if err != nil {
-		return false, nil // 大部分非-root 设备 su 找不到，正常情况
+		msg := strings.ToLower(string(out))
+		if strings.Contains(msg, "su:") && (strings.Contains(msg, "not found") || strings.Contains(msg, "permission denied") || strings.Contains(msg, "inaccessible")) {
+			return false, nil
+		}
+		return false, fmt.Errorf("无法确认设备授权状态: %w", err)
 	}
 	return strings.Contains(string(out), "uid=0"), nil
 }
@@ -68,7 +80,10 @@ func ListPartitions(ctx context.Context, serial string) ([]AndroidPartition, err
 	if !AdbAvailable() {
 		return nil, ErrAdbNotInstalled
 	}
-	rooted, _ := IsRooted(ctx, serial)
+	rooted, err := IsRooted(ctx, serial)
+	if err != nil {
+		return nil, err
+	}
 	if !rooted {
 		return nil, ErrNotRooted
 	}
@@ -92,12 +107,12 @@ func ListPartitions(ctx context.Context, serial string) ([]AndroidPartition, err
 				break
 			}
 		}
-		if arrow == 0 {
+		if arrow == 0 || arrow+1 >= len(fields) {
 			continue
 		}
 		name := fields[arrow-1]
 		target := fields[arrow+1]
-		if name == "" || target == "" {
+		if name == "" || !blockPath.MatchString(target) {
 			continue
 		}
 		p := AndroidPartition{Name: name, BlockNode: target}
@@ -135,10 +150,10 @@ func DumpPartition(ctx context.Context, serial, blockNode, outPath string, progr
 	if !AdbAvailable() {
 		return 0, ErrAdbNotInstalled
 	}
-	if blockNode == "" || outPath == "" {
-		return 0, errors.New("blockNode/outPath 不能为空")
+	if serial == "" || !blockPath.MatchString(blockNode) || outPath == "" {
+		return 0, errors.New("设备标识、分区路径或输出路径无效")
 	}
-	out, err := os.Create(outPath) // #nosec G304 — 工具核心功能：用户指定输出路径
+	out, err := os.OpenFile(outPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600) // #nosec G304 — 工具核心功能：用户指定输出路径
 	if err != nil {
 		return 0, err
 	}
@@ -152,10 +167,7 @@ func DumpPartition(ctx context.Context, serial, blockNode, outPath string, progr
 	if err != nil {
 		return 0, err
 	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return 0, err
-	}
+	cmd.Stderr = io.Discard
 	if err := cmd.Start(); err != nil {
 		return 0, err
 	}
@@ -164,8 +176,10 @@ func DumpPartition(ctx context.Context, serial, blockNode, outPath string, progr
 	pr := &progressReader{r: stdout, fn: progressFn}
 	written, copyErr := io.Copy(out, pr)
 
-	// dd stderr 含 "X+0 records in" 之类总结，丢掉
-	_, _ = io.Copy(io.Discard, stderr)
+	if copyErr != nil {
+		_ = stdout.Close()
+		_ = cmd.Process.Kill()
+	}
 
 	waitErr := cmd.Wait()
 	if copyErr != nil {
@@ -173,6 +187,12 @@ func DumpPartition(ctx context.Context, serial, blockNode, outPath string, progr
 	}
 	if waitErr != nil {
 		return written, fmt.Errorf("adb exec-out: %w", waitErr)
+	}
+	if written == 0 {
+		return 0, errors.New("未读取到分区内容")
+	}
+	if err = out.Sync(); err != nil {
+		return written, err
 	}
 	return written, nil
 }

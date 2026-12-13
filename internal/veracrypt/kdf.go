@@ -34,7 +34,7 @@ import (
 	// 取证恢复是处理 *老存量*，没得选；新创建的卷我们不写 RIPEMD。
 	//lint:ignore SA1019 legacy VC/TC compatibility
 	// #nosec G507 -- VC/TC 老卷只能用 RIPEMD-160 解；纯只读取证用途
-	"golang.org/x/crypto/ripemd160"
+	"golang.org/x/crypto/ripemd160" //nolint:staticcheck // SA1019: required to read legacy volumes.
 )
 
 // VC / TC 默认迭代数

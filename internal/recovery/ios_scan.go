@@ -11,6 +11,7 @@ package recovery
 import (
 	"context"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 	"time"
@@ -73,6 +74,11 @@ func (e *Engine) ScanIOSBackup(
 	onProgress func(types.ScanProgress),
 	onFound func(*types.RecoveredFile),
 ) ([]*types.RecoveredFile, error) {
+	ctx, finish, err := e.beginScan(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
 	backup, err := ios.OpenBackup(backupPath)
 	if err != nil {
 		return nil, err
@@ -105,8 +111,13 @@ func (e *Engine) ScanIOSBackup(
 		if rf == nil {
 			return
 		}
+		if rec.Unavailable() {
+			rf.IsValid = false
+			rf.Confidence = 0
+			rf.ValidationMsg = "缺少可用备份原件或文件加密信息"
+		}
 		files = append(files, rf)
-		e.cacheIOSSource(rf.ID, iosRecoverySource{session: sess, record: rec})
+		e.cacheIOSSource(rf, iosRecoverySource{session: sess, record: rec})
 		if onFound != nil {
 			onFound(rf)
 		}
@@ -171,24 +182,24 @@ func iosRecordToRecoveredFile(rec ios.FileRecord, backup *ios.Backup, encrypted 
 	}
 }
 
-func (e *Engine) cacheIOSSource(id string, src iosRecoverySource) {
+func (e *Engine) cacheIOSSource(file *types.RecoveredFile, src iosRecoverySource) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.iosSources == nil {
 		e.iosSources = make(map[string]iosRecoverySource)
 	}
-	e.iosSources[id] = src
+	e.iosSources[file.ID] = src
+	e.results = append(e.results, file)
 }
 
-// recoverIOSFile 把一个 iOS 备份文件写到本地（未加密 = 直接拷；加密 = AES-CBC 解密）。
-func (e *Engine) recoverIOSFile(file *types.RecoveredFile, outputPath string) error {
+func (e *Engine) streamIOSFile(file *types.RecoveredFile, out io.Writer) error {
 	e.mu.RLock()
 	src, ok := e.iosSources[file.ID]
 	e.mu.RUnlock()
 	if !ok {
 		return fmt.Errorf("iOS 恢复源已丢失 (ID=%s)", file.ID)
 	}
-	return src.session.RecoverFile(src.record, outputPath)
+	return src.session.WriteFile(src.record, out)
 }
 
 // closeIOSSessions 在 Engine.Shutdown 时被调用

@@ -86,7 +86,7 @@ func lookupPhysicalDriveForVolume(volumePath string) int {
 	if err != nil {
 		return -1
 	}
-	defer windows.CloseHandle(hFile)
+	defer func() { _ = windows.CloseHandle(hFile) }()
 
 	var sdn storageDeviceNumber
 	var bytesReturned uint32

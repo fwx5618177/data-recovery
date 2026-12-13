@@ -14,12 +14,12 @@
 package dedup
 
 import (
-	"image"
+	"context"
 	"image/color"
-	_ "image/jpeg" // 注册 jpeg decoder
-	_ "image/png"  // 注册 png decoder
 	"io"
 	"math/bits"
+
+	"data-recovery/internal/imagefile"
 )
 
 // AverageHash 64-bit perceptual hash
@@ -28,7 +28,15 @@ type AverageHash uint64
 // ComputeAverageHash 从 image reader 算出 aHash。
 // 解码失败返回 0 + error。
 func ComputeAverageHash(r io.Reader) (AverageHash, error) {
-	img, _, err := image.Decode(r)
+	b, err := io.ReadAll(io.LimitReader(r, imagefile.MaxBytes+1))
+	if err != nil {
+		return 0, err
+	}
+	return AverageHashBytes(context.Background(), b)
+}
+
+func AverageHashBytes(ctx context.Context, raw []byte) (AverageHash, error) {
+	img, err := imagefile.Decode(ctx, raw)
 	if err != nil {
 		return 0, err
 	}
@@ -36,9 +44,6 @@ func ComputeAverageHash(r io.Reader) (AverageHash, error) {
 	const N = 8
 	src := img.Bounds()
 	srcW, srcH := src.Dx(), src.Dy()
-	if srcW <= 0 || srcH <= 0 {
-		return 0, nil
-	}
 	pixels := make([]uint16, N*N)
 	var sum uint32
 	for y := 0; y < N; y++ {
@@ -76,15 +81,29 @@ func IsSimilar(a, b AverageHash, threshold int) bool {
 // SimilarityGroup 把一组 hash 聚类成"近似相同"的组。
 // 简单 O(n²) 实现 —— n 大时改用 BK-tree。
 func SimilarityGroup(hashes []AverageHash, threshold int) [][]int {
+	groups, _ := SimilarityGroupContext(context.Background(), hashes, threshold)
+	return groups
+}
+
+func SimilarityGroupContext(ctx context.Context, hashes []AverageHash, threshold int) ([][]int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	used := make([]bool, len(hashes))
 	var groups [][]int
 	for i := range hashes {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if used[i] {
 			continue
 		}
 		g := []int{i}
 		used[i] = true
 		for j := i + 1; j < len(hashes); j++ {
+			if j%1024 == 0 && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			if used[j] {
 				continue
 			}
@@ -97,5 +116,5 @@ func SimilarityGroup(hashes []AverageHash, threshold int) [][]int {
 			groups = append(groups, g)
 		}
 	}
-	return groups
+	return groups, ctx.Err()
 }

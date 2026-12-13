@@ -14,6 +14,7 @@ import {
   Database,
   ChevronRight,
   Activity,
+  Gauge,
 } from 'lucide-react'
 import { CATEGORIES, type CategoryId, type Locale } from '../../catalog'
 import { getThemeTokens, type ResolvedTheme } from '../../theme'
@@ -27,7 +28,7 @@ const CATEGORY_ICONS: Record<string, React.ReactNode> = {
   Wrench: <Wrench size={15} />,
 }
 
-export type AppPage = 'home' | 'category' | 'tool' | 'workbench' | 'recovery'
+export type AppPage = 'home' | 'surface' | 'category' | 'tool' | 'workbench' | 'recovery'
 
 export interface SidebarProps {
   resolvedTheme: ResolvedTheme
@@ -36,6 +37,8 @@ export interface SidebarProps {
   appVersion: string
   page: AppPage
   selectedCategoryId: CategoryId | null
+  onSelectSurface: () => void
+  surfaceActive: boolean
   onSelectHome: () => void
   onSelectCategory: (id: CategoryId) => void
   onSelectWorkbench?: () => void
@@ -96,6 +99,8 @@ export function Sidebar({
   page,
   selectedCategoryId,
   onSelectHome,
+  onSelectSurface,
+  surfaceActive,
   onSelectCategory,
   onSelectWorkbench,
   hasActiveWorkbench,
@@ -160,7 +165,8 @@ export function Sidebar({
         flexDirection: 'column',
         background: tk.sidebarBg,
         boxShadow: `inset -1px 0 0 0 ${tk.divider}`,
-        overflow: 'hidden',
+        overflowY: 'auto',
+        overflowX: 'hidden',
       }}
     >
       {/* Brand header */}
@@ -292,6 +298,28 @@ export function Sidebar({
         >
           {tx.categories}
         </div>
+        <button
+          onClick={onSelectSurface}
+          aria-current={page === 'surface' ? 'page' : undefined}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 9,
+            padding: '0 8px',
+            height: 32,
+            marginBottom: 2,
+            borderRadius: 6,
+            width: '100%',
+            textAlign: 'left',
+            fontSize: 11,
+            fontWeight: page === 'surface' ? 600 : 400,
+            ...getNavStyle(page === 'surface'),
+          }}
+        >
+          <Gauge size={15} />
+          <span style={{ flex: 1 }}>{isEn ? 'Surface Scan & Grading' : '扫盘与定级'}</span>
+          {surfaceActive && <Activity size={14} style={{ color: tk.accent }} />}
+        </button>
         {CATEGORIES.map((cat) => {
           const isActive = selectedCategoryId === cat.id && (page === 'category' || page === 'tool')
           return (

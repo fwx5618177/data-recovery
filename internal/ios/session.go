@@ -13,8 +13,12 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
+
+	"data-recovery/internal/safefile"
 )
 
 // Session 一次 iOS 备份扫描的完整上下文。
@@ -137,77 +141,97 @@ func (s *Session) Close() error {
 func (s *Session) IsEncrypted() bool { return s != nil && s.classKeys != nil }
 
 // EnumerateFiles 遍历 Manifest.db，把每条 file record 回调到 onRecord。
-// 完全等价于 ios.EnumerateFiles(s.db, ...)，但作为 Session 方法更易用。
+// Pin the identity of the individual payload, not just the database.
 func (s *Session) EnumerateFiles(ctx context.Context, onRecord func(FileRecord)) error {
-	return EnumerateFiles(ctx, s.db, onRecord)
+	return EnumerateFiles(ctx, s.db, func(rec FileRecord) {
+		if rec.IsFile() {
+			path, err := s.sourcePath(rec)
+			if err == nil {
+				rec.source, err = os.Lstat(path)
+			}
+			rec.unavailable = err != nil || !rec.source.Mode().IsRegular() || s.IsEncrypted() && len(rec.EncryptionKey) != 44
+			if !rec.unavailable && !s.IsEncrypted() {
+				if rec.Size == 0 {
+					rec.Size = rec.source.Size()
+				}
+				rec.unavailable = rec.Size != rec.source.Size()
+			}
+		}
+		onRecord(rec)
+	})
 }
 
-// RecoverFile 把一条 file record 的内容写到 outputPath。
-//
-// 分支：
-//   - 未加密备份：直接从 <backup>/<prefix>/<fileID> 拷贝
-//   - 加密备份：
-//     file record 有 EncryptionKey → 走 DecryptBackupFile
-//     没有           → 备份本身加密但这条文件未加密（少见；直接拷贝）
+func (r FileRecord) Unavailable() bool { return r.unavailable }
+
+func (s *Session) sourcePath(rec FileRecord) (string, error) {
+	if len(rec.FileID) < 2 || !filepath.IsLocal(rec.FileID) || strings.ContainsAny(rec.FileID, "/\\:") || strings.HasPrefix(rec.FileID, "..") {
+		return "", fmt.Errorf("备份 FileID 无效")
+	}
+	folder := filepath.Join(s.Backup.Root, rec.FileID[:2])
+	if st, err := os.Lstat(folder); err != nil || !st.IsDir() {
+		return "", fmt.Errorf("备份文件目录无效")
+	}
+	return filepath.Join(folder, rec.FileID), nil
+}
+
+// RecoverFile exports to a new file and removes incomplete output on failure.
 func (s *Session) RecoverFile(rec FileRecord, outputPath string) error {
+	if err := os.MkdirAll(filepath.Dir(outputPath), 0755); err != nil {
+		return err
+	}
+	out, err := os.OpenFile(outputPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	err = s.WriteFile(rec, out)
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(outputPath)
+	}
+	return err
+}
+
+// WriteFile streams a manifest entry into a bounded preview or a verified output.
+func (s *Session) WriteFile(rec FileRecord, dst io.Writer) error {
 	if !rec.IsFile() {
 		return fmt.Errorf("不是普通文件（flags=%d）", rec.Flags)
 	}
-	if rec.FileID == "" {
-		return fmt.Errorf("FileID 为空")
+	if rec.unavailable {
+		return fmt.Errorf("缺少可用备份原件或文件加密信息")
 	}
-	srcPath := filepath.Join(s.Backup.Root, rec.FileID[:2], rec.FileID)
-	if _, err := os.Stat(srcPath); err != nil {
-		return fmt.Errorf("备份里找不到 %s: %w", srcPath, err)
-	}
-
-	if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
-		return fmt.Errorf("创建输出目录失败: %w", err)
-	}
-
-	// 加密 + 有 EncryptionKey：走 CBC 解密路径
-	if s.IsEncrypted() && len(rec.EncryptionKey) > 0 {
-		_, err := DecryptBackupFile(srcPath, outputPath, rec, s.classKeys)
-		return err
-	}
-
-	// 其它：直接拷贝（未加密备份 / 备份加密但单文件未加密）
-	return copyFile(srcPath, outputPath)
-}
-
-// copyFile 简单流式拷贝
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
+	path, err := s.sourcePath(rec)
 	if err != nil {
 		return err
 	}
-	defer in.Close()
-
-	out, err := os.Create(dst)
+	src, err := safefile.OpenNoFollow(path)
 	if err != nil {
 		return err
 	}
-	defer out.Close()
-
-	buf := make([]byte, 256*1024)
-	for {
-		n, rerr := in.Read(buf)
-		if n > 0 {
-			if _, werr := out.Write(buf[:n]); werr != nil {
-				return werr
-			}
+	defer src.Close()
+	check := func() error {
+		st, err := src.Stat()
+		if err != nil || !st.Mode().IsRegular() || rec.source != nil && (!os.SameFile(rec.source, st) || rec.source.Size() != st.Size() || !rec.source.ModTime().Equal(st.ModTime())) {
+			return fmt.Errorf("iOS 备份文件已变化，请重新扫描")
 		}
-		if rerr != nil {
-			if rerr.Error() == "EOF" || rerr == os.ErrClosed {
-				return nil
-			}
-			// io.EOF —— 不视为错误
-			// 这里不引 io 避免多一处 import；通过 n == 0 也能判断到结尾
-			if n == 0 {
-				return nil
-			}
-			break
-		}
+		return nil
 	}
-	return nil
+	if err := check(); err != nil {
+		return err
+	}
+	if s.IsEncrypted() || s.Backup.IsEncrypted {
+		// Missing/unrecognized encrypted metadata must never turn a raw
+		// encrypted payload into a "successful" recovered plaintext file.
+		if len(rec.EncryptionKey) == 0 {
+			return fmt.Errorf("加密备份缺少可用的文件加密信息")
+		}
+		_, err = decryptBackupTo(src, dst, rec, s.classKeys)
+	} else {
+		_, err = io.Copy(dst, src)
+	}
+	if changed := check(); changed != nil {
+		return changed
+	}
+	return err
 }

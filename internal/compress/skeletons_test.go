@@ -26,7 +26,9 @@ func TestDecompressDecmpfsInline_Zlib(t *testing.T) {
 	plain := []byte("hello world hello world hello world")
 	var zbuf bytes.Buffer
 	zw := zlib.NewWriter(&zbuf)
-	zw.Write(plain)
+	if _, err := zw.Write(plain); err != nil {
+		t.Fatal(err)
+	}
 	zw.Close()
 
 	buf := make([]byte, 16+zbuf.Len())

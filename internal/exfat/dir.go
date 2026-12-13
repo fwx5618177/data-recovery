@@ -218,9 +218,12 @@ func parseTimestamp(raw uint32) *time.Time {
 	minute := int((raw >> 5) & 0x3F)
 	second := int(raw&0x1F) * 2
 
-	if month < 1 || month > 12 || day < 1 || day > 31 {
+	if month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59 {
 		return nil
 	}
 	t := time.Date(year, time.Month(month), day, hour, minute, second, 0, time.UTC)
+	if t.Day() != day {
+		return nil
+	}
 	return &t
 }

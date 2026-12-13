@@ -3,7 +3,6 @@ package netfs
 import (
 	"context"
 	"io/fs"
-	"os"
 	"path"
 	"strings"
 	"testing"
@@ -86,8 +85,8 @@ func TestSMBWalk_MaxFiles(t *testing.T) {
 			fileCount++
 		}
 	}
-	if fileCount > 11 {
-		t.Errorf("MaxFiles=10，最多多报告一个（触发墙时），实际 %d", fileCount)
+	if fileCount != 10 {
+		t.Errorf("MaxFiles=10，最多报告十个文件，实际 %d", fileCount)
 	}
 }
 
@@ -183,65 +182,17 @@ func itoa5(n int) string {
 	return string(b[i:])
 }
 
-// walkFS 从 SMBSession.WalkShare 里抽出的"给定 fs.FS 做 walk"部分，
-// 方便单元测试用 fstest.MapFS 验证遍历逻辑。
-// 把真正的 SMB 行为（Mount / Umount / ReadDir over SMB）留给集成测试验证。
-func walkFS(ctx context.Context, root fs.FS, host, shareName string, cfg SMBScanConfig, onEntry func(SMBDirEntry)) error {
-	maxDepth := cfg.MaxDepth
-	if maxDepth <= 0 {
-		maxDepth = 50
+func TestSMBExcludesSpecialEntries(t *testing.T) {
+	mem := fstest.MapFS{
+		"valid":          {Data: []byte("ok")},
+		"pipe":           {Mode: fs.ModeNamedPipe},
+		"link":           {Mode: fs.ModeSymlink, Data: []byte("valid")},
+		"linked":         {Mode: fs.ModeDir | fs.ModeSymlink},
+		"linked/private": {Data: []byte("unrelated")},
 	}
-	maxFiles := cfg.MaxFiles
-	if maxFiles <= 0 {
-		maxFiles = 1_000_000
+	var files []SMBDirEntry
+	err := walkFS(t.Context(), mem, "local", "share", SMBScanConfig{}, func(e SMBDirEntry) { files = append(files, e) })
+	if err != nil || len(files) != 1 || files[0].Name != "valid" {
+		t.Fatalf("unexpected entries %+v, %v", files, err)
 	}
-
-	fileCount := 0
-	return fs.WalkDir(root, ".", func(p string, d fs.DirEntry, werr error) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if werr != nil {
-			return nil
-		}
-		if strings.Count(p, "/") > maxDepth {
-			return fs.SkipDir
-		}
-		if p == "." {
-			return nil
-		}
-
-		info, ierr := d.Info()
-		if ierr != nil {
-			return nil
-		}
-		entry := SMBDirEntry{
-			Host:     host,
-			Share:    shareName,
-			Path:     p,
-			Name:     path.Base(p),
-			IsDir:    d.IsDir(),
-			Size:     info.Size(),
-			Modified: info.ModTime(),
-		}
-		if !entry.IsDir {
-			fileCount++
-			if fileCount > maxFiles {
-				onEntry(entry) // 触发时也报一份，便于测试观察最后一条
-				return errMaxFilesExceeded{limit: maxFiles}
-			}
-		}
-		if onEntry != nil {
-			onEntry(entry)
-		}
-		return nil
-	})
 }
-
-type errMaxFilesExceeded struct{ limit int }
-
-func (e errMaxFilesExceeded) Error() string { return "SMB 扫描文件数超限: " + itoa5(e.limit) }
-
-// 编译期断言 walkFS 和 WalkShare 要一致：如果 smb_scanner.go 里改了 entry
-// 字段集，这里的 var _ = 赋值会不匹配导致编译失败。
-var _ = func() SMBDirEntry { _ = os.FileInfo(nil); return SMBDirEntry{} }

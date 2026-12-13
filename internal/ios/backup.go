@@ -196,12 +196,14 @@ func (b *Backup) IsValid() bool {
 }
 
 // looksLikeUDID 简单的 UUID/UDID 形态校验：
-//   - 长度 25（iOS 16+ 的 alphanumeric UUID）
+//   - 8 位十六进制字符、连字符和 16 位十六进制字符
+//   - 兼容旧索引中的 25 位十六进制字符
 //   - 长度 40（经典 iOS UDID，40 hex）
 //   - 带一个 hyphen 的 40-char UDID（iPhone 12+）
 func looksLikeUDID(name string) bool {
 	clean := strings.ReplaceAll(name, "-", "")
-	if len(clean) == 25 || len(clean) == 40 {
+	modern := len(name) == 25 && name[8] == '-' && len(clean) == 24
+	if modern || len(clean) == 25 || len(clean) == 40 {
 		for _, c := range clean {
 			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
 				return false

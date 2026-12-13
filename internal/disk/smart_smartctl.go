@@ -20,12 +20,31 @@ func querySmartViaSmartctl(ctx context.Context, devicePath string) *SmartHealth 
 
 	subCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(subCtx, bin, "-H", "-A", "-i", devicePath)
-	out, err := cmd.CombinedOutput()
-	if err != nil && len(out) == 0 {
-		return &SmartHealth{Available: false, Notes: fmt.Sprintf("smartctl 调用失败: %v", err)}
+	// Older smartctl builds may not implement JSON. Give both formats a
+	// single budget so repeated failures do not double the preflight timeout.
+	for _, format := range [][]string{{"-j"}, {}} {
+		cmd := exec.CommandContext(subCtx, bin, append(format, "-H", "-A", "-i", devicePath)...)
+		cmd.WaitDelay = time.Second
+		data, err := cmd.Output()
+		if subCtx.Err() != nil {
+			return nil
+		}
+		if len(format) > 0 {
+			if h := parseSmartJSON(data); h != nil && h.Available {
+				return h
+			}
+			continue
+		}
+		if err != nil && len(data) == 0 {
+			return &SmartHealth{Notes: fmt.Sprintf("smartctl 调用失败: %v", err)}
+		}
+		h := parseSmartctlOutput(string(data))
+		if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() > 0 && cmd.ProcessState.ExitCode()&24 != 0 {
+			h.Available, h.Healthy = true, false
+		}
+		return h
 	}
-	return parseSmartctlOutput(string(out))
+	return nil
 }
 
 // findSmartctl 找 smartctl 二进制路径
@@ -59,9 +78,10 @@ func findSmartctl() string {
 }
 
 // parseSmartctlOutput 解 smartctl -H -A -i 的人类可读输出。
-// 故意不用 -j JSON 因为旧版 smartctl 不一定支持。
+// 用于不提供 JSON 的旧版本。
 func parseSmartctlOutput(text string) *SmartHealth {
-	h := &SmartHealth{Available: true, Healthy: true}
+	h := &SmartHealth{}
+	failed := false
 	for _, line := range strings.Split(text, "\n") {
 		l := strings.TrimSpace(line)
 		switch {
@@ -69,26 +89,63 @@ func parseSmartctlOutput(text string) *SmartHealth {
 			h.Model = strings.TrimSpace(l[strings.Index(l, ":")+1:])
 		case strings.HasPrefix(l, "Serial Number:") || strings.HasPrefix(l, "Serial:"):
 			h.Serial = strings.TrimSpace(l[strings.Index(l, ":")+1:])
-		case strings.Contains(l, "SMART overall-health"):
-			h.Healthy = strings.Contains(strings.ToUpper(l), "PASS")
-		case strings.Contains(l, "Power_On_Hours") || strings.Contains(l, "Power On Hours"):
-			h.PowerOnHours = lastUintField(l)
-		case strings.Contains(l, "Reallocated_Sector_Ct") || strings.Contains(l, "Reallocated Sector"):
-			h.Reallocated = lastUintField(l)
-		case strings.Contains(l, "Current_Pending_Sector") || strings.Contains(l, "Current Pending Sector"):
-			h.PendingSectors = lastUintField(l)
-		case strings.Contains(l, "Offline_Uncorrectable") || strings.Contains(l, "Uncorrectable"):
-			h.UncorrectableErrors = lastUintField(l)
-		case strings.Contains(l, "Temperature_Celsius") || strings.Contains(l, "Current Temperature"):
-			if n := int(lastUintField(l)); n > 0 && n < 200 {
-				h.Temperature = n
+		case strings.HasPrefix(l, "Firmware Version:"):
+			h.Firmware = strings.TrimSpace(strings.SplitN(l, ":", 2)[1])
+		case strings.HasPrefix(l, "SMART overall-health"), strings.HasPrefix(l, "SMART Health Status:"):
+			_, status, _ := strings.Cut(l, ":")
+			switch strings.ToUpper(strings.TrimSpace(status)) {
+			case "PASSED", "OK":
+				h.Available, h.Healthy = true, true
+			case "FAILED", "BAD", "FAIL", "FAILED!":
+				failed = true
 			}
+		case strings.HasPrefix(l, "Critical Warning:"):
+			h.CriticalWarning = smartByte(l)
+		case strings.HasPrefix(l, "Percentage Used:"):
+			h.PercentageUsed = smartByte(l)
+		case strings.HasPrefix(l, "Available Spare:"):
+			h.AvailableSpare = smartByte(l)
+		case strings.HasPrefix(l, "Available Spare Threshold:"):
+			h.SpareThreshold = smartByte(l)
+		case strings.HasPrefix(l, "Media and Data Integrity Errors:"):
+			if n, ok := smartNumber(l, 64); ok {
+				h.MediaErrors = &n
+				h.UncorrectableErrors = n
+			}
+		case strings.HasPrefix(l, "Unsafe Shutdowns:"):
+			h.UnsafeShutdowns = lastUintField(strings.ReplaceAll(l, ",", ""))
+		case strings.HasPrefix(l, "Power On Hours:"):
+			h.PowerOnHours = lastUintField(strings.ReplaceAll(l, ",", ""))
+		case strings.HasPrefix(l, "Temperature:"), strings.HasPrefix(l, "Current Temperature:"):
+			h.Temperature = int(lastUintField(l))
+		default:
+			// RAW_VALUE may end in annotations such as "(Min/Max 19/46)".
+			fields := strings.Fields(l)
+			if len(fields) < 10 || !strings.HasPrefix(fields[2], "0x") {
+				continue
+			}
+			id, e1 := strconv.ParseUint(fields[0], 10, 8)
+			current, e2 := strconv.ParseUint(fields[3], 10, 8)
+			worst, e3 := strconv.ParseUint(fields[4], 10, 8)
+			raw, e4 := strconv.ParseUint(fields[9], 10, 64)
+			if id == 0 || e1 != nil || e2 != nil || e3 != nil || e4 != nil {
+				continue
+			}
+			attr := SmartAttribute{ID: uint8(id), Name: fields[1], Current: uint8(current), Worst: uint8(worst), Raw: raw}
+			if n, err := strconv.ParseUint(fields[5], 10, 8); err == nil {
+				threshold := uint8(n)
+				attr.Threshold = &threshold
+			}
+			h.addAttribute(attr)
 		}
+	}
+	if failed || h.nvmeRisk() || h.PendingSectors > 0 || h.Reallocated > 0 || h.UncorrectableErrors > 0 {
+		h.Available = true
+		h.Healthy = false
 	}
 	return h
 }
 
-// lastUintField 抽出一行里最后一个整数（smartctl 表格行的 RAW_VALUE 通常在最末列）
 func lastUintField(line string) uint64 {
 	fields := strings.Fields(line)
 	for i := len(fields) - 1; i >= 0; i-- {
@@ -98,4 +155,28 @@ func lastUintField(line string) uint64 {
 		}
 	}
 	return 0
+}
+
+func smartNumber(line string, bits int) (uint64, bool) {
+	_, value, _ := strings.Cut(line, ":")
+	fields := strings.Fields(strings.ReplaceAll(value, ",", ""))
+	if len(fields) == 0 {
+		return 0, false
+	}
+	v := strings.TrimSuffix(fields[0], "%")
+	base := 10
+	if strings.HasPrefix(v, "0x") {
+		base = 0
+	}
+	n, err := strconv.ParseUint(v, base, bits)
+	return n, err == nil
+}
+
+func smartByte(line string) *uint8 {
+	n, ok := smartNumber(line, 8)
+	if !ok {
+		return nil
+	}
+	v := uint8(n)
+	return &v
 }

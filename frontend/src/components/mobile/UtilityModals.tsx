@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useState } from 'react'
 import { Field, GenericModal, ModalProps, TextInput, getErrorMessage } from './ModalPrimitives'
 
 export function DiskDumpModal({ wailsApp, selectedDrive, onClose, onStarted }: ModalProps) {
@@ -8,14 +8,6 @@ export function DiskDumpModal({ wailsApp, selectedDrive, onClose, onStarted }: M
 
   const drivePath = selectedDrive?.path || ''
   const driveSize = selectedDrive?.size || 0
-
-  useEffect(() => {
-    const label = selectedDrive?.label || selectedDrive?.name
-    if (label && !outImg) {
-      const safeName = label.replace(/[^a-zA-Z0-9_-]/g, '_') || 'disk'
-      setOutImg(`~/Desktop/${safeName}.img`)
-    }
-  }, [selectedDrive, outImg])
 
   async function start() {
     setErr('')

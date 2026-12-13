@@ -1,27 +1,188 @@
 package recovery
 
 import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
+
+	"data-recovery/internal/types"
 )
 
-// openOutputForWrite 是 APFS / HFS+ 这类"按 extent 顺序写出"恢复路径用的简单 helper：
-// 创建/截断目标文件 + 自动 mkdir 父目录。
-//
-// 与 SafeWriter 的差别：SafeWriter 还做"去重 / 同盘检查 / 字节级 ReadAt 拷贝"等；
-// extent 路径需要的只是个 io.WriteCloser，不重复实现那一套。
-func openOutputForWrite(outputPath string) (io.WriteCloser, error) {
-	if outputPath == "" {
-		return nil, fmt.Errorf("outputPath 为空")
+type contextWriter struct {
+	ctx context.Context
+	out io.Writer
+}
+
+func (c contextWriter) Write(data []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
 	}
-	if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
-		return nil, fmt.Errorf("创建输出目录失败: %w", err)
+	return c.out.Write(data)
+}
+
+// output 验证同目录的独占临时文件后才发布。expected < 0 表示来源未提供长度。
+func (w *SafeWriter) output(file *types.RecoveredFile, path string, expected int64, stream func(io.Writer) error) error {
+	if w.preview != nil {
+		return stream(w.preview)
 	}
-	f, err := os.Create(outputPath)
+	root := w.root
+	if root == nil {
+		// Standalone writer calls supply an explicit full output path.
+		dir := filepath.Dir(path)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return err
+		}
+		var err error
+		root, err = os.OpenRoot(dir)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+	}
+	rel, err := filepath.Rel(root.Name(), path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return fmt.Errorf("输出路径不在恢复目录内")
+	}
+	dir := filepath.Dir(rel)
+	if err := root.MkdirAll(dir, 0755); err != nil {
+		return fmt.Errorf("创建输出目录失败: %w", err)
+	}
+	tmpName := filepath.Join(dir, ".recovery-"+rand.Text())
+	tmp, err := root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		return nil, fmt.Errorf("创建输出文件失败: %w", err)
+		return fmt.Errorf("创建临时文件失败: %w", err)
 	}
-	return f, nil
+	defer func() { _ = root.Remove(tmpName) }()
+	defer tmp.Close()
+
+	h := sha256.New()
+	out := io.MultiWriter(tmp, h)
+	if w.ctx != nil {
+		out = contextWriter{w.ctx, out}
+	}
+	if err := stream(out); err != nil {
+		return err
+	}
+	stat, err := tmp.Stat()
+	if err != nil {
+		return err
+	}
+	if expected >= 0 && stat.Size() != expected {
+		return &PartialWriteError{OutputPath: path, Expected: expected, Written: stat.Size()}
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+
+	digest := h.Sum(nil)
+	if err := verifyOutput(root, tmpName, digest); err != nil {
+		return err
+	}
+	if w.ctx != nil && w.ctx.Err() != nil {
+		return w.ctx.Err()
+	}
+	key := hex.EncodeToString(digest)
+	if _, dup := w.seenHashes[key]; dup && file.Source == "carver" {
+		file.SHA256 = key
+		return nil
+	}
+	if err := publishExclusive(root, tmpName, rel, digest); err != nil {
+		return fmt.Errorf("发布恢复文件 %s 失败: %w", path, err)
+	}
+	if expected < 0 {
+		file.Size = stat.Size()
+		file.SizeHuman = types.FormatSize(file.Size)
+	}
+	file.SHA256 = key
+	applyTimestamps(root.Chtimes, rel, file)
+	return nil
+}
+
+func verifyOutput(root *os.Root, path string, digest []byte) error {
+	got, err := fileSHA256(root, path)
+	if err != nil {
+		return fmt.Errorf("回读文件失败: %w", err)
+	}
+	if !sha256Equal(got, digest) {
+		return errors.New("SHA256 回读校验失败")
+	}
+	return nil
+}
+
+// 硬链接原子发布且不会替换同名文件。FAT 等不支持硬链接，回退到独占创建和二次校验。
+func publishExclusive(root *os.Root, tmp, path string, digest []byte) error {
+	err := root.Link(tmp, path)
+	if err == nil || errors.Is(err, os.ErrExist) {
+		return err
+	}
+	src, err := root.Open(tmp)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := root.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(dst, src)
+	if err == nil {
+		err = dst.Sync()
+	}
+	if cerr := dst.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = verifyOutput(root, path, digest)
+	}
+	if err != nil {
+		_ = root.Remove(path)
+	}
+	return err
+}
+
+func (w *SafeWriter) writeBytes(file *types.RecoveredFile, path string, data []byte, expected int64) error {
+	return w.output(file, path, expected, func(out io.Writer) error {
+		_, err := out.Write(data)
+		return err
+	})
+}
+
+// streamRange 严格按长度读取。只有文件系统标明的稀疏段允许补零。
+func streamRange(out io.Writer, src io.ReaderAt, offset, length int64, sparse bool, buf []byte) error {
+	if length < 0 || offset < 0 || offset > math.MaxInt64-length || (len(buf) == 0 && length > 0) {
+		return errors.New("无效的文件范围")
+	}
+	for length > 0 {
+		part := buf[:min(int64(len(buf)), length)]
+		if sparse {
+			clear(part)
+		} else {
+			if src == nil {
+				return errors.New("读取器不可用")
+			}
+			n, err := src.ReadAt(part, offset)
+			if err != nil && !(err == io.EOF && n == len(part)) {
+				return fmt.Errorf("读取偏移 %d 失败: %w", offset, err)
+			}
+			if n != len(part) {
+				return fmt.Errorf("读取偏移 %d 不完整: %w", offset, io.ErrUnexpectedEOF)
+			}
+		}
+		if _, err := out.Write(part); err != nil {
+			return err
+		}
+		length -= int64(len(part))
+		offset += int64(len(part))
+	}
+	return nil
 }

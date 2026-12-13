@@ -3,10 +3,13 @@ package recovery
 import (
 	"context"
 	"fmt"
+	"io"
+	"math"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"data-recovery/internal/apfs"
 	"data-recovery/internal/disk"
@@ -19,6 +22,8 @@ type apfsRecoverySource struct {
 	BlockSize       uint32
 	Extents         []apfs.FileExtentRecord
 	LogicalSize     uint64
+	Encrypted       bool
+	VolumeUUID      [16]byte
 }
 
 // runAPFSScan 执行 APFS 卷的文件枚举：
@@ -192,6 +197,7 @@ func scanAPFSVolume(
 				ContainerOffset: c.Offset,
 				BlockSize:       c.BlockSize,
 				Extents:         ent.Extents,
+				Encrypted:       true, VolumeUUID: v.UUID,
 			})
 		}
 		return
@@ -236,7 +242,7 @@ func apfsEntryToRecoveredFile(ent apfs.FileEntry, c *apfs.Container, v *apfs.Vol
 	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(name), "."))
 	category := categorizeByExtension(ext)
 
-	id := fmt.Sprintf("apfs_%X_%d", c.Offset, ent.Inode.ObjID)
+	id := fmt.Sprintf("apfs_%X_%X_%d", c.Offset, v.UUID, ent.Inode.ObjID)
 	desc := fmt.Sprintf("APFS / 卷 %q", v.Name)
 
 	// 用 extent 累计算文件总大小（inode 里 size 可能是未必同步的字段）
@@ -245,9 +251,12 @@ func apfsEntryToRecoveredFile(ent apfs.FileEntry, c *apfs.Container, v *apfs.Vol
 		size += int64(ex.Length)
 	}
 
+	var birth time.Time
+	if n := ent.Inode.CreateTime; n > 0 && n <= math.MaxInt64 {
+		birth = time.Unix(0, int64(n)).UTC()
+	}
 	return &types.RecoveredFile{
-		ID:           id,
-		Source:       "apfs",
+		ID: id, Source: "apfs", CreatedTime: timePtrIfNonZero(birth),
 		FileName:     name,
 		Extension:    ext,
 		Category:     category,
@@ -270,78 +279,44 @@ func (e *Engine) cacheAPFSSource(id string, src apfsRecoverySource) {
 	e.apfsSources[id] = src
 }
 
-// recoverAPFSFile 把 APFS 文件按 extent 拼出来写到 outputPath。
-//
-// 每个 extent: (LogicalOffset, Length, PhysicalBlock)
-//
-//	PhysicalBlock = 0 表示稀疏洞（写 0）
-//	否则从容器内物理位置 (containerOffset + PhysicalBlock * blockSize + extent_internal_off) 读
-func (e *Engine) recoverAPFSFile(file *types.RecoveredFile, outputPath string) error {
+// recoverAPFSFile maps extents against the current recovery reader. Only a
+// physical block number of zero denotes a hole in the APFS extent list.
+func (e *Engine) recoverAPFSFile(w *SafeWriter, f *types.RecoveredFile, path string) error {
 	e.mu.RLock()
-	src, ok := e.apfsSources[file.ID]
-	reader := e.reader
+	src, ok := e.apfsSources[f.ID]
 	e.mu.RUnlock()
-	if !ok {
-		return fmt.Errorf("找不到 APFS 文件源信息: %s", file.ID)
+	if !ok || src.BlockSize == 0 || src.ContainerOffset < 0 || src.LogicalSize > math.MaxInt64 || f.Size < 0 {
+		return fmt.Errorf("APFS 恢复源无效 (ID=%s)", f.ID)
 	}
-	if reader == nil {
-		return fmt.Errorf("engine reader 为 nil")
-	}
-
-	if e.writer == nil {
-		e.writer = NewSafeWriter(reader, filepath.Dir(outputPath))
-	}
-
-	// 顺序拷贝每个 extent 到目标文件
-	out, err := openOutputForWrite(outputPath)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-
-	const ioChunk = int64(1 << 20) // 1MB
-	for _, ex := range src.Extents {
-		if ex.Length == 0 {
-			continue
+	reader := w.reader
+	if src.Encrypted {
+		enc, err := apfs.NewEncryptedReader(reader, e.getAPFSVEK(src.VolumeUUID), src.BlockSize, src.ContainerOffset)
+		if err != nil {
+			return err
 		}
-		// sparse hole：直接写 0
-		if ex.PhysicalBlock == 0 {
-			zero := make([]byte, 64*1024)
-			remain := int64(ex.Length)
-			for remain > 0 {
-				w := int64(len(zero))
-				if w > remain {
-					w = remain
-				}
-				if _, err := out.Write(zero[:w]); err != nil {
-					return err
-				}
-				remain -= w
-			}
-			continue
-		}
-		// 非稀疏：按 ioChunk 段读 + 写
-		extPhysOff := src.ContainerOffset + int64(ex.PhysicalBlock)*int64(src.BlockSize)
-		remain := int64(ex.Length)
-		readOff := extPhysOff
-		for remain > 0 {
-			w := ioChunk
-			if w > remain {
-				w = remain
-			}
-			buf := make([]byte, w)
-			n, err := reader.ReadAt(buf, readOff)
-			if n > 0 {
-				if _, werr := out.Write(buf[:n]); werr != nil {
-					return werr
-				}
-			}
-			if err != nil && n == 0 {
-				return fmt.Errorf("APFS extent 读失败 @%d: %w", readOff, err)
-			}
-			remain -= int64(n)
-			readOff += int64(n)
-		}
+		reader = enc
 	}
-	return nil
+	size := f.Size
+	if src.LogicalSize > 0 {
+		size = int64(src.LogicalSize)
+	}
+	return w.output(f, path, size, func(out io.Writer) error {
+		buf := make([]byte, min(int64(w.bufSize), size))
+		var pos int64
+		for _, ext := range src.Extents {
+			if pos == size {
+				break
+			}
+			if ext.LogicalOffset != uint64(pos) || ext.PhysicalBlock > uint64(math.MaxInt64-src.ContainerOffset)/uint64(src.BlockSize) {
+				return fmt.Errorf("APFS extent 映射无效，偏移 %d", pos)
+			}
+			offset := src.ContainerOffset + int64(ext.PhysicalBlock)*int64(src.BlockSize)
+			length := int64(min(ext.Length, uint64(size-pos)))
+			if err := streamRange(out, reader, offset, length, ext.PhysicalBlock == 0, buf); err != nil {
+				return err
+			}
+			pos += length
+		}
+		return nil
+	})
 }

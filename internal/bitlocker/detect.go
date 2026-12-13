@@ -54,17 +54,21 @@ func Detect(reader disk.DiskReader, offset int64) (*Volume, error) {
 		return nil, fmt.Errorf("读取扇区失败: %w", err)
 	}
 	if n < 512 {
-		return nil, nil // 数据不足
+		return nil, io.ErrUnexpectedEOF
 	}
+	return parseHeader(buf, offset), nil
+}
+
+func parseHeader(buf []byte, offset int64) *Volume {
 
 	// 校验 boot signature
 	if binary.LittleEndian.Uint16(buf[510:512]) != 0xAA55 {
-		return nil, nil
+		return nil
 	}
 
 	// 校验 OEM ID
 	if string(buf[3:11]) != fveOEMID {
-		return nil, nil
+		return nil
 	}
 
 	v := &Volume{
@@ -77,7 +81,7 @@ func Detect(reader disk.DiskReader, offset int64) (*Volume, error) {
 
 	// 合理性校验
 	if v.BytesPerSector == 0 || v.BytesPerSector > 4096 {
-		return nil, nil // 异常，不是合法 BitLocker
+		return nil // 异常，不是合法 BitLocker
 	}
 
 	// FVE metadata block 偏移（boot sector 偏移 176/184/192，每个 8 字节，sector 单位）
@@ -91,7 +95,7 @@ func Detect(reader disk.DiskReader, offset int64) (*Volume, error) {
 		v.FVEMetaBlockOffset3 = blk3 * int64(v.BytesPerSector)
 	}
 
-	return v, nil
+	return v
 }
 
 // Scanner 用全盘扫描方式定位所有 BitLocker 卷（支持已删除分区表的场景）
@@ -112,144 +116,132 @@ func NewScanner(reader disk.DiskReader) *Scanner {
 // 全盘 brute-force（处理已删除分区表场景）应改用 FindVolumes，
 // 由用户显式触发（比如"深度扫描"菜单），不放在启动路径里。
 func (s *Scanner) FindVolumesFast() ([]*Volume, error) {
+	size, err := s.reader.Size()
+	if err != nil {
+		return nil, err
+	}
+	first := make([]byte, 512)
+	if err := readFull(s.reader, first, 0); err != nil {
+		return nil, err
+	}
 	var out []*Volume
+	if v := parseHeader(first, 0); v != nil {
+		return []*Volume{v}, nil
+	}
+
+	sector := int64(s.reader.SectorSize())
+	if sector < 512 {
+		sector = 512
+	}
+	var offsets []int64
+	if size >= sector+512 {
+		hdr := make([]byte, 512)
+		if err := readFull(s.reader, hdr, sector); err != nil {
+			return nil, err
+		}
+		if string(hdr[:8]) == "EFI PART" {
+			offsets, err = readGPTPartitionOffsets(s.reader, hdr, size, sector)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if first[510] == 0x55 && first[511] == 0xAA {
+		for i := 0; i < 4; i++ {
+			ent := first[446+i*16 : 446+(i+1)*16]
+			// A protective MBR points to the GPT header, not an encrypted volume.
+			if ent[4] == 0 || ent[4] == 0xEE {
+				continue
+			}
+			lba := int64(binary.LittleEndian.Uint32(ent[8:12]))
+			if lba == 0 || lba > (size-512)/sector {
+				continue
+			}
+			offsets = append(offsets, lba*sector)
+		}
+	}
 	seen := make(map[int64]bool)
-	tryOffset := func(off int64) {
-		if off < 0 || seen[off] {
-			return
+	for _, off := range offsets {
+		if seen[off] {
+			continue
 		}
 		seen[off] = true
-		if v, _ := Detect(s.reader, off); v != nil {
+		v, err := Detect(s.reader, off)
+		if err != nil {
+			return out, fmt.Errorf("读取分区头 @%d: %w", off, err)
+		}
+		if v != nil {
 			out = append(out, v)
 		}
-	}
-
-	tryOffset(0)
-
-	// 尝试 GPT
-	for _, p := range readGPTPartitionOffsets(s.reader) {
-		tryOffset(p)
-	}
-	// 尝试 MBR
-	for _, p := range readMBRPartitionOffsets(s.reader) {
-		tryOffset(p)
 	}
 	return out, nil
 }
 
-// readGPTPartitionOffsets 从磁盘 LBA 1（offset 512）读 GPT header 然后读分区表，
-// 返回每个分区的起始字节偏移。失败或不是 GPT 返回 nil。
-func readGPTPartitionOffsets(reader disk.DiskReader) []int64 {
-	// GPT header @ LBA 1
-	hdr := make([]byte, 512)
-	if n, err := reader.ReadAt(hdr, 512); err != nil && n == 0 {
-		return nil
+func readFull(reader disk.DiskReader, buf []byte, off int64) error {
+	n, err := reader.ReadAt(buf, off)
+	if err != nil && !(err == io.EOF && n == len(buf)) {
+		return fmt.Errorf("读取偏移 %d: %w", off, err)
 	}
-	if string(hdr[0:8]) != "EFI PART" {
-		return nil
+	if n != len(buf) {
+		return fmt.Errorf("读取偏移 %d: %w", off, io.ErrUnexpectedEOF)
 	}
-	partEntryLBA := binary.LittleEndian.Uint64(hdr[72:80])
-	numParts := binary.LittleEndian.Uint32(hdr[80:84])
-	partSize := binary.LittleEndian.Uint32(hdr[84:88])
-	if numParts == 0 || numParts > 256 || partSize < 128 || partSize > 4096 {
-		return nil
-	}
-	totalBytes := int64(numParts) * int64(partSize)
-	if totalBytes > 1024*1024 {
-		totalBytes = 1024 * 1024
-	}
-	tbl := make([]byte, totalBytes)
-	n, _ := reader.ReadAt(tbl, int64(partEntryLBA)*512)
-	if n <= 0 {
-		return nil
-	}
-	var offs []int64
-	zeroGUID := [16]byte{}
-	for i := 0; i+int(partSize) <= n; i += int(partSize) {
-		ent := tbl[i : i+int(partSize)]
-		var typeGUID [16]byte
-		copy(typeGUID[:], ent[0:16])
-		if typeGUID == zeroGUID {
-			continue // 空槽
-		}
-		startLBA := binary.LittleEndian.Uint64(ent[32:40])
-		offs = append(offs, int64(startLBA)*512)
-	}
-	return offs
+	return nil
 }
 
-// readMBRPartitionOffsets 解析 LBA 0 的 MBR 分区表（4 个 16 字节表项）
-func readMBRPartitionOffsets(reader disk.DiskReader) []int64 {
-	mbr := make([]byte, 512)
-	if n, err := reader.ReadAt(mbr, 0); err != nil && n == 0 {
-		return nil
+func readGPTPartitionOffsets(reader disk.DiskReader, hdr []byte, size, sector int64) ([]int64, error) {
+	lba := binary.LittleEndian.Uint64(hdr[72:80])
+	count := int64(binary.LittleEndian.Uint32(hdr[80:84]))
+	width := int64(binary.LittleEndian.Uint32(hdr[84:88]))
+	if count == 0 || count > 8192 || width < 128 || width > 4096 || count*width > 1<<20 || count*width > size || lba < 2 || lba > uint64((size-count*width)/sector) {
+		return nil, fmt.Errorf("GPT 分区表范围无效")
 	}
-	if mbr[510] != 0x55 || mbr[511] != 0xAA {
-		return nil
+	tbl := make([]byte, count*width)
+	if err := readFull(reader, tbl, int64(lba)*sector); err != nil {
+		return nil, err
 	}
 	var offs []int64
-	for i := 0; i < 4; i++ {
-		ent := mbr[446+i*16 : 446+(i+1)*16]
-		partType := ent[4]
-		if partType == 0 {
+	for i := int64(0); i < count*width; i += width {
+		ent := tbl[i : i+width]
+		if [16]byte(ent) == ([16]byte{}) {
 			continue
 		}
-		startLBA := binary.LittleEndian.Uint32(ent[8:12])
-		if startLBA == 0 {
-			continue
+		start := binary.LittleEndian.Uint64(ent[32:40])
+		if start == 0 || start > uint64((size-512)/sector) {
+			return nil, fmt.Errorf("GPT 分区起点超出范围")
 		}
-		offs = append(offs, int64(startLBA)*512)
+		offs = append(offs, int64(start)*sector)
 	}
-	return offs
+	return offs, nil
 }
 
-// FindVolumes 全盘扫描 BitLocker 卷头签名。
-// 与 NTFS / exFAT 的 brute-force 同思路：4MB 块 + 512KB 步进。
+// FindVolumes explicitly examines every 512-byte aligned boot sector. A read
+// failure stops detection and preserves any earlier matches alongside the error.
 func (s *Scanner) FindVolumes() ([]*Volume, error) {
 	size, err := s.reader.Size()
 	if err != nil {
 		return nil, err
 	}
-
-	// 先在 offset 0 试一下（整盘即一个 BitLocker 卷的常见情况）
+	if size < 512 {
+		return nil, io.ErrUnexpectedEOF
+	}
+	buf := make([]byte, 4<<20)
 	var out []*Volume
-	if v, _ := Detect(s.reader, 0); v != nil {
-		out = append(out, v)
-	}
-
-	// 全盘步进扫描
-	const (
-		blockSize int64 = 4 * 1024 * 1024
-		step      int64 = 512 * 1024
-	)
-	buf := make([]byte, blockSize)
-	seen := make(map[int64]bool, len(out))
-	for _, v := range out {
-		seen[v.Offset] = true
-	}
-
-	for blockOff := int64(0); blockOff < size; blockOff += blockSize {
-		read := blockSize
-		if blockOff+read > size {
-			read = size - blockOff
+	for off := int64(0); off < size; {
+		chunk := buf
+		if size-off < int64(len(buf)) {
+			chunk = buf[:size-off]
 		}
-		n, rerr := s.reader.ReadAt(buf[:read], blockOff)
-		if rerr != nil && n == 0 {
-			continue
+		if err := readFull(s.reader, chunk, off); err != nil {
+			return out, err
 		}
-		for in := int64(0); in+512 <= int64(n); in += step {
-			if string(buf[in+3:in+11]) != fveOEMID {
-				continue
-			}
-			abs := blockOff + in
-			if seen[abs] {
-				continue
-			}
-			if v, _ := Detect(s.reader, abs); v != nil {
-				out = append(out, v)
-				seen[abs] = true
+		for i := 0; i+512 <= len(chunk); i += 512 {
+			if string(chunk[i+3:i+11]) == fveOEMID {
+				if v := parseHeader(chunk[i:i+512], off+int64(i)); v != nil {
+					out = append(out, v)
+				}
 			}
 		}
+		off += int64(len(chunk))
 	}
 	return out, nil
 }

@@ -13,6 +13,7 @@ package forensics
 // 其他实现（HSM/KMS/CLI）作为可选 build tag 或可选依赖，不强制。
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"fmt"
 	"os"
@@ -83,17 +84,19 @@ func (s *ExternalCLISigner) Sign(data []byte) ([]byte, error) {
 		return nil, fmt.Errorf("外部签名命令未配置")
 	}
 	cmd := exec.Command(s.Command[0], s.Command[1:]...)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, fmt.Errorf("stdin pipe: %w", err)
-	}
-	go func() {
-		defer stdin.Close()
-		stdin.Write(data)
-	}()
+	// os/exec owns the pipe and waits for its copy goroutine, including
+	// command-start failures and early exits.
+	input := bytes.NewReader(data)
+	cmd.Stdin = input
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("外部签名命令失败: %w", err)
+	}
+	if input.Len() != 0 {
+		return nil, fmt.Errorf("外部签名命令未接收完整输入")
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("外部签名命令返回空签名")
 	}
 	return out, nil
 }

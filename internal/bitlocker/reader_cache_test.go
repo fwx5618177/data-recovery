@@ -64,18 +64,24 @@ func TestDecryptingReader_CacheSkipsPlaintextHeader(t *testing.T) {
 	got := make([]byte, 512)
 
 	// 读明文区 sector 0 → 不应 Decrypt 也不进 cache
-	r.ReadAt(got, 0)
+	if n, err := r.ReadAt(got, 0); err != nil || n != len(got) {
+		t.Fatalf("ReadAt: n=%d, err=%v", n, err)
+	}
 	if fc.calls != 0 {
 		t.Errorf("明文区不应 Decrypt, got %d", fc.calls)
 	}
 
 	// 读加密区 sector 5 → miss → 1 次
-	r.ReadAt(got, 5*512)
+	if n, err := r.ReadAt(got, 5*512); err != nil || n != len(got) {
+		t.Fatalf("ReadAt: n=%d, err=%v", n, err)
+	}
 	if fc.calls != 1 {
 		t.Errorf("加密区第 1 次应 1 次 Decrypt, got %d", fc.calls)
 	}
 	// 重读 sector 5 → cache 命中 → 不增
-	r.ReadAt(got, 5*512)
+	if n, err := r.ReadAt(got, 5*512); err != nil || n != len(got) {
+		t.Fatalf("ReadAt: n=%d, err=%v", n, err)
+	}
 	if fc.calls != 1 {
 		t.Errorf("加密区命中后不应再 Decrypt, got %d", fc.calls)
 	}
@@ -90,7 +96,9 @@ func TestDecryptingReader_CacheDisabled(t *testing.T) {
 	got := make([]byte, 512)
 
 	for i := 0; i < 5; i++ {
-		r.ReadAt(got, 0)
+		if n, err := r.ReadAt(got, 0); err != nil || n != len(got) {
+			t.Fatalf("ReadAt: n=%d, err=%v", n, err)
+		}
 	}
 	if fc.calls != 5 {
 		t.Errorf("禁用 cache 时 5 次读应 5 次 Decrypt, got %d", fc.calls)

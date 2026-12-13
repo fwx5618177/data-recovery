@@ -16,7 +16,8 @@ import { IconDownload, IconEye, IconCheckCircle } from '../icons'
  * 需要查全量文件时点"切换到高级模式" → 回到经典 FileTable 视图。
  */
 interface BestChanceFirstProps {
-  files: any[]
+  bucketed: ReturnType<typeof bucketFiles>
+  total: number
   scanActive: boolean
   onBulkSelect?: (fileIds: string[]) => void
   onDrillBucket?: (bucketKey: string) => void
@@ -25,16 +26,14 @@ interface BestChanceFirstProps {
 }
 
 export default function BestChanceFirst({
-  files,
+  bucketed,
+  total,
   scanActive,
   onBulkSelect,
   onDrillBucket,
   onSwitchToAdvanced,
   onRequestPreview,
 }: BestChanceFirstProps) {
-  const bucketed = useMemo(() => bucketFiles(files), [files])
-  const total = files?.length || 0
-
   return (
     <div className="best-chance">
       {/* Hero ------------------------------------------------- */}

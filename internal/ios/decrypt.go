@@ -105,6 +105,27 @@ func DecryptBackupFile(
 	fileRec FileRecord,
 	classKeys map[uint32][]byte,
 ) (int64, error) {
+	src, err := os.Open(encryptedPath)
+	if err != nil {
+		return 0, fmt.Errorf("打开加密文件失败: %w", err)
+	}
+	defer src.Close()
+
+	dst, err := os.OpenFile(outPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return 0, err
+	}
+	written, err := decryptBackupTo(src, dst, fileRec, classKeys)
+	if closeErr := dst.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(outPath)
+	}
+	return written, err
+}
+
+func decryptBackupTo(src *os.File, dst io.Writer, fileRec FileRecord, classKeys map[uint32][]byte) (int64, error) {
 	if len(fileRec.EncryptionKey) != 4+40 {
 		return 0, fmt.Errorf("file EncryptionKey 长度异常: %d (期望 44)", len(fileRec.EncryptionKey))
 	}
@@ -119,12 +140,7 @@ func DecryptBackupFile(
 		return 0, fmt.Errorf("file key unwrap 失败: %w", err)
 	}
 
-	src, err := os.Open(encryptedPath)
-	if err != nil {
-		return 0, fmt.Errorf("打开加密文件失败: %w", err)
-	}
-	defer src.Close()
-
+	defer clear(fileKey)
 	st, err := src.Stat()
 	if err != nil {
 		return 0, err
@@ -134,8 +150,7 @@ func DecryptBackupFile(
 		return 0, fmt.Errorf("加密文件大小 %d 不是 AES blocksize 倍数", srcSize)
 	}
 	if srcSize == 0 {
-		// 空文件直接创空文件
-		return 0, os.WriteFile(outPath, nil, 0o644)
+		return 0, nil
 	}
 
 	block, err := aes.NewCipher(fileKey)
@@ -144,12 +159,6 @@ func DecryptBackupFile(
 	}
 	iv := make([]byte, aes.BlockSize) // IV = 0
 	dec := cipher.NewCBCDecrypter(block, iv)
-
-	dst, err := os.Create(outPath)
-	if err != nil {
-		return 0, fmt.Errorf("创建输出文件失败: %w", err)
-	}
-	defer dst.Close()
 
 	const bufBlocks = 512 // 8KB；越大越快，但 32KB 以上增益递减
 	buf := make([]byte, bufBlocks*aes.BlockSize)
@@ -186,10 +195,8 @@ func DecryptBackupFile(
 		writtenTotal += int64(len(out))
 	}
 
-	// 真实文件大小应等于 FileRecord.Size（如果 Size 有意义），否则给警告
-	if fileRec.Size > 0 && writtenTotal != fileRec.Size {
-		// 不 fail —— padding 计算可能偶尔差 1-16 字节；但记录日志会更好（这里保守）。
-		// 调用方拿 writtenTotal 和 fileRec.Size 对比即可。
+	if fileRec.Size > 0 && fileRec.Size != writtenTotal {
+		return writtenTotal, fmt.Errorf("备份文件长度异常，期望 %d 字节，实际 %d 字节", fileRec.Size, writtenTotal)
 	}
 	return writtenTotal, nil
 }

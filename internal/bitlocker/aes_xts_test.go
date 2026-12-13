@@ -70,7 +70,9 @@ func TestXTS_NIST_Vector2(t *testing.T) {
 
 	// 解密回去
 	dec := make([]byte, len(wantCT))
-	xts.DecryptSector(dec, wantCT, 0x3333333333)
+	if err := xts.DecryptSector(dec, wantCT, 0x3333333333); err != nil {
+		t.Fatal(err)
+	}
 	if !bytes.Equal(dec, pt) {
 		t.Errorf("Vector 2 解密失败")
 	}
@@ -119,8 +121,12 @@ func TestXTS_DifferentSectorsDifferentCT(t *testing.T) {
 
 	ct1 := make([]byte, 512)
 	ct2 := make([]byte, 512)
-	xts.EncryptSector(ct1, pt, 0)
-	xts.EncryptSector(ct2, pt, 1)
+	if err := xts.EncryptSector(ct1, pt, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := xts.EncryptSector(ct2, pt, 1); err != nil {
+		t.Fatal(err)
+	}
 	if bytes.Equal(ct1, ct2) {
 		t.Error("不同 sector 的密文应不同（tweak 失效？）")
 	}
@@ -139,8 +145,12 @@ func TestXTS_AES256(t *testing.T) {
 	}
 	ct := make([]byte, 512)
 	pt2 := make([]byte, 512)
-	xts.EncryptSector(ct, pt, 42)
-	xts.DecryptSector(pt2, ct, 42)
+	if err := xts.EncryptSector(ct, pt, 42); err != nil {
+		t.Fatal(err)
+	}
+	if err := xts.DecryptSector(pt2, ct, 42); err != nil {
+		t.Fatal(err)
+	}
 	if !bytes.Equal(pt2, pt) {
 		t.Error("AES-XTS-256 round-trip 失败")
 	}

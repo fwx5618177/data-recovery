@@ -117,7 +117,9 @@ func TestRepairJPEGFromOffset_TooLarge(t *testing.T) {
 func TestClassifyRepair_OriginalEqual(t *testing.T) {
 	src := image.NewRGBA(image.Rect(0, 0, 32, 32))
 	var buf bytes.Buffer
-	jpeg.Encode(&buf, src, &jpeg.Options{Quality: 90})
+	if err := jpeg.Encode(&buf, src, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatal(err)
+	}
 	data := buf.Bytes()
 	strategy, coverage, _ := classifyRepair(data, data)
 	if strategy != "original" {

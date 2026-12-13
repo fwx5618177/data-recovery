@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"time"
 )
@@ -64,6 +65,10 @@ func DumpDiskToImage(
 	opts ImageOptions,
 	progress func(ImageProgress),
 ) (int64, error) {
+	// 镜像器自己记录重试和补零，不能让外层容错读取器把缺失字节当成成功。
+	if resilient, ok := src.(*ResilientReader); ok {
+		src = resilient.underlying
+	}
 	if opts.ChunkSize <= 0 {
 		opts.ChunkSize = 4 * 1024 * 1024
 	}
@@ -88,8 +93,23 @@ func DumpDiskToImage(
 		return 0, fmt.Errorf("源盘大小无效: %d", total)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	// Check the parent before creating or allocating any bytes on the destination.
+	dstPath = filepath.Clean(dstPath)
+	sources := SourcePaths(src)
+	if len(sources) == 0 {
+		return 0, fmt.Errorf("无法确认镜像源盘")
+	}
+	for _, source := range sources {
+		if err := ValidateOutputPath(source, filepath.Dir(dstPath)); err != nil {
+			return 0, err
+		}
+	}
+
 	// O_EXCL 防止不小心覆盖已有文件——镜像一旦覆盖就没了
-	dst, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	dst, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return 0, fmt.Errorf("创建镜像文件失败 [%s]: %w", dstPath, err)
 	}
@@ -161,6 +181,10 @@ func DumpDiskToImage(
 		}
 
 		n, rerr := src.ReadAt(buf[:chunkSize], offset)
+		if IsReaderUnavailable(rerr) {
+			emitProgress(offset, true)
+			return offset, fmt.Errorf("镜像源不可用: %w", rerr)
+		}
 		if rerr == nil && int64(n) == chunkSize {
 			// 顺利路径
 			if _, werr := dst.WriteAt(buf[:n], offset); werr != nil {
@@ -186,6 +210,10 @@ func DumpDiskToImage(
 				subSize = subTotal - subOffset
 			}
 			sn, serr := src.ReadAt(buf[subOffset:subOffset+subSize], offset+subOffset)
+			if IsReaderUnavailable(serr) {
+				emitProgress(offset+subOffset, true)
+				return offset + subOffset, fmt.Errorf("镜像源不可用: %w", serr)
+			}
 			if serr == nil && int64(sn) == subSize {
 				if _, werr := dst.WriteAt(buf[subOffset:subOffset+subSize], offset+subOffset); werr != nil {
 					return offset + subOffset, fmt.Errorf("写入镜像失败 (offset=%d): %w", offset+subOffset, werr)

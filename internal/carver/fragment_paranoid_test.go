@@ -1,7 +1,6 @@
 package carver
 
 import (
-	"crypto/rand"
 	"testing"
 
 	"data-recovery/internal/testutil"
@@ -13,7 +12,7 @@ func TestByteEntropy_Extremes(t *testing.T) {
 	if e := byteEntropy(zeros); e > 0.01 {
 		t.Errorf("全 0 熵应 ≈0，得到 %.4f", e)
 	}
-	rand.Read(zeros) // 复用 buf 装满随机
+	fillRandomFixture(t, zeros) // 复用 buf 装满随机
 	if e := byteEntropy(zeros); e < 7.5 {
 		t.Errorf("随机字节熵应 >7.5，得到 %.4f", e)
 	}
@@ -23,7 +22,7 @@ func TestByteEntropy_Extremes(t *testing.T) {
 func TestParanoidV2_DetectsEntropyBreak(t *testing.T) {
 	const total = 256 * 1024
 	disk := make([]byte, total)
-	rand.Read(disk[:total/2])
+	fillRandomFixture(t, disk[:total/2])
 	// 后半段保持 0
 
 	r := testutil.NewMemReader(disk)
@@ -40,7 +39,7 @@ func TestParanoidV2_DetectsEntropyBreak(t *testing.T) {
 func TestParanoidV2_PNGFragmentDetected(t *testing.T) {
 	const total = 256 * 1024
 	disk := make([]byte, total)
-	rand.Read(disk) // 随机数据模拟 IDAT 压缩流
+	fillRandomFixture(t, disk) // 随机数据模拟 IDAT 压缩流
 	// 在 50% 处插入 PNG signature
 	pngSig := []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}
 	copy(disk[total/2:], pngSig)
@@ -74,7 +73,7 @@ func TestParanoidV2_MP4BoxChainBroken(t *testing.T) {
 func TestParanoidV2_NoFalsePositiveOnUniformHighEntropy(t *testing.T) {
 	const total = 128 * 1024
 	disk := make([]byte, total)
-	rand.Read(disk)
+	fillRandomFixture(t, disk)
 
 	r := testutil.NewMemReader(disk)
 	res := DetectFragmentationParanoid(r, 0, int64(total), "unknown")

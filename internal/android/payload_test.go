@@ -106,8 +106,12 @@ func TestOpenPayloadReader_FullDecodeChain(t *testing.T) {
 func TestOpenPayloadReader_PlainTar(t *testing.T) {
 	var tarBuf bytes.Buffer
 	tw := tar.NewWriter(&tarBuf)
-	tw.WriteHeader(&tar.Header{Name: "x.txt", Mode: 0o644, Size: 5, Typeflag: tar.TypeReg})
-	tw.Write([]byte("hello"))
+	if err := tw.WriteHeader(&tar.Header{Name: "x.txt", Mode: 0o644, Size: 5, Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
 	tw.Close()
 
 	header := &ABHeader{Version: 4, IsCompressed: false, Encryption: "none"}
@@ -131,8 +135,12 @@ func TestOpenPayloadReader_PlainTar(t *testing.T) {
 func TestOpenPayloadReader_EncryptedNoCompression(t *testing.T) {
 	var tarBuf bytes.Buffer
 	tw := tar.NewWriter(&tarBuf)
-	tw.WriteHeader(&tar.Header{Name: "y.bin", Mode: 0o644, Size: 3, Typeflag: tar.TypeReg})
-	tw.Write([]byte{0x01, 0x02, 0x03})
+	if err := tw.WriteHeader(&tar.Header{Name: "y.bin", Mode: 0o644, Size: 3, Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte{0x01, 0x02, 0x03}); err != nil {
+		t.Fatal(err)
+	}
 	tw.Close()
 
 	key := bytes.Repeat([]byte{0x77}, 32)

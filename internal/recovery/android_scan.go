@@ -7,6 +7,7 @@ package recovery
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,7 @@ type androidBackupAlias = android.Backup
 type androidRecoverySource struct {
 	backup    *android.Backup
 	entryName string
+	index     int
 }
 
 // AndroidBackupInfo UI 友好的备份元数据
@@ -87,6 +89,11 @@ func (e *Engine) ScanAndroidBackup(
 	onProgress func(types.ScanProgress),
 	onFound func(*types.RecoveredFile),
 ) ([]*types.RecoveredFile, error) {
+	ctx, finish, err := e.beginScan(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
 	b, err := android.DialBackup(ctx, backupPath, password)
 	if err != nil {
 		return nil, err
@@ -113,7 +120,7 @@ func (e *Engine) ScanAndroidBackup(
 			return
 		}
 		files = append(files, rf)
-		e.cacheAndroidSource(rf.ID, androidRecoverySource{backup: b, entryName: ent.Name})
+		e.cacheAndroidSource(rf, androidRecoverySource{backup: b, entryName: ent.Name, index: count})
 		if onFound != nil {
 			onFound(rf)
 		}
@@ -143,10 +150,10 @@ func (e *Engine) ScanAndroidBackup(
 
 // shouldIncludeAndroidEntry 过滤"不是用户想恢复的"条目
 //   - 目录：跳过（前端展示为文件列表）
-//   - 符号链接：保留（RecoverFile 会落成 .symlink.txt）
+//   - 符号链接：不提取链接目标
 //   - "_meta" 等 backup 内部元数据文件：跳过（用户拿了也没用）
 func shouldIncludeAndroidEntry(e android.ABEntry) bool {
-	if e.IsDir {
+	if !e.IsRegular {
 		return false
 	}
 	if e.Name == "" {
@@ -194,27 +201,34 @@ func abEntryToRecoveredFile(e android.ABEntry, backupPath string, encrypted bool
 	}
 }
 
-func (e *Engine) cacheAndroidSource(id string, src androidRecoverySource) {
+func (e *Engine) cacheAndroidSource(file *types.RecoveredFile, src androidRecoverySource) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.androidSources == nil {
 		e.androidSources = make(map[string]androidRecoverySource)
 	}
-	e.androidSources[id] = src
+	if _, dup := e.androidSources[file.ID]; dup {
+		file.ID = fmt.Sprintf("android_entry_%d", src.index)
+	}
+	e.androidSources[file.ID] = src
+	e.results = append(e.results, file)
 }
 
-// recoverAndroidFile 从对应 Backup 流式提取这个 file。
-//
-// 性能注意：每个文件都要重扫一遍 tar 流（流式格式无随机访问）。
-// 大批量恢复时会被 batch 化（见 batchRecoverAndroidFiles）。
-func (e *Engine) recoverAndroidFile(file *types.RecoveredFile, outputPath string) error {
+func (e *Engine) streamAndroidFile(w *SafeWriter, file *types.RecoveredFile, out io.Writer) error {
 	e.mu.RLock()
 	src, ok := e.androidSources[file.ID]
 	e.mu.RUnlock()
 	if !ok {
 		return fmt.Errorf("android 恢复源已丢失 (ID=%s)", file.ID)
 	}
-	return src.backup.RecoverFile(context.Background(), src.entryName, outputPath)
+	if w.archive == nil {
+		stream, err := src.backup.OpenEntries(w.ctx)
+		if err != nil {
+			return err
+		}
+		w.archive = stream
+	}
+	return w.archive.WriteEntry(src.index, src.entryName, out)
 }
 
 // closeAndroidBackups 在 Engine.Shutdown 时清掉所有 backup 句柄（清密钥）
@@ -225,4 +239,11 @@ func (e *Engine) closeAndroidBackups() {
 		}
 	}
 	e.androidBackups = nil
+}
+
+func (w *SafeWriter) closeArchive() {
+	if w.archive != nil {
+		_ = w.archive.Close()
+		w.archive = nil
+	}
 }

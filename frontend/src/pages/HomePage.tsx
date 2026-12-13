@@ -10,6 +10,7 @@ import {
   KeyRound,
   Settings,
   ShieldCheck,
+  Sparkles,
   Disc,
   Layers,
   RefreshCw,
@@ -109,6 +110,7 @@ export interface HomePageProps {
   onOpenPermissionSettings: () => void
   onRestoreSession: () => void
   onDiscardSession: () => void
+  onOpenWish?: () => void
   onResumeScan: () => void
 }
 
@@ -133,6 +135,7 @@ export function HomePage({
   onRestoreSession,
   onDiscardSession,
   onResumeScan,
+  onOpenWish,
 }: HomePageProps) {
   const tk = getThemeTokens(resolvedTheme)
   const isEn = locale === 'en'
@@ -233,10 +236,16 @@ export function HomePage({
             <div style={{ fontSize: 11, color: tk.textSecondary, marginTop: 3 }}>
               {isEn
                 ? 'Zero writes to source disks · Drag .img/.raw/.dd/.vhd onto the window anytime to start scanning.'
-                : '源盘严格只读保护、零数据上传 · 可随时将 .img / .raw / .dd / .vhd 镜像拖入窗口立即扫描。'}
+                : '默认离线，源盘只读。可拖入镜像，或让存储助手先生成操作计划。'}
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            {onOpenWish && (
+              <button className="btn btn--primary" onClick={onOpenWish}>
+                <Sparkles size={15} />
+                {isEn ? 'Storage assistant' : '存储助手'}
+              </button>
+            )}
             <button
               onClick={onOpenImageFile}
               style={{
@@ -339,7 +348,7 @@ export function HomePage({
               <button className="btn btn--primary btn--sm" onClick={onRestoreSession}>
                 {isEn ? 'Restore List' : '恢复文件列表'}
               </button>
-              {pendingSession.carverResumeOffset > 0 && (
+              {!pendingSession.completed && pendingSession.carverResumeOffset > 0 && (
                 <button className="btn btn--sm" onClick={onResumeScan}>
                   {isEn ? 'Resume Scan' : '断点续扫'}
                 </button>

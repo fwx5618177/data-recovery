@@ -1,30 +1,25 @@
 package forensics
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"time"
 )
 
-// ChainOfCustody（保管链）—— 取证标准要求："每份证据从被收集到被分析的整个生命周期
-// 必须可追溯且不可否认"。本工具输出一个 manifest.json，含：
-//
-//   - 证据来源（原盘 / 镜像路径 + 大小 + sha256）
-//   - 操作员（os user 名）
-//   - 时间戳（采集开始 / 完成 UTC）
-//   - 工具版本 + OS / arch
-//   - 每个恢复出的文件：相对路径 + 大小 + sha256
-//   - **整个 manifest 的 sha256**（写在文件名里，让任何篡改都立即可见）
-//
-// 不实现真数字签名（需要 PKI 证书 + 法律资质）；提供"可验证的 hash chain"作为最低
-// 担保 — 第三方法务专家拿到 manifest 后能验证内容未被篡改。
+// Custody records hashes relative to the selected recovery directory.
+// Automatic exports use a private per-run subdirectory for the evidence files.
 type Custody struct {
 	ToolName       string        `json:"toolName"`
 	ToolVersion    string        `json:"toolVersion"`
@@ -36,8 +31,9 @@ type Custody struct {
 	SourceDevice   string        `json:"sourceDevice"`
 	SourceSize     int64         `json:"sourceSize,omitempty"`
 	SourceSHA256   string        `json:"sourceSHA256,omitempty"`
+	EvidenceDir    string        `json:"evidenceDir,omitempty"`
 	OutputFiles    []CustodyFile `json:"outputFiles"`
-	ManifestSHA256 string        `json:"manifestSHA256"` // 内容算完后自填
+	ManifestSHA256 string        `json:"manifestSHA256"`
 }
 
 type CustodyFile struct {
@@ -46,90 +42,154 @@ type CustodyFile struct {
 	SHA256 string `json:"sha256"`
 }
 
-// BuildAndWrite 扫描 outputDir 下所有文件 → 算 sha256 → 生成 custody.json + 自身 sha256
-//
-// 这是给"用户手动跑保管链工具"用的入口 —— 用户显式说"对这个目录里的所有东西算 hash"
-// 时是合理的。但**不要**给自动 post-recovery 流程用：用户的 outputDir 可能是 C:\
-// 之类的根目录，walk 整个盘会让磁盘 IO 持续几分钟到几小时（v2.8.21 用户报的
-// "恢复完成后磁盘还在被读"的真正成因）。
-// 自动 post-recovery 应该用 BuildAndWriteFromPaths（v2.8.30 加），只 hash 实际写盘的文件。
-func BuildAndWrite(outputDir string, c Custody) (string, error) {
-	if outputDir == "" {
-		return "", fmt.Errorf("outputDir 为空")
+// Never truncate previous evidence or follow a link in place of a new file.
+// A failed write, flush or close must reach the task owner.
+func writeExclusive(root *os.Root, name string, write func(io.Writer) error) error {
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
 	}
-	// 遍历 outputDir 收集所有 file
+	err = write(f)
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return fmt.Errorf("写入 %s 失败: %w", name, err)
+	}
+	return nil
+}
+
+func writeBytes(root *os.Root, name string, data []byte) error {
+	return writeExclusive(root, name, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+// Only hash regular files inside the selected root. Check the same open file
+// before and after reading to catch an edit while the digest is calculated.
+func hashFile(root *os.Root, rel string) (CustodyFile, error) {
+	var file CustodyFile
+	if !filepath.IsLocal(rel) {
+		return file, fmt.Errorf("文件位于恢复目录之外: %s", rel)
+	}
+	info, err := root.Lstat(rel)
+	if err != nil {
+		return file, err
+	}
+	if !info.Mode().IsRegular() {
+		return file, fmt.Errorf("无法为非普通文件建立保管链: %s", rel)
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return file, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return file, fmt.Errorf("打开文件时内容已替换: %s", rel)
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return file, err
+	}
+	after, err := f.Stat()
+	if err != nil {
+		return file, err
+	}
+	if !os.SameFile(info, after) || info.Size() != n || after.Size() != n || !after.ModTime().Equal(info.ModTime()) {
+		return file, fmt.Errorf("哈希计算期间文件发生变化: %s", rel)
+	}
+	return CustodyFile{Path: rel, Size: n, SHA256: hex.EncodeToString(h.Sum(nil))}, nil
+}
+
+// BuildAndWrite is the manual, explicitly requested directory walk.
+// Automated recovery must only read the files written by its own task.
+func BuildAndWrite(outputDir string, c Custody) (string, error) {
+	root, err := os.OpenRoot(outputDir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
 	var files []CustodyFile
-	err := filepath.Walk(outputDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() {
-			return nil
+	err = fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || path == "custody.json" {
+			return err
 		}
-		if filepath.Base(path) == "custody.json" {
-			return nil // 不把自己也算进去
+		f, err := hashFile(root, filepath.FromSlash(path))
+		if err != nil {
+			return err
 		}
-		h, hErr := sha256File(path)
-		if hErr != nil {
-			return nil // 个别文件失败不阻塞
-		}
-		rel, _ := filepath.Rel(outputDir, path)
-		files = append(files, CustodyFile{Path: rel, Size: info.Size(), SHA256: h})
+		files = append(files, f)
 		return nil
 	})
 	if err != nil {
 		return "", err
 	}
-	return writeCustodyManifest(outputDir, c, files)
+	_, err = writeManifest(root, c, files)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(outputDir, "custody.json"), nil
 }
 
-// BuildAndWriteFromPaths 用**显式提供的文件列表**算 SHA256 + 生成 custody.json。
-//
-// v2.8.30 加 —— 修 v2.8.21 用户报的"恢复完成后磁盘还在被读几十秒到几分钟"的真正成因：
-// 之前 post-recovery forensics 调 BuildAndWrite，里面 filepath.Walk 整个 outputDir。
-// 用户的 outputDir 经常是 C:\ 或者 D:\ 这种盘根目录 —— walk 整个盘 + 每个文件算
-// SHA256 是磁盘 IO 灾难。
-//
-// 现在：直接传当次恢复**真正写盘**的文件列表（recovery.records 里的 OutputPath），
-// 只算这些文件的 SHA256。1.2MB 一张图片 = 1 次 sha256，毫秒级完成。
-//
-// outputDir：仅用作 1) 写 custody.json 落地位置 2) 算 Path 相对路径基准；不再 walk 它。
-// absPaths：要算 SHA256 的绝对路径列表（一般来自 recovery.FileRecoveryRecord.OutputPath）。
-//
-//	nil / 空切片 → 生成的 manifest 不含 outputFiles，但其它元数据仍写盘。
-func BuildAndWriteFromPaths(outputDir string, c Custody, absPaths []string) (string, error) {
-	if outputDir == "" {
-		return "", fmt.Errorf("outputDir 为空")
-	}
-	files := make([]CustodyFile, 0, len(absPaths))
-	for _, p := range absPaths {
+func hashPaths(root *os.Root, paths []string) ([]CustodyFile, error) {
+	files := make([]CustodyFile, 0, len(paths))
+	for _, p := range paths {
 		if p == "" {
 			continue
 		}
-		info, statErr := os.Stat(p)
-		if statErr != nil || info.IsDir() {
+		rel, err := filepath.Rel(root.Name(), p)
+		if err != nil {
+			return nil, err
+		}
+		f, err := hashFile(root, rel)
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		h, hErr := sha256File(p)
-		if hErr != nil {
-			continue
+		if err != nil {
+			return nil, err
 		}
-		rel, _ := filepath.Rel(outputDir, p)
-		if rel == "" {
-			rel = filepath.Base(p)
-		}
-		files = append(files, CustodyFile{Path: rel, Size: info.Size(), SHA256: h})
+		files = append(files, f)
 	}
-	return writeCustodyManifest(outputDir, c, files)
+	return files, nil
 }
 
-// writeCustodyManifest 把已经算好 SHA256 的文件列表写成 custody.json。
-// 这是 BuildAndWrite / BuildAndWriteFromPaths 的公共尾段。
-func writeCustodyManifest(outputDir string, c Custody, files []CustodyFile) (string, error) {
-	c.OS = runtime.GOOS
-	c.Arch = runtime.GOARCH
+// BuildAndWriteFromPaths retains the manual tool's ability to skip already
+// deleted files. Automatic recovery uses strict mode to reject missing results.
+func BuildAndWriteFromPaths(outputDir string, c Custody, paths []string) (string, error) {
+	root, err := os.OpenRoot(outputDir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	files, err := hashPaths(root, paths)
+	if err != nil {
+		return "", err
+	}
+	if _, err := writeManifest(root, c, files); err != nil {
+		return "", err
+	}
+	return filepath.Join(outputDir, "custody.json"), nil
+}
+
+func manifestDigest(c Custody) (string, error) {
+	c.ManifestSHA256 = ""
+	data, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	hash := sha256.Sum256(data)
+	return hex.EncodeToString(hash[:]), nil
+}
+
+func writeManifest(root *os.Root, c Custody, files []CustodyFile) (Custody, error) {
+	c.OS, c.Arch = runtime.GOOS, runtime.GOARCH
 	if c.OperatorUser == "" {
-		if u := os.Getenv("USER"); u != "" {
-			c.OperatorUser = u
-		} else if u := os.Getenv("USERNAME"); u != "" {
-			c.OperatorUser = u
+		c.OperatorUser = os.Getenv("USER")
+		if c.OperatorUser == "" {
+			c.OperatorUser = os.Getenv("USERNAME")
 		}
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
@@ -138,143 +198,249 @@ func writeCustodyManifest(outputDir string, c Custody, files []CustodyFile) (str
 	if c.StartedAt.IsZero() {
 		c.StartedAt = c.CompletedAt
 	}
-
-	// 算 manifest 内容的 sha256（先把字段置空再算 → 避免循环依赖）
-	c.ManifestSHA256 = ""
-	tmp, _ := json.MarshalIndent(c, "", "  ")
-	sum := sha256.Sum256(tmp)
-	c.ManifestSHA256 = hex.EncodeToString(sum[:])
-
-	// 写最终文件（含 ManifestSHA256）
-	out, err := json.MarshalIndent(c, "", "  ")
+	digest, err := manifestDigest(c)
 	if err != nil {
-		return "", err
+		return c, err
 	}
-	if err := os.MkdirAll(outputDir, 0o755); err != nil {
-		return "", fmt.Errorf("创建 outputDir 失败: %w", err)
+	c.ManifestSHA256 = digest
+	data, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return c, err
 	}
-	dest := filepath.Join(outputDir, "custody.json")
-	if err := os.WriteFile(dest, out, 0o644); err != nil {
-		return "", err
+	if err := writeBytes(root, "custody.json", data); err != nil {
+		return c, err
 	}
-
-	// 同时写 binary plist 副本（对 macOS 工具链原生兼容）。
-	// 失败不阻塞 —— JSON 仍是 source-of-truth；plist 只是便利副本。
-	if _, plistErr := WriteCustodyPlist(outputDir, c); plistErr != nil {
-		// 静默：plist 是 nice-to-have，不应让 custody 流程失败
-		_ = plistErr
-	}
-
-	return dest, nil
+	return c, writePlist(root, c)
 }
 
-// BuildSignAndWrite 是 BuildAndWrite 的 B2B 级扩展：manifest 之上加 Ed25519
-// 数字签名 + RFC 3161 时间戳（默认 freetsa.org；失败回退 digicert / sectigo）。
-//
-// 输出文件：custody.signed.json —— 含 manifest 原字段 + signaturePublicKey +
-// signature + tsaResponseB64。
-//
-// 第三方验证流程：
-//  1. 拿到 custody.signed.json + 本工具发布的公钥（随 release 附）
-//  2. 用 VerifySignedCustody 或标准 Ed25519 工具验 signature
-//  3. 提取 tsaResponseB64 解 base64 → custody.tsr 文件
-//     → `openssl ts -reply -in custody.tsr -text` 查真实 TSA 时间戳
-//
-// 失败时（TSA 全挂）不 fatal：manifest 签名已完成，时间戳字段留空。
 func BuildSignAndWrite(outputDir string, c Custody) (string, error) {
-	// 先跑常规 manifest 流程（计算 hash 等）
 	if _, err := BuildAndWrite(outputDir, c); err != nil {
 		return "", err
 	}
 	return signExistingCustody(outputDir)
 }
 
-// BuildSignAndWriteFromPaths 同 BuildSignAndWrite 但只 hash 显式提供的文件，
-// 不 walk outputDir。v2.8.30 加 —— 给 post-recovery 自动流程用，防止 walk
-// 整个 C:\ / D:\ 引起的"恢复完成后磁盘 IO 持续几分钟"问题。
-func BuildSignAndWriteFromPaths(outputDir string, c Custody, absPaths []string) (string, error) {
-	if _, err := BuildAndWriteFromPaths(outputDir, c, absPaths); err != nil {
+func BuildSignAndWriteFromPaths(outputDir string, c Custody, paths []string) (string, error) {
+	if _, err := BuildAndWriteFromPaths(outputDir, c, paths); err != nil {
 		return "", err
 	}
 	return signExistingCustody(outputDir)
 }
 
-// signExistingCustody 在 outputDir 已经有 custody.json 的前提下，加 Ed25519 + TSA
-// 签名层 → 写 custody.signed.json。
 func signExistingCustody(outputDir string) (string, error) {
-	// 读刚写的 custody.json 再算一次（为了 outputFiles 准确）
-	raw, err := os.ReadFile(filepath.Join(outputDir, "custody.json"))
+	root, err := os.OpenRoot(outputDir)
 	if err != nil {
 		return "", err
 	}
-	var filled Custody
-	if err := json.Unmarshal(raw, &filled); err != nil {
-		return "", err
-	}
-	signed, err := SignCustody(filled, nil, nil)
+	defer root.Close()
+	c, err := readManifest(root)
 	if err != nil {
 		return "", err
+	}
+	if _, err := writeSigned(root, c, nil); err != nil {
+		return "", err
+	}
+	return filepath.Join(outputDir, "custody.signed.json"), nil
+}
+
+func writeSigned(root *os.Root, c Custody, tsa []string) (*SignedCustody, error) {
+	signed, err := SignCustody(c, nil, tsa)
+	if err != nil {
+		return nil, err
 	}
 	out, err := json.MarshalIndent(signed, "", "  ")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	dest := filepath.Join(outputDir, "custody.signed.json")
-	if err := os.WriteFile(dest, out, 0o644); err != nil {
-		return "", err
+	if err := VerifySignedCustody(out); err != nil {
+		return nil, err
 	}
-	return dest, nil
+	return signed, writeBytes(root, "custody.signed.json", out)
 }
 
-func sha256File(path string) (string, error) {
-	f, err := os.Open(path)
+// A recovery is local by default. The server receives a digest and a nonce
+// only if the operator explicitly requested an external timestamp.
+func timestampConfig() ([]string, error) {
+	endpoint := strings.TrimSpace(os.Getenv("DATA_RECOVERY_TSA_URL"))
+	if endpoint == "" {
+		return []string{}, nil
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" {
+		return nil, errors.New("DATA_RECOVERY_TSA_URL 需要不含身份凭据和查询参数的 HTTPS 地址")
+	}
+	return []string{endpoint}, nil
+}
+
+// WriteRecoveryEvidence reserves an exclusive directory per run. Keep both
+// roots open throughout, avoiding directory walks and path-based reopens.
+// Each expected file carries its original output path and write-time SHA-256.
+func WriteRecoveryEvidence(outputDir string, c Custody, expected []CustodyFile) (string, error) {
+	root, err := os.OpenRoot(outputDir)
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	defer root.Close()
+	return WriteEvidenceInRoot(root, c, expected)
 }
 
-// VerifyCustody 校验保管链：重算每个文件的 sha256 + 重算 manifest 的 sha256，
-// 任何不匹配返回 error 列表。
-func VerifyCustody(outputDir string) ([]error, error) {
-	manifestPath := filepath.Join(outputDir, "custody.json")
-	data, err := os.ReadFile(manifestPath)
+// WriteEvidenceInRoot keeps the same parent handle used to read the manifest.
+func WriteEvidenceInRoot(root *os.Root, c Custody, expected []CustodyFile) (string, error) {
+	outputDir := root.Name()
+	tsa, err := timestampConfig()
 	if err != nil {
-		return nil, fmt.Errorf("读 manifest: %w", err)
+		return "", err
 	}
-	var c Custody
-	if err := json.Unmarshal(data, &c); err != nil {
-		return nil, fmt.Errorf("解 manifest: %w", err)
-	}
-
-	// 校验 manifest 自身 hash
-	stored := c.ManifestSHA256
-	c.ManifestSHA256 = ""
-	tmp, _ := json.MarshalIndent(c, "", "  ")
-	calc := sha256.Sum256(tmp)
-	calcHex := hex.EncodeToString(calc[:])
-
-	var problems []error
-	if stored != calcHex {
-		problems = append(problems, fmt.Errorf("manifest 自身被篡改: stored=%s calc=%s", stored, calcHex))
-	}
-
-	// 校验每个文件
-	for _, f := range c.OutputFiles {
-		path := filepath.Join(outputDir, f.Path)
-		got, err := sha256File(path)
+	files := make([]CustodyFile, 0, len(expected))
+	seen := make(map[string]bool, len(expected))
+	for _, expectedFile := range expected {
+		rel, err := filepath.Rel(outputDir, expectedFile.Path)
 		if err != nil {
-			problems = append(problems, fmt.Errorf("文件 %s: %w", f.Path, err))
-			continue
+			return "", err
 		}
-		if got != f.SHA256 {
-			problems = append(problems, fmt.Errorf("文件 %s sha256 不匹配", f.Path))
+		if seen[rel] || len(expectedFile.SHA256) != 64 {
+			return "", fmt.Errorf("重复的文件路径或无效的 SHA-256: %s", rel)
+		}
+		seen[rel] = true
+		f, err := hashFile(root, rel)
+		if err != nil {
+			return "", err
+		}
+		if f.SHA256 != expectedFile.SHA256 {
+			return "", fmt.Errorf("文件与恢复时的 SHA-256 不一致: %s", rel)
+		}
+		files = append(files, f)
+	}
+	c.EvidenceDir = "evidence-" + time.Now().UTC().Format("20060102-150405-") + rand.Text()
+	if err := root.Mkdir(c.EvidenceDir, 0700); err != nil {
+		return "", err
+	}
+	dir, err := root.OpenRoot(c.EvidenceDir)
+	if err != nil {
+		return "", err
+	}
+	defer dir.Close()
+	path := filepath.Join(outputDir, c.EvidenceDir)
+	c, err = writeManifest(dir, c, files)
+	if err != nil {
+		return path, err
+	}
+	signed, err := writeSigned(dir, c, tsa)
+	if err != nil {
+		return path, err
+	}
+	if err := generateHTML(dir); err != nil {
+		return path, err
+	}
+	if err := bundleEvidence(dir); err != nil {
+		return path, err
+	}
+	if len(tsa) > 0 && signed.TSAResponseB64 == "" {
+		return path, errors.New("已生成本地签名包，未获取请求的外部时间戳")
+	}
+	return path, nil
+}
+
+func readManifest(root *os.Root) (Custody, error) {
+	var c Custody
+	data, err := root.ReadFile("custody.json")
+	if err != nil {
+		return c, err
+	}
+	if err := json.Unmarshal(data, &c); err != nil {
+		return c, err
+	}
+	digest, err := manifestDigest(c)
+	if err != nil {
+		return c, err
+	}
+	if digest != c.ManifestSHA256 {
+		return c, errors.New("保管链未通过 SHA-256 完整性校验")
+	}
+	return c, nil
+}
+
+// VerifyCustody verifies every listed file. Automatic evidence directories
+// must be signed and refer to their own name, never to an arbitrary path.
+func VerifyCustody(outputDir string) ([]error, error) {
+	path, err := filepath.Abs(outputDir)
+	if err != nil {
+		return nil, err
+	}
+	parent, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer parent.Close()
+	name, err := filepath.Rel(parent.Name(), path)
+	if err != nil {
+		return nil, err
+	}
+	v, err := VerifyDirectory(parent, name)
+	return v.Problems, err
+}
+
+type Verification struct {
+	Files             int
+	SignatureVerified bool
+	Problems          []error
+}
+
+// VerifyDirectory checks the selected direct child using its already opened
+// parent for recovered files. Never take a parent path from untrusted JSON.
+func VerifyDirectory(parent *os.Root, name string) (Verification, error) {
+	var v Verification
+	if !filepath.IsLocal(name) || filepath.Base(name) != name {
+		return v, errors.New("无效的取证目录名")
+	}
+	st, err := parent.Lstat(name)
+	if err != nil {
+		return v, err
+	}
+	if !st.IsDir() {
+		return v, errors.New("请选择包含 custody.json 的取证目录")
+	}
+	root, err := parent.OpenRoot(name)
+	if err != nil {
+		return v, err
+	}
+	defer root.Close()
+	info, err := root.Stat(".")
+	if err != nil || !os.SameFile(st, info) {
+		return v, errors.New("取证目录发生变化")
+	}
+	c, err := readManifest(root)
+	if err != nil {
+		return v, err
+	}
+	raw, err := root.ReadFile("custody.signed.json")
+	if err == nil {
+		if err := VerifySignedCustody(raw); err != nil {
+			return v, err
+		}
+		var signed SignedCustody
+		if err := json.Unmarshal(raw, &signed); err != nil || signed.ManifestSHA256 != c.ManifestSHA256 {
+			return v, errors.New("签名与保管链清单不一致")
+		}
+		v.SignatureVerified = true
+	} else if c.EvidenceDir != "" || !errors.Is(err, os.ErrNotExist) {
+		return v, err
+	}
+	files := root
+	if c.EvidenceDir != "" {
+		if !strings.HasPrefix(c.EvidenceDir, "evidence-") || name != c.EvidenceDir {
+			return v, errors.New("取证目录已改名，请还原后重试")
+		}
+		files = parent
+	}
+	v.Files = len(c.OutputFiles)
+	for _, record := range c.OutputFiles {
+		got, err := hashFile(files, record.Path)
+		if err != nil {
+			v.Problems = append(v.Problems, fmt.Errorf("文件 %s: %w", record.Path, err))
+		} else if got.SHA256 != record.SHA256 || got.Size != record.Size {
+			v.Problems = append(v.Problems, fmt.Errorf("文件 %s 的 SHA-256 或大小不匹配", record.Path))
 		}
 	}
-	return problems, nil
+	return v, nil
 }

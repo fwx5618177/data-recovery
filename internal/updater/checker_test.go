@@ -99,6 +99,7 @@ const mockedGitHubResponse = `{
   "prerelease": false,
   "draft": false,
   "assets": [
+    {"name":"disk-cli-v1.4.0-pc-amd64.zip"},
     {
       "name": "DataRecovery-windows-amd64.exe",
       "size": 12345678,
@@ -115,7 +116,10 @@ func TestCheckLatest_WithMockServer(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(mockedGitHubResponse))
+		if _, err := w.Write([]byte(mockedGitHubResponse)); err != nil {
+			t.Error(err)
+			return
+		}
 	}))
 	defer server.Close()
 
@@ -166,7 +170,10 @@ func TestCheckLatest_WithMockServer(t *testing.T) {
 
 func TestCheckLatest_SameVersion_NoUpdate(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(mockedGitHubResponse))
+		if _, err := w.Write([]byte(mockedGitHubResponse)); err != nil {
+			t.Error(err)
+			return
+		}
 	}))
 	defer server.Close()
 

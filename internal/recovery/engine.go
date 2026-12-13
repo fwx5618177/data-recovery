@@ -2,13 +2,8 @@ package recovery
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"os"
-	"path/filepath"
-	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -29,8 +24,16 @@ var logger = logging.L().With("component", "engine")
 
 // ScanCallbacks 扫描回调函数集合
 type ScanCallbacks struct {
-	OnProgress  func(types.ScanProgress)
-	OnFileFound func(*types.RecoveredFile)
+	// Called once after the engine has reserved its source and installed Stop.
+	OnRegistered func()
+	OnProgress   func(types.ScanProgress)
+	OnFileFound  func(*types.RecoveredFile)
+	// Optional callback on the open source before registration. Returning an
+	// error preserves the previous results, e.g. when a device was replaced.
+	OnSourceFingerprint func(string, error) error
+	// Only prepared after checking the saved source fingerprint.
+	resumeFiles  []*types.RecoveredFile
+	resumeOffset int64
 }
 
 // RecoverCallbacks 恢复回调函数集合
@@ -58,6 +61,7 @@ type FileRecoveryRecord struct {
 	SizeHuman   string            `json:"sizeHuman"`
 	State       FileRecoveryState `json:"state"`
 	OutputPath  string            `json:"outputPath,omitempty"`
+	SHA256      string            `json:"sha256,omitempty"`
 	Message     string            `json:"message,omitempty"`
 	DurationMs  int64             `json:"durationMs"`
 	CompletedAt time.Time         `json:"completedAt"`
@@ -65,14 +69,17 @@ type FileRecoveryRecord struct {
 
 // RecoveryResult 恢复操作的结果汇总。
 type RecoveryResult struct {
-	Succeeded     int                   `json:"success"`       // 完整恢复 + validator 判 valid
-	LowConfidence int                   `json:"lowConfidence"` // 走 _low_confidence/ 子目录（validator 判不完全可靠）
-	Partial       int                   `json:"partial"`       // 大小不完整恢复
-	Failed        int                   `json:"failed"`        // 写盘失败 / 读源盘出错
-	Skipped       int                   `json:"skipped"`       // validator 判 invalid → 拒绝交付
-	Duplicates    int                   `json:"duplicates"`    // 跨源 SHA-256 去重数量
-	Total         int                   `json:"total"`
-	Records       []*FileRecoveryRecord `json:"records"`
+	// ManifestSHA256 binds CLI retries to the exact bytes encoded by the engine.
+	ManifestSHA256 string                `json:"-"`
+	ManifestPath   string                `json:"manifestPath,omitempty"`
+	Succeeded      int                   `json:"success"`       // 完整恢复 + validator 判 valid
+	LowConfidence  int                   `json:"lowConfidence"` // 走 _low_confidence/ 子目录（validator 判不完全可靠）
+	Partial        int                   `json:"partial"`       // 大小不完整恢复
+	Failed         int                   `json:"failed"`        // 写盘失败 / 读源盘出错
+	Skipped        int                   `json:"skipped"`       // validator 判 invalid → 拒绝交付
+	Duplicates     int                   `json:"duplicates"`    // 跨源 SHA-256 去重数量
+	Total          int                   `json:"total"`
+	Records        []*FileRecoveryRecord `json:"records"`
 }
 
 type ntfsRecoverySource struct {
@@ -107,12 +114,14 @@ type extRecoverySource struct {
 type Engine struct {
 	mu sync.RWMutex
 
-	sigDB     *signature.SignatureDB
-	reader    disk.DiskReader
-	carverEng *carver.Engine
-	ntfsScn   *ntfs.Scanner
-	valid     *validator.Validator
-	writer    *SafeWriter
+	sigDB        *signature.SignatureDB
+	reader       disk.DiskReader
+	carverEng    *carver.Engine
+	ntfsScn      *ntfs.Scanner
+	valid        *validator.Validator
+	closed       bool
+	previewCount int
+	activeReads  sync.WaitGroup
 
 	// NTFS 扫描缓存，用于恢复阶段
 	ntfsSources map[string]ntfsRecoverySource
@@ -194,6 +203,7 @@ type Engine struct {
 	// 给 ValidateRecoveryTarget 用 —— 拿这个跟 outputDir 做跨盘校验，避免输出盘
 	// 跟源在同一物理盘。
 	localSourceDir string
+	localFiles     map[string]os.FileInfo
 }
 
 // NewEngine 创建新的恢复引擎实例
@@ -212,7 +222,7 @@ func (e *Engine) SetAPFSVEK(volumeUUID [16]byte, vek []byte) {
 	if e.apfsVEKs == nil {
 		e.apfsVEKs = make(map[[16]byte][]byte)
 	}
-	e.apfsVEKs[volumeUUID] = vek
+	e.apfsVEKs[volumeUUID] = append([]byte(nil), vek...)
 }
 
 func (e *Engine) getAPFSVEK(volumeUUID [16]byte) []byte {
@@ -299,23 +309,20 @@ func (e *Engine) ScanWithOptions(
 	callbacks ScanCallbacks,
 ) (*types.ScanResult, error) {
 	base := disk.NewReader(drivePath)
-	if err := base.Open(); err != nil {
+	if err := disk.OpenWithTimeout(base, 5*time.Second); err != nil {
 		return nil, fmt.Errorf("打开磁盘设备失败: %w", err)
 	}
 	// 包两层保护：
 	//   1. TimeoutReader: 单次 ReadAt 超时 8s → 把 driver 层 hang 当坏块
 	//   2. ResilientReader: 遇坏块按扇区切分重试 2 次，仍失败就 0 填充 + 记录
 	// 链路：Engine → ResilientReader → TimeoutReader → 平台 reader
-	reader := disk.NewResilientReader(disk.NewTimeoutReader(base, 0), int64(base.SectorSize()), 0)
+	reader := disk.NewTimeoutReader(base, 0)
 	defer func() {
 		if err := base.Close(); err != nil {
 			logger.Warn("关闭磁盘设备失败", "err", err)
 		}
 	}()
-	e.mu.Lock()
-	e.resilientReader = reader
-	e.mu.Unlock()
-	return e.ScanWithReaderOptions(reader, opts, callbacks)
+	return e.ScanWithReaderOptions(disk.NewResilientReader(reader, int64(base.SectorSize()), 0), opts, callbacks)
 }
 
 // ScanWithReader 与 Scan 相同，但 DiskReader 由调用方提供（已打开）。
@@ -353,54 +360,34 @@ func (e *Engine) ScanWithReaderOptions(
 		mode = types.ScanFull
 	}
 
-	// v2.8.25: 把"宣布扫描启动"的所有状态字段（scanning / scanDone / scanCancel /
-	// reader）放进同一个 mu 临界区原子初始化。这关掉了 v2.8.24 留下的 race：
-	//   - 之前 scanning=true 和 scanCancel 是两个独立 mu 段
-	//   - 用户在这两段之间点 stop → Stop 看到 done 非 nil 但 cancel 仍 nil
-	//   - Stop 走 <-done 但没人调过 cancel()，扫描会一路跑到自然结束
-	//   - 现象：偶发的"点停止没反应"——和用户报的 bug 一致
-	ctx, cancel := context.WithCancel(context.Background())
-	scanDone := make(chan struct{})
-
-	e.mu.Lock()
-	if e.scanning {
-		e.mu.Unlock()
-		cancel() // 不会启动了，立刻释放 ctx
-		return nil, fmt.Errorf("已有扫描任务正在进行中")
+	// Capture identity even without a checkpoint store. Sampling uses the
+	// original backing handle, before any zero fill by the resilient reader.
+	registered := reader
+	identity := disk.IdentityReader(reader)
+	if identity == nil && callbacks.OnSourceFingerprint != nil {
+		identity = reader
 	}
-	e.scanning = true
-	e.scanDone = scanDone
-	e.scanCancel = cancel
-	e.reader = reader
-	// v2.8.54: 新的磁盘扫描起来 → 清掉前一次的本地源标记，
-	// 避免上一轮 ADB pull 残留的 localSourceDir 污染 ValidateRecoveryTarget。
-	e.localSourceDir = ""
-	if cs, ok := reader.(cacheStatsProvider); ok {
-		e.cacheStatsReader = cs
-	} else {
-		e.cacheStatsReader = nil
+	if identity != nil {
+		fp, err := fingerprint(identity)
+		if callbacks.OnSourceFingerprint != nil {
+			if callbackErr := callbacks.OnSourceFingerprint(fp, err); callbackErr != nil {
+				return nil, callbackErr
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("无法核实扫描源身份: %w", err)
+		}
+		info, err := disk.OpenImageInfo(identity)
+		if err != nil {
+			return nil, err
+		}
+		registered = &verifiedSource{DiskReader: reader, fingerprint: fp, image: info}
 	}
-	e.results = nil
-	e.ntfsSources = make(map[string]ntfsRecoverySource)
-	e.exfatSources = make(map[string]exfatRecoverySource)
-	e.fatSources = make(map[string]fatRecoverySource)
-	e.extSources = make(map[string]extRecoverySource)
-	e.apfsSources = make(map[string]apfsRecoverySource)
-	e.hfsplusSources = make(map[string]hfsplusRecoverySource)
-	e.btrfsSources = make(map[string]btrfsRecoverySource)
-	e.mu.Unlock()
-
-	defer func() {
-		e.mu.Lock()
-		e.scanning = false
-		e.scanCancel = nil
-		// 不清 e.scanDone —— Stop 可能正在 select 等它，清掉会让等待变 nil-channel 永久阻塞。
-		// close 即可，e.scanDone 留着，下次扫描启动时覆盖。
-		e.mu.Unlock()
-		close(scanDone) // 信号：扫描 goroutine 已真正退出
-	}()
-
-	defer cancel()
+	ctx, finish, err := e.beginScan(callbacks.WithRegistration(context.Background()), registered)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
 
 	startTime := time.Now()
 
@@ -427,11 +414,13 @@ func (e *Engine) ScanWithReaderOptions(
 		if f == nil {
 			return
 		}
+		// The carver and validation pass may still annotate the original file.
+		snapshot := *f
 		e.mu.Lock()
-		e.results = append(e.results, f)
+		e.results = append(e.results, &snapshot)
 		e.mu.Unlock()
 		if callbacks.OnFileFound != nil {
-			callbacks.OnFileFound(f)
+			callbacks.OnFileFound(&snapshot)
 		}
 	}
 
@@ -453,6 +442,22 @@ func (e *Engine) ScanWithReaderOptions(
 	}
 
 	var allFiles []*types.RecoveredFile
+	// Only replay fully processed carving blocks. Filesystem enumeration runs
+	// again to reconstruct extent, inode and MFT caches from the source.
+	var replayed map[string]struct{}
+	startOffset := e.popResumeCarverOffset()
+	if callbacks.resumeOffset > 0 && callbacks.resumeOffset <= totalDiskBytes {
+		startOffset = callbacks.resumeOffset
+		replayed = make(map[string]struct{}, len(callbacks.resumeFiles))
+		for _, f := range callbacks.resumeFiles {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			replayed[f.ID] = struct{}{}
+			safeFound(f)
+			allFiles = append(allFiles, f)
+		}
+	}
 
 	// 根据模式执行不同的扫描策略
 	switch mode {
@@ -468,7 +473,7 @@ func (e *Engine) ScanWithReaderOptions(
 	case types.ScanDeep:
 		// 深度模式：仅深度扫描
 		logger.Info("扫描模式", "mode", "deep")
-		files, err := e.runCarverScan(ctx, reader, e.popResumeCarverOffset(), phaseRange(0, 95), safeFound)
+		files, err := e.runCarverScan(ctx, reader, startOffset, replayed, phaseRange(0, 95), safeFound)
 		if err != nil {
 			return nil, fmt.Errorf("深度扫描失败: %w", err)
 		}
@@ -557,33 +562,37 @@ func (e *Engine) ScanWithReaderOptions(
 		}
 
 		// 阶段2: 深度扫描 (默认 9-95% / forensic 78-95%)
-		carverFiles, err := e.runCarverScan(ctx, reader, e.popResumeCarverOffset(), phaseRange(budget.carverStart, budget.carverEnd), safeFound)
+		carverFiles, err := e.runCarverScan(ctx, reader, startOffset, replayed, phaseRange(budget.carverStart, budget.carverEnd), safeFound)
 		if err != nil {
-			logger.Warn("深度扫描失败", "err", err)
-		} else {
-			allFiles = append(allFiles, carverFiles...)
+			return nil, fmt.Errorf("深度扫描失败: %w", err)
 		}
-
-		// 检查是否已取消
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("扫描已取消")
-		}
-
-		// 阶段3: 验证所有文件 (95-100%)
-		e.validateAll(allFiles, reader, phaseRange(budget.validateStart, budget.validateEnd))
+		allFiles = append(allFiles, carverFiles...)
 
 	default:
 		return nil, fmt.Errorf("未知扫描模式: %s", mode)
 	}
 
-	// 对 quick/deep 模式也进行验证 (95-100%)
-	if mode != types.ScanFull {
-		e.validateAll(allFiles, reader, phaseRange(budget.validateStart, budget.validateEnd))
+	// All modes share validation. Stopping here preserves the completed
+	// carving prefix without publishing a false scan completion.
+	e.validateAll(ctx, allFiles, reader, phaseRange(budget.validateStart, budget.validateEnd))
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("扫描已取消: %w", err)
 	}
-
+	e.mu.Lock()
+	e.results = allFiles
+	e.mu.Unlock()
 	// 构建扫描结果
 	duration := time.Since(startTime).Seconds()
-	totalScanned, _ := reader.Size()
+	totalSize, _ := reader.Size()
+	e.mu.RLock()
+	carving := e.carverEng
+	e.mu.RUnlock()
+	var skipped, filled int64
+	var gaps []types.ScanGap
+	if carving != nil {
+		skipped, filled, gaps = carving.ReadFailures()
+	}
+	totalScanned := max(int64(0), totalSize-skipped-filled)
 
 	stats := make(map[string]int)
 	for _, f := range allFiles {
@@ -591,20 +600,25 @@ func (e *Engine) ScanWithReaderOptions(
 	}
 
 	result := &types.ScanResult{
-		Files:        allFiles,
-		Duration:     duration,
-		TotalScanned: totalScanned,
-		Stats:        stats,
+		Files:           allFiles,
+		Duration:        duration,
+		TotalScanned:    totalScanned,
+		SkippedBytes:    skipped,
+		ZeroFilledBytes: filled,
+		Gaps:            gaps,
+		Stats:           stats,
 	}
 
 	// 发送 100% 进度
 	safeProgress(types.ScanProgress{
-		Phase:        "complete",
-		Percent:      100.0,
-		TotalBytes:   totalScanned,
-		BytesScanned: totalScanned,
-		FilesFound:   len(allFiles),
-		Elapsed:      types.FormatDuration(duration),
+		Phase:           "complete",
+		Percent:         100.0,
+		TotalBytes:      totalSize,
+		SkippedBytes:    skipped,
+		ZeroFilledBytes: filled,
+		BytesScanned:    totalScanned,
+		FilesFound:      len(allFiles),
+		Elapsed:         types.FormatDuration(duration),
 	})
 
 	logger.Info("扫描完成", "duration_seconds", duration, "files", len(allFiles))
@@ -623,6 +637,7 @@ func (e *Engine) runCarverScan(
 	ctx context.Context,
 	reader disk.DiskReader,
 	startOffset int64,
+	replayed map[string]struct{},
 	onProgress func(types.ScanProgress),
 	onFound func(*types.RecoveredFile),
 ) ([]*types.RecoveredFile, error) {
@@ -637,7 +652,7 @@ func (e *Engine) runCarverScan(
 	if startOffset < 0 {
 		startOffset = 0
 	}
-	if startOffset >= totalSize {
+	if startOffset > totalSize || (startOffset == totalSize && replayed == nil) {
 		// 断点锚点已超过盘大小（扫描已完成？换盘了？）—— 从头重来
 		startOffset = 0
 	}
@@ -649,6 +664,12 @@ func (e *Engine) runCarverScan(
 	e.carverEng = carverEngine
 	e.carverStartOffset = startOffset
 	e.mu.Unlock()
+	if startOffset == totalSize && replayed != nil {
+		// Interrupted during validation after the final carving block.
+		onProgress(types.ScanProgress{Phase: "carving", Percent: 100, TotalBytes: totalSize,
+			BytesScanned: startOffset, FilesFound: len(replayed)})
+		return nil, nil
+	}
 
 	// 调用 carver.Scan —— onProgress 类型为 func(types.ScanProgress)
 	var files []*types.RecoveredFile
@@ -656,11 +677,25 @@ func (e *Engine) runCarverScan(
 
 	err = carverEngine.Scan(ctx, startOffset, totalSize,
 		func(p types.ScanProgress) {
-			// 直接透传 carver 的进度（调用者负责映射百分比）
+			// Carver measures its suffix. Report the full medium to the UI,
+			// but retain the speed and ETA measured from new reads only.
+			if replayed != nil {
+				p.Percent = (100*float64(startOffset) + p.Percent*float64(totalSize-startOffset)) / float64(totalSize)
+				p.BytesScanned += startOffset
+				p.TotalBytes = totalSize
+				filesMu.Lock()
+				p.FilesFound = len(replayed) + len(files)
+				filesMu.Unlock()
+			}
 			onProgress(p)
 		},
 		func(f *types.RecoveredFile) {
 			if f == nil {
+				return
+			}
+			// A ZIP may be found again via its end-of-central-directory
+			// record in the first uncommitted block after a restart.
+			if _, ok := replayed[f.ID]; ok {
 				return
 			}
 			filesMu.Lock()
@@ -684,6 +719,7 @@ func (e *Engine) runCarverScan(
 // 设置每个文件的 IsValid、Confidence、ValidationMsg，
 // 进度由调用者映射到 95-100%。
 func (e *Engine) validateAll(
+	ctx context.Context,
 	files []*types.RecoveredFile,
 	reader disk.DiskReader,
 	onProgress func(types.ScanProgress),
@@ -711,6 +747,9 @@ func (e *Engine) validateAll(
 	lastEmit := time.Now()
 
 	for i, file := range files {
+		if ctx.Err() != nil {
+			return
+		}
 		var result validator.Result
 		residentHandled := false
 
@@ -766,530 +805,6 @@ func (e *Engine) validateAll(
 	logger.Info("验证完成", "valid", validCount, "total", total)
 }
 
-// RecoverOptions 恢复选项，暴露给前端细粒度控制的开关。
-type RecoverOptions struct {
-	// AllowSameDisk=true 时跳过"恢复目录与源盘同一物理磁盘"的安全检查。
-	// 业界标准实践是拒绝同盘恢复（可能覆盖源扇区）。仅在用户显式勾选"我已了解风险"时才启用。
-	AllowSameDisk bool
-	// ArchiveByExifDate=true 时图片按 EXIF 拍摄日期分子目录（YYYY/MM/）。
-	// 用户找回 5 万张照片后最大需求是分类。
-	ArchiveByExifDate bool
-}
-
-// Recover 恢复选中的文件到输出目录
-//
-// 参数:
-//   - fileIDs:    要恢复的文件 ID 列表
-//   - outputDir:  输出目录路径
-//   - callbacks:  恢复回调函数集合
-func (e *Engine) Recover(
-	fileIDs []string,
-	outputDir string,
-	callbacks RecoverCallbacks,
-) (*RecoveryResult, error) {
-	return e.RecoverWithOptions(fileIDs, outputDir, RecoverOptions{}, callbacks)
-}
-
-// RecoverWithOptions 是 Recover 的扩展版本，接受 RecoverOptions。
-// 保留 Recover 兼容老调用点；新调用点优先走这个。
-func (e *Engine) RecoverWithOptions(
-	fileIDs []string,
-	outputDir string,
-	opts RecoverOptions,
-	callbacks RecoverCallbacks,
-) (*RecoveryResult, error) {
-	e.mu.Lock()
-	if e.recovering {
-		e.mu.Unlock()
-		return nil, fmt.Errorf("已有恢复任务正在进行中")
-	}
-	e.recovering = true
-	reader := e.reader
-	e.mu.Unlock()
-
-	defer func() {
-		e.mu.Lock()
-		e.recovering = false
-		e.recoverCancel = nil
-		e.mu.Unlock()
-	}()
-
-	if reader == nil {
-		return nil, fmt.Errorf("磁盘读取器未初始化，请先执行扫描")
-	}
-
-	devicePath := reader.DevicePath()
-	if devicePath == "" {
-		return nil, fmt.Errorf("恢复源磁盘路径为空，请重新扫描后再试")
-	}
-	if err := disk.ValidateRecoveryTarget(devicePath, outputDir); err != nil {
-		if opts.AllowSameDisk {
-			logger.Warn("用户已确认风险，跳过同盘安全检查",
-				"source", devicePath,
-				"output", outputDir,
-				"blocked_reason", err.Error())
-		} else {
-			return nil, err
-		}
-	}
-
-	// Scan() 结束时会关闭扫描阶段使用的 reader，因此恢复阶段需要重新打开一个新的 reader。
-	recoverReader := disk.NewReader(devicePath)
-	if err := recoverReader.Open(); err != nil {
-		return nil, fmt.Errorf("打开恢复源磁盘失败: %w", err)
-	}
-	defer func() {
-		if err := recoverReader.Close(); err != nil {
-			logger.Warn("关闭恢复阶段 reader 失败", "err", err)
-		}
-	}()
-
-	// 创建可取消的 context
-	ctx, cancel := context.WithCancel(context.Background())
-	e.mu.Lock()
-	e.recoverCancel = cancel
-	e.mu.Unlock()
-	defer cancel()
-
-	// 从 results 中找到对应 ID 的文件
-	e.mu.RLock()
-	idSet := make(map[string]bool, len(fileIDs))
-	for _, id := range fileIDs {
-		idSet[id] = true
-	}
-
-	var targetFiles []*types.RecoveredFile
-	for _, f := range e.results {
-		if idSet[f.ID] {
-			targetFiles = append(targetFiles, f)
-		}
-	}
-	e.mu.RUnlock()
-
-	if len(targetFiles) == 0 {
-		return nil, fmt.Errorf("未找到要恢复的文件 (请求 %d 个 ID)", len(fileIDs))
-	}
-
-	// 跨源去重优先级：NTFS 先于 carver 落地。
-	// 同一内容（SHA-256 一致）时保留带元数据（原路径/时间戳）的 NTFS 版本，
-	// 丢弃后到达的 carver 版本。
-	sort.SliceStable(targetFiles, func(i, j int) bool {
-		return ntfsFirstLess(targetFiles[i].Source, targetFiles[j].Source)
-	})
-
-	// 创建 SafeWriter
-	writer := NewSafeWriter(recoverReader, outputDir)
-	e.mu.Lock()
-	e.writer = writer
-	e.mu.Unlock()
-
-	// 恢复前即时验证：用于扫描过程中"立即恢复"场景，尽量拦截明显无效文件
-	recoverValidator := validator.NewValidator(recoverReader)
-
-	// 跨源 SHA-256 去重表：写入成功后登记；若后续文件命中同 hash 则跳过。
-	// 排序已保证 NTFS 先于 carver（ntfs_ 字典序在 carve_ 前），因此命中时丢弃的
-	// 一定是后来的、元数据更少的 carver 文件。
-	seenHashes := make(map[string]string) // sha256 -> 已保留的输出路径
-
-	total := len(targetFiles)
-	successCount := 0
-	partialCount := 0
-	failedCount := 0
-	skippedCount := 0 // validator 判 invalid 的被拒文件
-	lowConfCount := 0 // 走 _low_confidence/ 的被保留但标低可靠
-	duplicateCount := 0
-	bytesWritten := int64(0)
-	records := make([]*FileRecoveryRecord, 0, total)
-
-	appendRecord := func(file *types.RecoveredFile, state FileRecoveryState, outputPath, msg string, started time.Time) {
-		records = append(records, &FileRecoveryRecord{
-			FileID:      file.ID,
-			FileName:    file.FileName,
-			Category:    string(file.Category),
-			Size:        file.Size,
-			SizeHuman:   types.FormatSize(file.Size),
-			State:       state,
-			OutputPath:  outputPath,
-			Message:     msg,
-			DurationMs:  time.Since(started).Milliseconds(),
-			CompletedAt: time.Now(),
-		})
-	}
-
-	safeProgress := func(p types.RecoveryProgress) {
-		if callbacks.OnProgress != nil {
-			callbacks.OnProgress(p)
-		}
-	}
-
-	safeProgress(types.RecoveryProgress{
-		Current:      0,
-		Total:        total,
-		BytesWritten: 0,
-	})
-
-	// 设计决策 —— 恢复阶段严格单线程顺序写。
-	//
-	// 业界（R-Studio / ddrescue / DMDE）都是单线程写，原因：
-	//   1. disk IO 是瓶颈：HDD 并发 seek 会让吞吐暴跌（thrashing）
-	//   2. 写盘争用 reader：validator / sha256 也要读源盘，并发 + 共享 reader =
-	//      每次都要 seek 回去
-	//   3. 进度条语义清晰：N/Total 单调递增，用户不会看到"完成 3，跳 5"
-	//   4. 失败回溯：错误不需要跨 goroutine 传，records 有序
-	//
-	// 如未来要加并发，应该只并发 *不争用源 reader 的阶段* —— 比如 exif 解析、
-	// SHA-256 计算（基于已写好的目标文件），不并发 Write 本身。
-	for i, file := range targetFiles {
-		// 检查是否已取消
-		if ctx.Err() != nil {
-			// 把已经跑过的记录保存下来，便于用户看到取消时的状态
-			e.mu.Lock()
-			e.lastRecovery = records
-			e.mu.Unlock()
-			return nil, fmt.Errorf("恢复操作已取消")
-		}
-
-		started := time.Now()
-
-		// 对深度扫描来源文件做即时验证，避免导出明显不可用的数据片段。
-		// 这里走 ValidateDeep 做权威判定——用户真要落盘的每一个文件都值得 10-50ms 的真解码。
-		var jpegRepair *validator.RepairOutcome // 非 nil 表示走了 partial 修复路径
-		if file.Source == "carver" {
-			verify := recoverValidator.ValidateDeep(file)
-			file.IsValid = verify.IsValid
-			file.Confidence = verify.Confidence
-			file.ValidationMsg = verify.Message
-
-			if !verify.IsValid {
-				// **JPEG 兜底**：ValidateDeep 失败但是 jpg/jpeg → 跑 DeepRepair
-				// 链路（边界修复 / DHT 注入 / RST stitching / partial decode）。
-				// 70% 中段损坏的 JPEG 这条路能救出可识别图像。
-				// R-Studio 同款 "deep recovery" 哲学：宁要 X% 像素也不丢全图。
-				if file.Extension == "jpg" || file.Extension == "jpeg" {
-					out := recoverValidator.RepairJPEGFromOffset(file)
-					if out.Repaired {
-						jpegRepair = &out
-						file.IsValid = true
-						file.Confidence = out.Coverage * 0.5 // 修复版置信度 ≤ 0.5
-						file.ValidationMsg = out.HumanReadable
-						logger.Info("JPEG 部分修复成功", "file", file.FileName,
-							"strategy", out.Strategy, "coverage", out.Coverage)
-						// 不 continue — 走下面的写入路径，但用 jpegRepair.RepairedBytes
-					}
-				}
-				if jpegRepair == nil {
-					// validator 判 invalid 且无救 = 文件打不开 → "skipped" 而非 "failed"
-					skippedCount++
-					appendRecord(file, RecoveryStateSkipped, "", "校验失败: "+verify.Message, started)
-					logger.Info("跳过低可靠文件", "file", file.FileName, "reason", verify.Message)
-					safeProgress(types.RecoveryProgress{
-						Current:      successCount + partialCount + failedCount + skippedCount,
-						Total:        total,
-						CurrentFile:  file.FileName,
-						BytesWritten: bytesWritten,
-						Success:      successCount,
-						Partial:      partialCount,
-						Failed:       failedCount,
-					})
-					continue
-				}
-			}
-		}
-
-		// 生成输出路径（新版会按置信度/批次分目录；扩展名非法时返回错误直接跳过）
-		// 如果开了 ArchiveByExifDate + 是图片：preview 字节走 EXIF 解析 → 把 outputDir 改成 yyyy/MM 子目录
-		effectiveOutDir := outputDir
-		if opts.ArchiveByExifDate && string(file.Category) == "image" {
-			if sub := exifArchiveSubdir(e.reader, file); sub != "" {
-				effectiveOutDir = filepath.Join(outputDir, sub)
-			}
-		}
-		outputPath, pathErr := writer.GenerateOutputPath(file, effectiveOutDir)
-		if pathErr != nil {
-			skippedCount++
-			appendRecord(file, RecoveryStateSkipped, "", "生成输出路径失败: "+pathErr.Error(), started)
-			logger.Warn("跳过输出路径生成失败的文件", "file", file.FileName, "err", pathErr)
-			safeProgress(types.RecoveryProgress{
-				Current:      successCount + partialCount + failedCount,
-				Total:        total,
-				CurrentFile:  file.FileName,
-				BytesWritten: bytesWritten,
-				Success:      successCount,
-				Partial:      partialCount,
-				Failed:       failedCount,
-			})
-			continue
-		}
-
-		safeProgress(types.RecoveryProgress{
-			Current:      i,
-			Total:        total,
-			CurrentFile:  file.FileName,
-			BytesWritten: bytesWritten,
-			Success:      successCount,
-			Partial:      partialCount,
-			Failed:       failedCount,
-		})
-
-		// 执行写入 —— 根据来源选择写入方式
-		var writeErr error
-
-		switch file.Source {
-		case "ntfs":
-			writeErr = e.recoverNTFSFile(file, outputPath)
-		case "exfat":
-			writeErr = e.recoverEXFATFile(file, outputPath)
-		case "fat":
-			writeErr = e.recoverFATFile(file, outputPath)
-		case "ext":
-			writeErr = e.recoverEXTFile(file, outputPath)
-		case "apfs":
-			writeErr = e.recoverAPFSFile(file, outputPath)
-		case "hfsplus":
-			writeErr = e.recoverHFSPlusFile(file, outputPath)
-		case "btrfs":
-			writeErr = e.recoverBtrfsFile(file, outputPath)
-		case "smb", "nfs":
-			// NAS 来源（Batch 2）：走 NASRecoverySource 缓存里的 session 拷贝文件
-			writeErr = e.recoverNASFile(file, outputPath)
-		case "ios":
-			// iOS 备份来源（Batch 3）：未加密直接拷；加密走 class key → file key → AES-CBC
-			writeErr = e.recoverIOSFile(file, outputPath)
-		case "android":
-			// Android `.ab` 备份（Batch 4）：tar 流式提取（重扫流到目标 entry）
-			writeErr = e.recoverAndroidFile(file, outputPath)
-		case "adb-pull", "local-copy":
-			// v2.8.53: 已经在本地的文件（adb pull / 用户拖入目录）—— 简单 cp
-			// 从 OriginalPath 到 outputPath，不走 carver / 不查 disk offset。
-			writeErr = e.recoverLocalCopy(file, outputPath)
-		default:
-			// Carver 来源
-			if jpegRepair != nil {
-				// 走 JPEG 修复路径：写修复后的 bytes（不读原 offset）
-				writeErr = os.WriteFile(outputPath, jpegRepair.RepairedBytes, 0o644) // #nosec G306
-			} else {
-				// 直接偏移读取
-				writeErr = writer.WriteFile(file, outputPath)
-			}
-		}
-
-		// 写入成功后做跨源 SHA-256 去重：同 hash 已落地过则删掉当前副本
-		if writeErr == nil && file.SHA256 != "" {
-			if prevPath, dup := seenHashes[file.SHA256]; dup {
-				if rmErr := os.Remove(outputPath); rmErr != nil {
-					logger.Warn("删除重复文件失败", "path", outputPath, "err", rmErr)
-				}
-				duplicateCount++
-				appendRecord(file, RecoveryStateSkipped, "",
-					fmt.Sprintf("与已恢复文件内容重复 (SHA256=%s...)，已去重：保留 %s",
-						file.SHA256[:12], prevPath), started)
-				logger.Info("跨源去重", "file", file.FileName, "keep", prevPath)
-				safeProgress(types.RecoveryProgress{
-					Current:      successCount + partialCount + failedCount + duplicateCount,
-					Total:        total,
-					CurrentFile:  file.FileName,
-					BytesWritten: bytesWritten,
-					Success:      successCount,
-					Partial:      partialCount,
-					Failed:       failedCount,
-				})
-				continue
-			}
-			seenHashes[file.SHA256] = outputPath
-		}
-
-		var partialErr *PartialWriteError
-		switch {
-		case writeErr == nil:
-			// JPEG 修复路径：标 Partial 而不是 Success（用户/manifest 可见这是部分恢复）
-			if jpegRepair != nil {
-				partialCount++
-				bytesWritten += int64(len(jpegRepair.RepairedBytes))
-				appendRecord(file, RecoveryStatePartial, outputPath,
-					fmt.Sprintf("[JPEG 部分恢复 %.0f%% via %s] %s",
-						jpegRepair.Coverage*100, jpegRepair.Strategy, jpegRepair.HumanReadable),
-					started)
-				logger.Info("JPEG 部分恢复落盘", "file", file.FileName, "output", outputPath,
-					"strategy", jpegRepair.Strategy, "coverage", jpegRepair.Coverage)
-			} else {
-				successCount++
-				bytesWritten += file.Size
-				// 输出路径含 _low_confidence 子目录 = validator 标低可靠（走 writer.GenerateOutputPath 规则）
-				if strings.Contains(outputPath, "_low_confidence") {
-					lowConfCount++
-				}
-				appendRecord(file, RecoveryStateSuccess, outputPath, "", started)
-				logger.Info("恢复文件成功", "file", file.FileName, "output", outputPath)
-			}
-		case errors.As(writeErr, &partialErr):
-			// 严格模式：部分恢复视为失败，删除不完整输出，避免导出不可用文件
-			if rmErr := os.Remove(partialErr.OutputPath); rmErr != nil {
-				logger.Warn("清理部分恢复文件失败", "path", partialErr.OutputPath, "err", rmErr)
-			}
-			failedCount++
-			appendRecord(file, RecoveryStateFailed, "", fmt.Sprintf("部分恢复已清理: %s", partialErr.Error()), started)
-			logger.Warn("文件恢复失败(不完整，已清理)", "file", file.FileName, "err", partialErr)
-		default:
-			failedCount++
-			appendRecord(file, RecoveryStateFailed, "", writeErr.Error(), started)
-			logger.Warn("恢复文件失败", "file", file.FileName, "err", writeErr)
-		}
-
-		safeProgress(types.RecoveryProgress{
-			Current:      successCount + partialCount + failedCount + duplicateCount,
-			Total:        total,
-			CurrentFile:  file.FileName,
-			BytesWritten: bytesWritten,
-			Success:      successCount,
-			Partial:      partialCount,
-			Failed:       failedCount,
-		})
-	}
-
-	// 最终进度
-	safeProgress(types.RecoveryProgress{
-		Current:      total,
-		Total:        total,
-		BytesWritten: bytesWritten,
-		Success:      successCount,
-		Partial:      partialCount,
-		Failed:       failedCount,
-	})
-
-	// 缓存每文件记录，供 GetLastRecoveryResult / ExportRecoveryReport / RetryFailedRecovery 使用
-	e.mu.Lock()
-	e.lastRecovery = records
-	e.mu.Unlock()
-
-	// 写入 JSON manifest（机读元数据）。失败只记日志，不阻塞恢复流程。
-	if manifestPath, err := ExportManifestJSON(records, targetFiles, outputDir); err != nil {
-		logger.Warn("导出 manifest.json 失败", "err", err)
-	} else {
-		logger.Info("manifest 已导出", "path", manifestPath)
-	}
-
-	logger.Info("恢复完成",
-		"success", successCount,
-		"low_confidence", lowConfCount,
-		"partial", partialCount,
-		"failed", failedCount,
-		"skipped", skippedCount,
-		"duplicates", duplicateCount)
-	return &RecoveryResult{
-		Succeeded:     successCount,
-		LowConfidence: lowConfCount,
-		Partial:       partialCount,
-		Failed:        failedCount,
-		Skipped:       skippedCount,
-		Duplicates:    duplicateCount,
-		Total:         total,
-		Records:       records,
-	}, nil
-}
-
-// ReadFilePreview 返回指定 fileID 在源盘上的前 maxBytes 字节，供前端做图片缩略图/预览。
-//
-// 读取策略：
-//   - NTFS resident data：直接从 MFT 的内存拷贝里截取
-//   - NTFS 非 resident（有 DataRuns）：只读第一个 DataRun 的头部（预览够了，不跟随碎片）
-//   - Carver 来源：按 file.Offset 顺序读取
-//
-// maxBytes 会被夹到 [1KB, 8MB] 区间，避免前端误请求把整个多 GB 文件拉回来。
-func (e *Engine) ReadFilePreview(fileID string, maxBytes int) ([]byte, error) {
-	const (
-		minPreview = 1024
-		maxPreview = 8 * 1024 * 1024
-	)
-	if maxBytes <= 0 {
-		maxBytes = 1 << 20 // 默认 1MB，够大部分缩略图
-	}
-	if maxBytes < minPreview {
-		maxBytes = minPreview
-	}
-	if maxBytes > maxPreview {
-		maxBytes = maxPreview
-	}
-
-	e.mu.RLock()
-	var file *types.RecoveredFile
-	for _, f := range e.results {
-		if f != nil && f.ID == fileID {
-			file = f
-			break
-		}
-	}
-	var devicePath string
-	if e.reader != nil {
-		devicePath = e.reader.DevicePath()
-	}
-	source, hasNTFS := e.ntfsSources[fileID]
-	e.mu.RUnlock()
-
-	if file == nil {
-		return nil, fmt.Errorf("未找到文件 ID=%s（可能扫描已被清空）", fileID)
-	}
-
-	// NTFS resident：数据在 MFT 内存里，直接截取
-	if hasNTFS && source.Entry != nil && source.Entry.IsResident && len(source.Entry.ResidentData) > 0 {
-		data := source.Entry.ResidentData
-		if len(data) > maxBytes {
-			data = data[:maxBytes]
-		}
-		return append([]byte(nil), data...), nil
-	}
-
-	if devicePath == "" {
-		return nil, fmt.Errorf("源盘路径不可用，请重新扫描后再试")
-	}
-
-	// 为预览单独开一个 reader（Windows FILE_SHARE_READ 允许并发），避免与扫描/恢复 reader 相互阻塞。
-	// 关键：必须包 TimeoutReader —— 否则 bad sector 会让 Windows ReadFile 在 driver queue 里无限 hang，
-	// preview goroutine 永远不返回，前端表现为"卡死"。preview 走 fail-fast 策略（3s/read + 5s Open），
-	// 让用户看到明确"超时"而不是一张坏掉的图。
-	reader, err := openPreviewReader(devicePath)
-	if err != nil {
-		return nil, fmt.Errorf("打开源盘失败/超时: %w", err)
-	}
-	defer func() {
-		if err := reader.Close(); err != nil {
-			logger.Warn("关闭预览 reader 失败", "err", err)
-		}
-	}()
-
-	readSize := int64(maxBytes)
-	if file.Size > 0 && file.Size < readSize {
-		readSize = file.Size
-	}
-
-	// NTFS 非 resident：只读第一个 DataRun 的头部（预览不需要跟碎片）
-	if hasNTFS && source.Entry != nil && len(source.Entry.DataRuns) > 0 && source.Boot != nil {
-		firstRun := source.Entry.DataRuns[0]
-		if firstRun.Sparse {
-			return make([]byte, readSize), nil
-		}
-		bytesPerCluster := int64(source.Boot.BytesPerSector) * int64(source.Boot.SectorsPerCluster)
-		runOffset := source.PartitionOffset + firstRun.ClusterOffset*bytesPerCluster
-		runLen := firstRun.ClusterCount * bytesPerCluster
-		if readSize > runLen {
-			readSize = runLen
-		}
-		buf := make([]byte, readSize)
-		n, err := reader.ReadAt(buf, runOffset)
-		if err != nil && n == 0 {
-			return nil, fmt.Errorf("读取预览数据失败: %w", err)
-		}
-		return buf[:n], nil
-	}
-
-	// Carver 或兜底：从 file.Offset 顺序读
-	buf := make([]byte, readSize)
-	n, err := reader.ReadAt(buf, file.Offset)
-	if err != nil && n == 0 {
-		return nil, fmt.Errorf("读取预览数据失败: %w", err)
-	}
-	return buf[:n], nil
-}
-
 // GetLastRecoveryResult 返回最近一次恢复的每文件记录（按失败在前排序便于前端展示）。
 func (e *Engine) GetLastRecoveryResult() []*FileRecoveryRecord {
 	e.mu.RLock()
@@ -1338,71 +853,6 @@ func (e *Engine) SetLocalSource(dir string) {
 	e.localSourceDir = dir
 }
 
-// ValidateRecoveryTarget 在真实恢复开始前检查输出目录是否安全（不在源盘上）。
-//
-// v2.8.53 修：iOS / Android backup 扫描来源时之前会报"磁盘读取器未初始化"，
-// 因为 backup 扫描完根本没设 e.reader（reader 是给真磁盘 / .img 用的）。
-// v2.8.54 又修：ADB pull 后 enumerateLocalAsRecovered 用 source="adb-pull"
-// 灌文件，但 Engine 既无 reader 也无 backup → 落到 catch-all error 里，
-// 用户报"输出目录不可用"。现在 SetLocalSource 注册本地源，加第 4 分支。
-//
-// 按来源分支：
-//   - 磁盘 / .img: reader 非 nil → 拿 reader.DevicePath() 做跨盘校验
-//   - iOS backup:   iosSessions 非空 → 用 backup root 路径校验
-//   - Android backup: androidBackups 非空 → 用 backup 文件路径校验
-//   - 本地目录（ADB pull / 拖入）: localSourceDir 非空 → 用该目录校验
-//   - 都空 → 报"尚未执行扫描"
-func (e *Engine) ValidateRecoveryTarget(outputDir string) error {
-	if strings.TrimSpace(outputDir) == "" {
-		return fmt.Errorf("未指定输出目录")
-	}
-
-	e.mu.RLock()
-	reader := e.reader
-	iosSessions := e.iosSessions
-	androidBackups := e.androidBackups
-	localSourceDir := e.localSourceDir
-	e.mu.RUnlock()
-
-	// 1. 磁盘 / .img 扫描场景
-	if reader != nil {
-		devicePath := strings.TrimSpace(reader.DevicePath())
-		if devicePath == "" {
-			return fmt.Errorf("恢复源磁盘路径为空，请重新扫描后再试")
-		}
-		return disk.ValidateRecoveryTarget(devicePath, outputDir)
-	}
-
-	// 2. iOS backup 扫描场景：用 backup 根目录做跨盘校验
-	if len(iosSessions) > 0 && iosSessions[0] != nil && iosSessions[0].Backup != nil {
-		root := strings.TrimSpace(iosSessions[0].Backup.Root)
-		if root != "" {
-			return disk.ValidateRecoveryTarget(root, outputDir)
-		}
-	}
-
-	// 3. Android .ab backup 扫描场景：用 .ab 文件路径做跨盘校验
-	if len(androidBackups) > 0 && androidBackups[0] != nil {
-		p := strings.TrimSpace(androidBackups[0].Path)
-		if p != "" {
-			return disk.ValidateRecoveryTarget(p, outputDir)
-		}
-	}
-
-	// 4. v2.8.54: 本地目录（ADB pull / 拖入）—— 用源目录做跨盘校验
-	if localSourceDir != "" {
-		return disk.ValidateRecoveryTarget(localSourceDir, outputDir)
-	}
-
-	return fmt.Errorf("尚未执行扫描（无磁盘 / 无 backup / 无本地目录数据源）。请先执行扫描后再恢复")
-}
-
-// recoverNTFSFile 使用 NTFS MFT 数据恢复文件
-//
-// 从缓存的 NTFS 恢复源中按 ID 查找对应条目，
-// 然后使用 WriteNTFSFile 按 DataRuns 读取。若缓存缺失则直接失败，
-// 不再回退到按 Offset 的 WriteFile——因为碎片化文件的后续段在那里会被忽略。
-
 // BadSectors 返回本次扫描期间 ResilientReader 跳过的坏扇区清单
 // （没扫描过或 Scan 用自定义 reader 时返回 nil）。
 func (e *Engine) BadSectors() []disk.BadSector {
@@ -1436,7 +886,7 @@ func (e *Engine) popResumeCarverOffset() int64 {
 	return off
 }
 
-// CurrentCarverOffset 返回本次扫描 carver 当前读到的绝对磁盘偏移（断点续扫锚点）。
+// CurrentCarverOffset 返回本次扫描 carver 已执行完所有发现回调的连续区间结束偏移（断点续扫锚点）。
 // 扫描中每 5s 被 app.persistLoop 读取写入 session.json；用户下次打开可从此位置继续。
 // 未在 carver 阶段时返回 0。
 func (e *Engine) CurrentCarverOffset() int64 {
@@ -1447,7 +897,7 @@ func (e *Engine) CurrentCarverOffset() int64 {
 	if c == nil {
 		return 0
 	}
-	return start + c.BytesScanned()
+	return start + c.CommittedBytes()
 }
 
 // Stop 取消正在进行的扫描，并**同步等待**扫描 goroutine 真正退出。
@@ -1497,9 +947,9 @@ func (e *Engine) Stop() {
 	if cancel != nil {
 		logger.Info("正在取消扫描")
 		cancel()
-	}
-	if c, ok := reader.(disk.Canceller); ok {
-		_ = c.Cancel()
+		if c, ok := reader.(disk.Canceller); ok {
+			_ = c.Cancel()
+		}
 	}
 
 	// 同步等扫描 goroutine 真正退出 —— done close = ScanWithReaderOptions defer 跑完
@@ -1522,8 +972,8 @@ func (e *Engine) snapshotScanState() (context.CancelFunc, disk.DiskReader, chan 
 // StopRecovery 取消正在进行的恢复操作
 func (e *Engine) StopRecovery() {
 	e.mu.RLock()
+	defer e.mu.RUnlock()
 	cancel := e.recoverCancel
-	e.mu.RUnlock()
 
 	if cancel != nil {
 		logger.Info("正在取消恢复操作")
@@ -1558,40 +1008,19 @@ func (e *Engine) Results() *types.ScanResult {
 func (e *Engine) Shutdown() {
 	logger.Info("正在关闭引擎")
 
-	// 取消所有正在进行的操作
-	e.Stop()
+	e.mu.Lock()
+	e.closed = true
+	scanning := e.scanning
+	e.mu.Unlock()
+	if scanning {
+		e.Stop()
+	}
 	e.StopRecovery()
+	e.activeReads.Wait()
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
-
-	// 关闭磁盘读取器
-	if e.reader != nil {
-		if err := e.reader.Close(); err != nil {
-			logger.Warn("关闭磁盘读取器失败", "err", err)
-		}
-		e.reader = nil
-	}
-
-	// 清理引用
-	e.carverEng = nil
-	e.ntfsScn = nil
-	e.valid = nil
-	e.writer = nil
-	e.results = nil
-	e.cacheStatsReader = nil
-
-	// 所有文件系统 sources 释放（防止 Engine 复用时的内存泄漏）。
-	// 这些 map 持有 *MFTEntry / *Inode / *FSTreeFile 等较重的解析对象，
-	// 一次扫描可能积累几十万条；Shutdown 不清空 = 整个 process 生命期都驻留。
-	e.ntfsSources = nil
-	e.exfatSources = nil
-	e.fatSources = nil
-	e.extSources = nil
-	e.apfsSources = nil
-	e.hfsplusSources = nil
-	e.btrfsSources = nil
-
+	e.resetSourcesLocked()
 	// FileVault VEK 是用户密码解出的卷加密密钥 —— 必须显式置 nil，
 	// 否则即便 process exit 也可能在 swap / coredump 里泄露。
 	for k := range e.apfsVEKs {
@@ -1604,18 +1033,6 @@ func (e *Engine) Shutdown() {
 		delete(e.apfsVEKs, k)
 	}
 	e.apfsVEKs = nil
-
-	// 关闭所有 NAS 会话（Batch 2：SMB/NFS）
-	e.closeNASSessions()
-	e.nasSources = nil
-
-	// 关闭所有 iOS 备份会话（Batch 3；删临时明文 Manifest.db）
-	e.closeIOSSessions()
-	e.iosSources = nil
-
-	// 关闭所有 Android backup（Batch 4；清 master key 内存）
-	e.closeAndroidBackups()
-	e.androidSources = nil
 
 	logger.Info("引擎已关闭")
 }
@@ -1660,31 +1077,4 @@ func (e *Engine) EncryptedReaderCacheStats() (disk.CacheStats, bool) {
 		return disk.CacheStats{}, false
 	}
 	return e.cacheStatsReader.CacheStats(), true
-}
-
-// recoverLocalCopy 处理 source="adb-pull" / "local-copy" 等"文件已经在本地"
-// 的场景：从 file.OriginalPath cp 到 outputPath。
-//
-// v2.8.53: ADB pull 流程把手机文件拷到本地后，扫描结果是文件而不是 disk offset。
-// recovery 不走 carver / 不查 FS metadata，直接系统级 copy 即可。
-func (e *Engine) recoverLocalCopy(file *types.RecoveredFile, outputPath string) error {
-	if file == nil || file.OriginalPath == "" {
-		return fmt.Errorf("local-copy: 缺少 OriginalPath")
-	}
-	src, err := os.Open(file.OriginalPath) // #nosec G304 — 用户自己 ADB 拉到本地的文件
-	if err != nil {
-		return fmt.Errorf("打开本地源文件失败 %s: %w", file.OriginalPath, err)
-	}
-	defer src.Close()
-
-	dst, err := os.Create(outputPath) // #nosec G304 — 输出目录由调用方校验
-	if err != nil {
-		return fmt.Errorf("创建输出文件失败 %s: %w", outputPath, err)
-	}
-	defer dst.Close()
-
-	if _, err := io.Copy(dst, src); err != nil {
-		return fmt.Errorf("拷贝失败 %s → %s: %w", file.OriginalPath, outputPath, err)
-	}
-	return nil
 }

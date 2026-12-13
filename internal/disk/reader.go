@@ -1,9 +1,12 @@
 package disk
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"syscall"
 	"time"
 )
 
@@ -21,6 +24,17 @@ var ErrReaderCancelled = errors.New("reader 已取消")
 // IsCancelled 判断错误是否来自 reader Cancel —— 上层 retry / wrap 后想区分时用。
 func IsCancelled(err error) bool {
 	return err != nil && errors.Is(err, ErrReaderCancelled)
+}
+
+// IsReaderUnavailable identifies permanent reader failures. Retrying these
+// errors as bad sectors would turn a closed or cancelled device into zeros.
+func IsReaderUnavailable(err error) bool {
+	if err == nil {
+		return false
+	}
+	return IsCancelled(err) || errors.Is(err, os.ErrClosed) || errors.Is(err, io.ErrClosedPipe) ||
+		errors.Is(err, syscall.EBADF) || errors.Is(err, os.ErrPermission) || errors.Is(err, context.Canceled) ||
+		errors.Is(err, errReadQueueStalled) || deviceDisconnected(err)
 }
 
 // DiskReader 定义磁盘原始数据读取接口
@@ -58,9 +72,18 @@ type Canceller interface {
 //
 // 用途：启动时检测加密卷 / 枚举分区，避免一块 dirty U 盘卡住整个流程。
 func OpenWithTimeout(r DiskReader, timeout time.Duration) error {
-	done := make(chan error, 1)
+	done := make(chan error)
+	abandoned := make(chan struct{})
+	defer close(abandoned)
 	go func() {
-		done <- r.Open()
+		err := r.Open()
+		select {
+		case done <- err:
+		case <-abandoned:
+			if err == nil {
+				_ = r.Close()
+			}
+		}
 	}()
 	select {
 	case err := <-done:

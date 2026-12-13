@@ -2,7 +2,10 @@ package ntfs
 
 import (
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
+	"io"
+	"math"
 	"strings"
 	"time"
 
@@ -52,6 +55,12 @@ type USNRecord struct {
 	MinorVersion        uint16
 	FileReference       uint64 // MFT 编号 + sequence（低 48 位是编号，高 16 位 sequence）
 	ParentFileReference uint64
+	FileID128           [16]byte // V3 and V4 identifiers are opaque bytes.
+	ParentID128         [16]byte
+	RemainingExtents    uint32
+	Extents             []USNExtent
+	SourceInfo          uint32
+	SecurityID          uint32
 	Usn                 int64
 	TimeStamp           time.Time
 	Reason              uint32
@@ -59,7 +68,7 @@ type USNRecord struct {
 	FileName            string // UTF-16 解码后的文件名
 }
 
-// IsDeletion 该记录是否是"文件最终被删除"事件（CLOSE + DELETE 同时置位时是真删除）
+// IsDeletion reports the delete reason. A V4 record has no filename or time.
 func (r *USNRecord) IsDeletion() bool {
 	return r.Reason&UsnReasonFileDelete != 0
 }
@@ -72,89 +81,141 @@ func (r *USNRecord) IsRename() bool {
 
 // MFTEntryNumber 抽出 FileReference 的低 48 位（MFT entry 编号本身）
 func (r *USNRecord) MFTEntryNumber() int64 {
+	if r.MajorVersion >= 3 {
+		return -1
+	}
 	return int64(r.FileReference & 0x0000FFFFFFFFFFFF)
 }
 
-// ParseUSNJournal 解析整个 $UsnJrnl:$J 流的字节内容（可能很大；调用方分块读再 append
-// 也行，本函数支持 trailing 0 字节 — journal 头部 sparse 区是合法的，跳过即可）。
-//
-// 返回的记录按文件出现顺序。同一文件可能有多条事件（create / 修改 / close / delete）。
+type USNExtent struct{ Offset, Length int64 }
+
+type USNStats struct {
+	V2          int            `json:"v2"`
+	V3          int            `json:"v3"`
+	V4          int            `json:"v4"`
+	Extents     int            `json:"extents"`
+	Invalid     int            `json:"invalid"`
+	Unsupported map[uint16]int `json:"unsupported,omitempty"`
+}
+
+// ParseUSNJournal keeps the tolerant, in-order API used by the scanner.
 func ParseUSNJournal(data []byte) ([]USNRecord, error) {
 	var out []USNRecord
-	pos := 0
-	for pos < len(data) {
-		// journal 起始通常有大段 0（sparse 文件），跳过
-		if pos+4 > len(data) {
-			break
-		}
-		recLen := binary.LittleEndian.Uint32(data[pos : pos+4])
-		if recLen == 0 {
-			// 8 字节对齐找下一个非零
-			pos += 8
-			continue
-		}
-		if recLen < 0x3C || pos+int(recLen) > len(data) {
-			// 损坏 / 截断，停止本块
-			break
-		}
-		rec, err := parseUSNRecordV2(data[pos : pos+int(recLen)])
-		if err == nil {
-			out = append(out, *rec)
-		}
-		pos += int(recLen)
-	}
+	walkJournal(data, func(r USNRecord) { out = append(out, r) })
 	return out, nil
 }
 
-// parseUSNRecordV2 解一条 V2 record（V3/V4 用的少，本工具暂只解 V2）。
-func parseUSNRecordV2(rec []byte) (*USNRecord, error) {
-	if len(rec) < 0x3C {
-		return nil, fmt.Errorf("USN record 太短: %d", len(rec))
+// Skip unknown versions using only their common header. A record with a
+// damaged length cannot establish the next record's boundary, so stop there.
+func walkJournal(data []byte, visit func(USNRecord)) USNStats {
+	var stats USNStats
+	for len(data) >= 4 {
+		n := binary.LittleEndian.Uint32(data)
+		if n == 0 {
+			data = data[min(8, len(data)):]
+			continue
+		}
+		if n < 8 || uint64(n) > uint64(len(data)) {
+			stats.Invalid++
+			break
+		}
+		b := data[:n]
+		data = data[n:]
+		v := binary.LittleEndian.Uint16(b[4:])
+		if v < 2 || v > 4 {
+			if stats.Unsupported == nil {
+				stats.Unsupported = map[uint16]int{}
+			}
+			stats.Unsupported[v]++
+			continue
+		}
+		r := USNRecord{RecordLength: n, MajorVersion: v, MinorVersion: binary.LittleEndian.Uint16(b[6:])}
+		if !r.decode(b) {
+			stats.Invalid++
+			continue
+		}
+		switch v {
+		case 2:
+			stats.V2++
+		case 3:
+			stats.V3++
+		case 4:
+			stats.V4++
+			stats.Extents += len(r.Extents)
+		}
+		visit(r)
 	}
-	major := binary.LittleEndian.Uint16(rec[0x04:0x06])
-	if major != 2 {
-		// V3 record 长度从 0x40 起；本实现只关注 V2
-		return nil, fmt.Errorf("不支持 USN V%d", major)
-	}
-	r := &USNRecord{
-		RecordLength:        binary.LittleEndian.Uint32(rec[0x00:0x04]),
-		MajorVersion:        major,
-		MinorVersion:        binary.LittleEndian.Uint16(rec[0x06:0x08]),
-		FileReference:       binary.LittleEndian.Uint64(rec[0x08:0x10]),
-		ParentFileReference: binary.LittleEndian.Uint64(rec[0x10:0x18]),
-		Usn:                 int64(binary.LittleEndian.Uint64(rec[0x18:0x20])),
-		Reason:              binary.LittleEndian.Uint32(rec[0x28:0x2C]),
-		FileAttributes:      binary.LittleEndian.Uint32(rec[0x34:0x38]),
-	}
-	r.TimeStamp = filetimeToTimeUSN(int64(binary.LittleEndian.Uint64(rec[0x20:0x28])))
-
-	nameLen := binary.LittleEndian.Uint16(rec[0x38:0x3A])
-	nameOff := binary.LittleEndian.Uint16(rec[0x3A:0x3C])
-	if int(nameOff)+int(nameLen) > len(rec) {
-		return r, nil // name 越界，但其它字段仍有用
-	}
-	r.FileName = decodeUTF16LE(rec[nameOff : nameOff+nameLen])
-	return r, nil
+	return stats
 }
 
-// filetimeToTimeUSN Windows FILETIME (100ns since 1601-01-01) → time.Time
-func filetimeToTimeUSN(ft int64) time.Time {
-	if ft == 0 {
-		return time.Time{}
+// Layouts from winioctl.h. V2 and V3 share the same named-record tail,
+// starting at different positions after the two file IDs.
+func (r *USNRecord) decode(b []byte) bool {
+	u16, u32, u64 := binary.LittleEndian.Uint16, binary.LittleEndian.Uint32, binary.LittleEndian.Uint64
+	base := 24
+	if r.MajorVersion == 2 {
+		if len(b) < 60 {
+			return false
+		}
+		r.FileReference, r.ParentFileReference = u64(b[8:]), u64(b[16:])
+	} else {
+		if len(b) < 64 {
+			return false
+		}
+		copy(r.FileID128[:], b[8:24])
+		copy(r.ParentID128[:], b[24:40])
+		base = 40
 	}
-	// 1601-01-01 UTC 到 1970-01-01 UTC 是 11644473600 秒
-	const epochDelta = 116444736000000000 // 100ns 单位
-	ns := (ft - epochDelta) * 100
-	return time.Unix(0, ns).UTC()
+	r.Usn = int64(u64(b[base:]))
+	if r.MajorVersion == 4 {
+		r.Reason, r.SourceInfo = u32(b[48:]), u32(b[52:])
+		r.RemainingExtents = u32(b[56:])
+		count, stride := int(u16(b[60:])), int(u16(b[62:]))
+		if stride < 16 || count > (len(b)-64)/stride {
+			return false
+		}
+		r.Extents = make([]USNExtent, count)
+		for i := range r.Extents {
+			extent := b[64+i*stride:]
+			off, size := int64(u64(extent)), int64(u64(extent[8:]))
+			if off < 0 || size <= 0 || off > math.MaxInt64-size {
+				return false
+			}
+			r.Extents[i] = USNExtent{Offset: off, Length: size}
+		}
+		return true
+	}
+	if len(b) < base+36 {
+		return false
+	}
+	ft := u64(b[base+8:])
+	if ft > 0 {
+		// Convert seconds separately to avoid overflowing nanoseconds.
+		r.TimeStamp = time.Unix(int64(ft/10000000)-11644473600, int64(ft%10000000)*100).UTC()
+		if r.TimeStamp.Year() > 9999 {
+			return false
+		}
+	}
+	r.Reason, r.SourceInfo = u32(b[base+16:]), u32(b[base+20:])
+	r.SecurityID, r.FileAttributes = u32(b[base+24:]), u32(b[base+28:])
+	size, off := int(u16(b[base+32:])), int(u16(b[base+34:]))
+	if off < base+36 || off%2 != 0 || size%2 != 0 || off > len(b)-size {
+		return false
+	}
+	r.FileName = decodeUTF16LE(b[off : off+size])
+	return true
 }
 
 // DeletedFileEvent 是"找回的已删除文件名"事件，给上层友好展示。
 type DeletedFileEvent struct {
-	FileName   string    // 文件名（不含路径）
-	MFTEntry   int64     // 所在 MFT entry 编号（如果 entry 已被覆盖，提示给用户）
-	ParentMFT  int64     // 父目录 MFT entry
-	DeletedAt  time.Time // 删除时刻
-	WasRenamed bool      // 在删除前是否被重命名过（重命名前的原名要看更早的 RENAME_OLD_NAME 记录）
+	Version     uint16
+	FileID128   string    `json:"FileID128,omitempty"`
+	ParentID128 string    `json:"ParentID128,omitempty"`
+	FileName    string    // 文件名（不含路径）
+	MFTEntry    int64     // 所在 MFT entry 编号（如果 entry 已被覆盖，提示给用户）
+	ParentMFT   int64     // 父目录 MFT entry
+	DeletedAt   time.Time // 删除时刻
+	WasRenamed  bool      // 在删除前是否被重命名过（重命名前的原名要看更早的 RENAME_OLD_NAME 记录）
 }
 
 // FindUSNJournalEntry 在已经枚举过的 MFT entries 里找 $UsnJrnl 文件的主 entry。
@@ -169,8 +230,9 @@ func FindUSNJournalEntry(entries []*MFTEntry) *MFTEntry {
 		if e == nil || e.FileName != "$UsnJrnl" {
 			continue
 		}
-		// 父目录应是 $Extend；FullPath 重建后通常含 "/$Extend/$UsnJrnl"
-		if strings.Contains(e.FullPath, "$Extend") {
+		// ScanMFT omits system entries 0–23. The parent reference to
+		// $Extend (entry 11) survives even when the full path is missing.
+		if !e.IsDeleted && (e.ParentEntry == 11 || strings.Contains(e.FullPath, "$Extend")) {
 			return e
 		}
 	}
@@ -179,11 +241,8 @@ func FindUSNJournalEntry(entries []*MFTEntry) *MFTEntry {
 
 // ReadUSNJournalStream 读 $UsnJrnl 的 $J ADS 流字节内容。
 //
-// 简化实现：直接读 entry.AlternateStreams 里命名 "$J" 的那一条 + 走 DataRuns 拼出
-// 完整字节。不做 sparse 优化（journal 头部多半是 sparse 0；ParseUSNJournal 自己跳）。
-//
-// MaxBytes 参数限制读多少（默认 256MB；journal 可能上 GB，全读太慢）。
-// MaxBytes <= 0 时不限制。
+// Skip sparse runs. The limit and len(result) count actual journal
+// bytes inspected. A partial read returns its prefix AND the read error.
 func ReadUSNJournalStream(reader disk.DiskReader, boot *BootSector, entry *MFTEntry, maxBytes int64) ([]byte, error) {
 	if entry == nil {
 		return nil, fmt.Errorf("nil $UsnJrnl entry")
@@ -207,51 +266,59 @@ func ReadUSNJournalStream(reader disk.DiskReader, boot *BootSector, entry *MFTEn
 		maxBytes = 256 * 1024 * 1024
 	}
 
+	if jStream.IsResident {
+		return jStream.ResidentData[:min(int64(len(jStream.ResidentData)), maxBytes)], nil
+	}
 	clusterBytes := int64(boot.BytesPerSector) * int64(boot.SectorsPerCluster)
-	out := make([]byte, 0, 1024*1024)
-	var totalRead int64
-	chunk := make([]byte, 1*1024*1024)
+	if clusterBytes <= 0 || boot.MFTCluster < 0 || boot.MFTCluster > boot.MFTOffset/clusterBytes || jStream.Size < 0 {
+		return nil, fmt.Errorf("USN 物理位置无效")
+	}
+	base := boot.MFTOffset - boot.MFTCluster*clusterBytes
+	if jStream.Size > 0 && len(jStream.DataRuns) == 0 {
+		return nil, fmt.Errorf("$J 缺少数据运行")
+	}
+	// Leave real offsets unmodified while skipping unallocated leading clusters.
+	var out []byte
+	chunk := make([]byte, min(maxBytes, int64(1<<20)))
+	var logical int64
 	for _, dr := range jStream.DataRuns {
+		if int64(len(out)) >= maxBytes || (jStream.Size > 0 && logical >= jStream.Size) {
+			break
+		}
+		if dr.ClusterCount < 1 || dr.ClusterCount > (math.MaxInt64-logical)/clusterBytes {
+			return out, fmt.Errorf("USN 数据运行长度无效")
+		}
+		left := dr.ClusterCount * clusterBytes
+		if jStream.Size > 0 {
+			left = min(left, jStream.Size-logical)
+		}
+		logical += left
 		if dr.Sparse {
-			// sparse 段：在 journal 里就是大段 0；为了节省内存我们只填一段 0 做占位
-			// （ParseUSNJournal 会跳过 0 字节）
-			if totalRead >= maxBytes {
-				break
-			}
-			zeroLen := dr.ClusterCount * clusterBytes
-			if totalRead+zeroLen > maxBytes {
-				zeroLen = maxBytes - totalRead
-			}
-			out = append(out, make([]byte, zeroLen)...)
-			totalRead += zeroLen
 			continue
 		}
-		runStart := dr.ClusterOffset * clusterBytes
-		runLen := dr.ClusterCount * clusterBytes
-		readOff := runStart
-		left := runLen
-		for left > 0 {
-			if totalRead >= maxBytes {
-				return out, nil
-			}
-			w := int64(len(chunk))
-			if w > left {
-				w = left
-			}
-			if w > maxBytes-totalRead {
-				w = maxBytes - totalRead
-			}
+		if dr.ClusterOffset < 0 || dr.ClusterOffset > (math.MaxInt64-base-left)/clusterBytes {
+			return out, fmt.Errorf("USN 数据运行超出范围")
+		}
+		readOff := base + dr.ClusterOffset*clusterBytes
+		for left > 0 && int64(len(out)) < maxBytes {
+			w := min(left, int64(len(chunk)), maxBytes-int64(len(out)))
 			n, err := reader.ReadAt(chunk[:w], readOff)
-			if n > 0 {
-				out = append(out, chunk[:n]...)
-				totalRead += int64(n)
+			if n < 0 || int64(n) > w {
+				return out, fmt.Errorf("USN 读取长度无效")
 			}
-			if err != nil && n == 0 {
-				return out, nil // 容错：截断也返回已读部分
+			out = append(out, chunk[:n]...)
+			if err != nil && !(err == io.EOF && int64(n) == w) {
+				return out, fmt.Errorf("USN 读取偏移 %d: %w", readOff, err)
+			}
+			if int64(n) != w {
+				return out, io.ErrUnexpectedEOF
 			}
 			readOff += int64(n)
 			left -= int64(n)
 		}
+	}
+	if int64(len(out)) < maxBytes && logical < jStream.Size {
+		return out, io.ErrUnexpectedEOF
 	}
 	return out, nil
 }
@@ -271,41 +338,53 @@ func ScanDeletedFileNames(reader disk.DiskReader, boot *BootSector, entries []*M
 	if err != nil || len(data) == 0 {
 		return nil, err
 	}
-	records, err := ParseUSNJournal(data)
-	if err != nil {
-		return nil, err
-	}
-	return ExtractDeletedFiles(records), nil
+	events, _ := DeletedEvents(data)
+	return events, nil
 }
 
-// ExtractDeletedFiles 从一组 USN records 里挑出"删除事件"，按文件名去重保留最早一次删除。
-//
-// 用户角度：恢复出来一堆无名 carved 文件，再配上这个清单 ——
-// "你电脑上 3 月 15 日删过这些文件：IMG_3492.HEIC / 报销单.pdf / ..."，
-// 用户能据此判断哪些 carved 文件可能对应它想要的。
+// DeletedEvents keeps only matching names, avoiding a second, full journal
+// allocation on large volumes. V4 entries contribute extent counts only.
+func DeletedEvents(data []byte) ([]DeletedFileEvent, USNStats) {
+	collector := deletionCollector{seen: map[string]bool{}}
+	stats := walkJournal(data, collector.add)
+	return collector.events, stats
+}
+
 func ExtractDeletedFiles(records []USNRecord) []DeletedFileEvent {
-	seen := make(map[string]bool)
-	var out []DeletedFileEvent
+	collector := deletionCollector{seen: map[string]bool{}}
 	for _, r := range records {
-		if !r.IsDeletion() {
-			continue
-		}
-		if r.FileName == "" {
-			continue
-		}
-		key := fmt.Sprintf("%d|%s", r.MFTEntryNumber(), r.FileName)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		// "之前是否被重命名过" — 这里仅看本 record；完整推断需要扫整个 journal 的 RENAME 链
-		out = append(out, DeletedFileEvent{
-			FileName:   r.FileName,
-			MFTEntry:   r.MFTEntryNumber(),
-			ParentMFT:  int64(r.ParentFileReference & 0x0000FFFFFFFFFFFF),
-			DeletedAt:  r.TimeStamp,
-			WasRenamed: r.IsRename(),
-		})
+		collector.add(r)
 	}
-	return out
+	return collector.events
+}
+
+type deletionCollector struct {
+	events []DeletedFileEvent
+	seen   map[string]bool
+}
+
+func (d *deletionCollector) add(r USNRecord) {
+	if !r.IsDeletion() || r.FileName == "" || r.MajorVersion >= 4 {
+		return
+	}
+	event := DeletedFileEvent{
+		Version:    r.MajorVersion,
+		FileName:   r.FileName,
+		MFTEntry:   r.MFTEntryNumber(),
+		ParentMFT:  int64(r.ParentFileReference & 0x0000FFFFFFFFFFFF),
+		DeletedAt:  r.TimeStamp,
+		WasRenamed: r.IsRename(),
+	}
+	key := fmt.Sprintf("2/%d/%s", r.FileReference, r.FileName)
+	if r.MajorVersion == 3 {
+		event.ParentMFT = -1
+		event.FileID128 = hex.EncodeToString(r.FileID128[:])
+		event.ParentID128 = hex.EncodeToString(r.ParentID128[:])
+		key = "3/" + event.FileID128 + "/" + r.FileName
+	}
+	if d.seen[key] {
+		return
+	}
+	d.seen[key] = true
+	d.events = append(d.events, event)
 }

@@ -90,7 +90,9 @@ func TestWriteTimelineMACTime(t *testing.T) {
 		{Time: tm, Action: "modified", FileName: "x.txt", Size: 99},
 	}
 	var buf bytes.Buffer
-	WriteTimelineMACTime(&buf, events)
+	if err := WriteTimelineMACTime(&buf, events); err != nil {
+		t.Fatal(err)
+	}
 	out := buf.String()
 	if !strings.Contains(out, "2024-01-15T14:30:00Z|99|m..|") {
 		t.Errorf("mactime 格式不对: %q", out)

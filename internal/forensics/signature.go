@@ -1,34 +1,8 @@
 package forensics
 
-// B2B 级取证签名链 —— Ed25519 + RFC 3161 时间戳。
-//
-// 设计背景：现有 ChainOfCustody 给 manifest 计算 sha256，但没有数字签名。
-// 没签名意味着"任何人拿到 manifest 都能修改"—— 第三方法务专家没法区分
-// "这份 manifest 是工具生成的" 和 "某个嫌疑人自己编的"。
-//
-// ETSI / RFC 4998 / eIDAS 要求的合规证据链：
-//   1. 证据内容哈希 (已有 —— ManifestSHA256)
-//   2. 数字签名 (本文件新增 —— Ed25519)
-//   3. 可信时间戳 (本文件新增 —— RFC 3161 TSA token)
-//
-// 三者组合 → 法务可以证明：
-//   "这份证据 X 在时间 T 之前已经存在，由持有私钥 K 的实体（我司）生成"
-//
-// 私钥管理策略：
-//   - 软件首次启动在 $CONFIG_DIR/keys/ 生成 ed25519 key pair（仅本机用）
-//   - 公钥随取证报告导出 → 第三方可独立验证 manifest 未被篡改
-//   - 商用场景应改用 HSM 或云 KMS 签名服务（此实现是自签示范；生产要换）
-//
-// 时间戳策略：
-//   - 优先用 freetsa.org（社区免费 TSA，证书由 CAcert / ISRG 背书）
-//   - 失败回退到 digicert（商用，高可用）
-//   - 失败则只保存签名（仍有法律弱效力）
-//
-// 为什么不内置 TSA 响应校验：
-//   RFC 3161 TST 是 CMS 签名结构，校验需要完整 X.509 链路 + TSA 根证书库。
-//   我们保存原始 TSR+TSP 二进制 → 用户用标准工具校验（openssl ts -verify / 专业取证软件）。
-//   这降低我们代码攻击面 + 不需要维护根证书库。
-
+// A locally signed manifest may carry a detached RFC 3161 response.
+// The request path checks status, nonce and imprint. Use the bundle verifier
+// and independently trusted certificates to validate the TSA signature.
 import (
 	"bytes"
 	"crypto/ed25519"
@@ -36,9 +10,9 @@ import (
 	"crypto/sha256"
 	"encoding/asn1"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -50,9 +24,9 @@ import (
 
 // DefaultTSAURLs 公共 RFC 3161 TSA 服务（按可用性排序）
 var DefaultTSAURLs = []string{
-	"https://freetsa.org/tsr",       // 免费，CAcert 背书
-	"http://timestamp.digicert.com", // 商用，高可用（Authenticode 代码签名同 TSA）
-	"http://timestamp.sectigo.com",  // 商用替代
+	"https://freetsa.org/tsr",        // 免费，CAcert 背书
+	"https://timestamp.digicert.com", // 商用，高可用（Authenticode 代码签名同 TSA）
+	"https://timestamp.sectigo.com",  // 商用替代
 }
 
 // SignedCustody 扩展 Custody，加签名 + 时间戳字段
@@ -93,8 +67,14 @@ func EnsureKeyPair(keysDir string) (ed25519.PublicKey, ed25519.PrivateKey, error
 	if err != nil {
 		return nil, nil, err
 	}
-	// 已存在 → 直接读
-	if pkBytes, err := os.ReadFile(privPath); err == nil {
+	// Read and create through the same confined directory. Never truncate an
+	// existing key, including when another process wins first-time creation.
+	root, err := os.OpenRoot(filepath.Dir(privPath))
+	if err != nil {
+		return nil, nil, err
+	}
+	defer root.Close()
+	if pkBytes, err := root.ReadFile(filepath.Base(privPath)); err == nil {
 		block, _ := pem.Decode(pkBytes)
 		if block == nil {
 			return nil, nil, fmt.Errorf("私钥 PEM 格式损坏: %s", privPath)
@@ -103,8 +83,13 @@ func EnsureKeyPair(keysDir string) (ed25519.PublicKey, ed25519.PrivateKey, error
 		if len(priv) != ed25519.PrivateKeySize {
 			return nil, nil, fmt.Errorf("私钥长度不对: got %d want %d", len(priv), ed25519.PrivateKeySize)
 		}
+		if !bytes.Equal(ed25519.NewKeyFromSeed(priv.Seed()), priv) {
+			return nil, nil, errors.New("本机取证私钥不一致")
+		}
 		pub := priv.Public().(ed25519.PublicKey)
 		return pub, priv, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, nil, err
 	}
 
 	// 生成新的
@@ -114,10 +99,10 @@ func EnsureKeyPair(keysDir string) (ed25519.PublicKey, ed25519.PrivateKey, error
 	}
 	privPem := pem.EncodeToMemory(&pem.Block{Type: "ED25519 PRIVATE KEY", Bytes: priv})
 	pubPem := pem.EncodeToMemory(&pem.Block{Type: "ED25519 PUBLIC KEY", Bytes: pub})
-	if err := os.WriteFile(privPath, privPem, 0o600); err != nil {
+	if err := writeBytes(root, filepath.Base(privPath), privPem); err != nil {
 		return nil, nil, fmt.Errorf("写入私钥失败: %w", err)
 	}
-	if err := os.WriteFile(pubPath, pubPem, 0o644); err != nil {
+	if err := writeBytes(root, filepath.Base(pubPath), pubPem); err != nil {
 		return nil, nil, fmt.Errorf("写入公钥失败: %w", err)
 	}
 	return pub, priv, nil
@@ -166,20 +151,15 @@ func signCustodyCanonical(c Custody, signer Signer, tsaURLs []string) (*SignedCu
 		return nil, fmt.Errorf("读公钥: %w", err)
 	}
 
-	// 清空签名相关字段后做 manifest hash
-	base := c
-	base.ManifestSHA256 = ""
-	manifestBytes, err := json.MarshalIndent(base, "", "  ")
+	c.ManifestSHA256, err = manifestDigest(c)
 	if err != nil {
-		return nil, fmt.Errorf("marshal manifest: %w", err)
+		return nil, err
 	}
-	sum := sha256.Sum256(manifestBytes)
-	c.ManifestSHA256 = hex.EncodeToString(sum[:])
 
 	signed := SignedCustody{Custody: c}
 	signed.SignaturePublicKey = base64.StdEncoding.EncodeToString(pub)
 	signed.SignatureScheme = signer.Scheme()
-	signBytes, err := json.MarshalIndent(signed, "", "  ")
+	signBytes, err := signedPayload(signed)
 	if err != nil {
 		return nil, fmt.Errorf("marshal for sign: %w", err)
 	}
@@ -203,6 +183,14 @@ func signCustodyCanonical(c Custody, signer Signer, tsaURLs []string) (*SignedCu
 	return &signed, nil
 }
 
+func signedPayload(s SignedCustody) ([]byte, error) {
+	s.Signature = ""
+	s.TSAURL = ""
+	s.TSAResponseB64 = ""
+	s.TSATimestamp = time.Time{}
+	return json.MarshalIndent(s, "", "  ")
+}
+
 // VerifySignedCustody 验证签名（不校验 TSA 响应 —— 让用户用 openssl ts -verify）
 func VerifySignedCustody(data []byte) error {
 	var signed SignedCustody
@@ -217,13 +205,10 @@ func VerifySignedCustody(data []byte) error {
 	if err != nil || len(sig) != ed25519.SignatureSize {
 		return fmt.Errorf("签名解码失败")
 	}
-	// 清空签名/TSA 字段重 marshal 对齐 SignCustody 流程
-	signCopy := signed
-	signCopy.Signature = ""
-	signCopy.TSAURL = ""
-	signCopy.TSAResponseB64 = ""
-	signCopy.TSATimestamp = time.Time{}
-	canonical, err := json.MarshalIndent(signCopy, "", "  ")
+	if digest, err := manifestDigest(signed.Custody); err != nil || digest != signed.ManifestSHA256 {
+		return errors.New("清单摘要错误")
+	}
+	canonical, err := signedPayload(signed)
 	if err != nil {
 		return fmt.Errorf("marshal for verify: %w", err)
 	}
@@ -241,8 +226,8 @@ func VerifySignedCustody(data []byte) error {
 type timeStampReq struct {
 	Version        int
 	MessageImprint messageImprint
-	// 可选字段省略：reqPolicy / nonce / certReq / extensions
-	Nonce *big.Int `asn1:"optional"`
+	Nonce          *big.Int `asn1:"optional"`
+	CertReq        bool     `asn1:"optional"`
 }
 
 type messageImprint struct {
@@ -272,7 +257,10 @@ func requestTimestampWithFallback(content []byte, tsaURLs []string) ([]byte, str
 }
 
 func requestTimestamp(digest []byte, tsaURL string) ([]byte, time.Time, error) {
-	nonce, _ := rand.Int(rand.Reader, big.NewInt(1<<62))
+	nonce, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return nil, time.Time{}, err
+	}
 	req := timeStampReq{
 		Version: 1,
 		MessageImprint: messageImprint{
@@ -282,14 +270,16 @@ func requestTimestamp(digest []byte, tsaURL string) ([]byte, time.Time, error) {
 			},
 			HashedMessage: digest,
 		},
-		Nonce: nonce,
+		Nonce: nonce, CertReq: true,
 	}
 	reqDER, err := asn1.Marshal(req)
 	if err != nil {
 		return nil, time.Time{}, fmt.Errorf("ASN.1 marshal TSR: %w", err)
 	}
 
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
 	httpReq, err := http.NewRequest("POST", tsaURL, bytes.NewReader(reqDER))
 	if err != nil {
 		return nil, time.Time{}, fmt.Errorf("new http req: %w", err)
@@ -305,13 +295,60 @@ func requestTimestamp(digest []byte, tsaURL string) ([]byte, time.Time, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, time.Time{}, fmt.Errorf("TSA %s 返回 %d", tsaURL, resp.StatusCode)
 	}
-	body, err := io.ReadAll(resp.Body)
+	const maxResponse = 1 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil {
 		return nil, time.Time{}, fmt.Errorf("读 TSA resp: %w", err)
 	}
+	if len(body) > maxResponse {
+		return nil, time.Time{}, errors.New("TSA 响应过大")
+	}
+	stamp, err := timestampInfo(body, digest, nonce)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	return body, stamp, nil
+}
 
-	// 简化：不解析 CMS TST，只用响应到达时间近似时间戳。
-	// 精确时间解析需要 CMS SignerInfo 展开 + TSTInfo ASN.1 decode；
-	// 第三方校验用 `openssl ts -reply -in response.tsr -text` 可读真实时间。
-	return body, time.Now().UTC(), nil
+// Decode just the signed TSTInfo content. Trust in its signature and signer
+// is decided separately by openssl ts -verify with the recipient's trust store.
+func timestampInfo(raw, digest []byte, nonce *big.Int) (time.Time, error) {
+	var response struct {
+		Status struct{ Code int }
+		Token  struct {
+			Type   asn1.ObjectIdentifier
+			Signed struct {
+				Version int
+				Digests asn1.RawValue
+				Content struct {
+					Type    asn1.ObjectIdentifier
+					Payload []byte `asn1:"explicit,tag:0"`
+				}
+			} `asn1:"explicit,tag:0"`
+		}
+	}
+	tok := &response.Token
+	if rest, err := asn1.Unmarshal(raw, &response); err != nil || len(rest) != 0 ||
+		(response.Status.Code != 0 && response.Status.Code != 1) ||
+		!tok.Type.Equal(asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 2}) ||
+		!tok.Signed.Content.Type.Equal(asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 1, 4}) {
+		return time.Time{}, errors.New("无效或被拒绝的 TSA 响应")
+	}
+	var info struct {
+		Version  int
+		Policy   asn1.ObjectIdentifier
+		Imprint  messageImprint
+		Serial   *big.Int
+		GenTime  time.Time `asn1:"generalized"`
+		Accuracy struct{}  `asn1:"optional"`
+		Ordering bool      `asn1:"optional"`
+		Nonce    *big.Int  `asn1:"optional"`
+	}
+	if rest, err := asn1.Unmarshal(tok.Signed.Content.Payload, &info); err != nil || len(rest) != 0 ||
+		info.Version != 1 || info.GenTime.IsZero() || !info.Imprint.HashAlgorithm.Algorithm.Equal(oidSHA256) ||
+		!bytes.Equal(info.Imprint.HashedMessage, digest) ||
+		nonce != nil && (info.Nonce == nil || info.Nonce.Cmp(nonce) != 0) {
+		return time.Time{}, errors.New("TSA 响应与请求不匹配")
+	}
+	return info.GenTime.UTC(), nil
 }

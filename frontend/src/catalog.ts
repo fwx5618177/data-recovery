@@ -51,6 +51,7 @@ export interface CategoryDef {
 }
 
 export type ToolTarget =
+  | { kind: 'surface' }
   | {
       kind: 'disk'
       diskMode: DiskToolMode
@@ -154,6 +155,18 @@ export const TOOLS: ToolDef[] = [
     iconName: 'Zap',
     badge: { zh: '推荐', en: 'Recommended' },
     target: { kind: 'disk', diskMode: 'scan', scanMode: 'full', includeDeletedPartitions: false },
+  },
+  {
+    id: 'local-surface',
+    categoryId: 'local',
+    name: { zh: '扫盘与定级', en: 'Surface Scan & Grading' },
+    description: {
+      zh: '只读检测硬盘或镜像，查看响应时间地图、读错和 SMART 变化，定级并生成报告。支持导入 HD Tune 和 Victoria 记录。',
+      en: 'Read-only disk testing, latency map, SMART changes, grading, reports and HD Tune / Victoria imports.',
+    },
+    iconName: 'Gauge',
+    badge: { zh: '只读', en: 'Read-only' },
+    target: { kind: 'surface' },
   },
   {
     id: 'local-quick-scan',
@@ -392,8 +405,8 @@ export const TOOLS: ToolDef[] = [
     categoryId: 'backup',
     name: { zh: '计划定时备份', en: 'Scheduled Backup' },
     description: {
-      zh: '注册系统级每日定时任务（Windows Task Scheduler / macOS & Linux crontab），自动备份重要目录。',
-      en: 'Configure a daily OS-level backup task via robocopy or rsync to another physical disk.',
+      zh: '核对后安装每日备份计划，更新同名文件并保留目标目录中的其他文件。',
+      en: 'Review a daily backup schedule. Matching files may be updated. Other destination files are kept.',
     },
     iconName: 'RotateCcw',
     target: { kind: 'action', actionId: 'schedule-backup' },
@@ -403,8 +416,8 @@ export const TOOLS: ToolDef[] = [
     categoryId: 'backup',
     name: { zh: '取消定时备份计划', en: 'Cancel Scheduled Backup' },
     description: {
-      zh: '移除此前通过本工具注册的系统级每日自动备份计划任务。',
-      en: 'Remove the OS-level daily scheduled backup task registered by this tool.',
+      zh: '只移除带有本应用标记的计划，保留备份文件及其他系统任务。',
+      en: 'Remove the schedule marked by this app. Keep backup files and unrelated tasks.',
     },
     iconName: 'Clock',
     target: { kind: 'action', actionId: 'unschedule-backup' },

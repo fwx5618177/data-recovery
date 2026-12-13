@@ -1068,33 +1068,26 @@ func (s *Scanner) handleDataAttr(data []byte, offset int, nonResident uint8, att
 			}
 		}
 
-		// 偏移 0x20 (相对属性起始): 数据运行起始偏移 (uint16 LE) —— 规范位置
-		// 注：此前代码用 0x40，但规范上 DataRunsOffset 在 0x20 处（对非压缩文件两者恰好
-		// 能同时对上是巧合）。保留原有 0x40 回退做兼容，避免对以前扫描过的盘回归。
-		if offset+0x42 > len(data) {
-			return
-		}
-		dataRunsOffset := int(binary.LittleEndian.Uint16(data[offset+0x40 : offset+0x42]))
-		if dataRunsOffset <= 0 || offset+dataRunsOffset >= len(data) {
-			return
-		}
-
-		// 数据运行的结束边界是属性的末尾
-		runEnd := offset + attrLen
-		if runEnd > len(data) {
-			runEnd = len(data)
-		}
-		runStart := offset + dataRunsOffset
-		if runStart >= runEnd {
-			return
-		}
-
-		runs, runErr := parseDataRuns(data[runStart:runEnd])
+		runs, runErr := attributeRuns(data, offset, attrLen)
 		if runErr == nil && len(runs) > 0 {
 			entry.DataRuns = runs
 			entry.IsResident = false
 		}
 	}
+}
+
+// The offset in a nonresident attribute header is at +0x20. +0x40
+// commonly holds the beginning of the run list itself or the stream name.
+func attributeRuns(data []byte, offset, attrLen int) ([]DataRun, error) {
+	if offset < 0 || attrLen < 0x40 || offset > len(data)-attrLen {
+		return nil, fmt.Errorf("非驻留属性长度无效")
+	}
+	attr := data[offset : offset+attrLen]
+	start := int(binary.LittleEndian.Uint16(attr[0x20:0x22]))
+	if start < 0x40 || start >= len(attr) {
+		return nil, fmt.Errorf("数据运行表偏移越界")
+	}
+	return parseDataRuns(attr[start:])
 }
 
 // collectADSStream 把一个命名 $DATA 流记录到 entry.AlternateStreams。
@@ -1103,11 +1096,12 @@ func (s *Scanner) handleDataAttr(data []byte, offset int, nonResident uint8, att
 //
 //	+10 name offset (uint16 LE) —— name 字节位置
 //	resident: +16 content length (uint32 LE) +20 content offset (uint16 LE)
-//	non-resident: +0x30 real size (uint64 LE) +0x40 data runs offset (uint16 LE)
+//	non-resident: +0x30 real size (uint64 LE) +0x20 data runs offset (uint16 LE)
 func (s *Scanner) collectADSStream(data []byte, offset int, nonResident uint8, attrLen, nameLen int, entry *MFTEntry) {
-	if offset+12 > len(data) {
+	if attrLen < 12 || offset < 0 || offset > len(data)-attrLen {
 		return
 	}
+	data = data[:offset+attrLen]
 	nameOffset := int(binary.LittleEndian.Uint16(data[offset+10 : offset+12]))
 	nameBytes := 2 * nameLen // UTF-16
 	if offset+nameOffset+nameBytes > len(data) {
@@ -1121,7 +1115,7 @@ func (s *Scanner) collectADSStream(data []byte, offset int, nonResident uint8, a
 
 	if nonResident == 0 {
 		// Resident ADS：内容直接在 MFT 记录里
-		if offset+20 > len(data) {
+		if offset+22 > len(data) {
 			return
 		}
 		contentLen := int(binary.LittleEndian.Uint32(data[offset+16 : offset+20]))
@@ -1133,28 +1127,12 @@ func (s *Scanner) collectADSStream(data []byte, offset int, nonResident uint8, a
 		stream.Size = int64(contentLen)
 		stream.ResidentData = append([]byte(nil), data[offset+contentOffset:offset+contentOffset+contentLen]...)
 	} else {
-		// 非 resident ADS：走 DataRun
-		if offset+0x42 > len(data) {
+		runs, err := attributeRuns(data, offset, attrLen)
+		if err != nil {
 			return
 		}
-		if offset+0x30+8 <= len(data) {
-			stream.Size = int64(binary.LittleEndian.Uint64(data[offset+0x30 : offset+0x38]))
-		}
-		runsOffset := int(binary.LittleEndian.Uint16(data[offset+0x40 : offset+0x42]))
-		if runsOffset <= 0 || offset+runsOffset >= len(data) {
-			return
-		}
-		runEnd := offset + attrLen
-		if runEnd > len(data) {
-			runEnd = len(data)
-		}
-		runStart := offset + runsOffset
-		if runStart >= runEnd {
-			return
-		}
-		if runs, err := parseDataRuns(data[runStart:runEnd]); err == nil && len(runs) > 0 {
-			stream.DataRuns = runs
-		}
+		stream.Size = int64(binary.LittleEndian.Uint64(data[offset+0x30 : offset+0x38]))
+		stream.DataRuns = runs
 	}
 
 	entry.AlternateStreams = append(entry.AlternateStreams, stream)
@@ -1224,35 +1202,13 @@ func (s *Scanner) parseMFTEntryForDataRuns(data []byte) ([]DataRun, int64, error
 			break
 		}
 
-		if aType == attrData {
-			// 检查是否为未命名属性（默认 $DATA）
-			if offset+10 <= len(dataCopy) {
-				nameLen := dataCopy[offset+9]
-				if nameLen == 0 {
-					// 检查是否为非驻留
-					if offset+9 <= len(dataCopy) && dataCopy[offset+8] != 0 {
-						// 非驻留 $DATA —— 获取实际大小和数据运行
-						var totalSize int64
-						if offset+0x38 <= len(dataCopy) {
-							totalSize = int64(binary.LittleEndian.Uint64(dataCopy[offset+0x30 : offset+0x38]))
-						}
-
-						if offset+0x42 <= len(dataCopy) {
-							runOffset := int(binary.LittleEndian.Uint16(dataCopy[offset+0x40 : offset+0x42]))
-							if runOffset > 0 && offset+runOffset < len(dataCopy) {
-								runEnd := offset + aLen
-								if runEnd > len(dataCopy) {
-									runEnd = len(dataCopy)
-								}
-								runs, runErr := parseDataRuns(dataCopy[offset+runOffset : runEnd])
-								if runErr == nil {
-									return runs, totalSize, nil
-								}
-							}
-						}
-					}
-				}
+		if aType == attrData && aLen >= 0x40 && offset+aLen <= usedSize && dataCopy[offset+9] == 0 && dataCopy[offset+8] != 0 {
+			runs, err := attributeRuns(dataCopy, offset, aLen)
+			if err != nil {
+				return nil, 0, err
 			}
+			totalSize := int64(binary.LittleEndian.Uint64(dataCopy[offset+0x30 : offset+0x38]))
+			return runs, totalSize, nil
 		}
 
 		offset += aLen

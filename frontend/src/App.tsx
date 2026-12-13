@@ -1,4 +1,4 @@
-import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, Shield } from 'lucide-react'
 import Workbench from './components/Workbench'
 import RecoveryPage from './components/RecoveryPage'
@@ -27,16 +27,13 @@ import { AboutModal } from './components/modals/AboutModal'
 import { OnboardingOverlay } from './components/modals/OnboardingOverlay'
 import { EncryptedVolumeModal, type CryptoKind } from './components/modals/EncryptedVolumeModal'
 import { RAIDAssembleModal } from './components/modals/RAIDAssembleModal'
+import { SurfacePage } from './pages/SurfacePage'
+import { useSurfaceTask } from './hooks/useSurfaceTask'
 import { HomePage } from './pages/HomePage'
+import { WishDesk } from './pages/WishDesk'
 import { CategoryPage } from './pages/CategoryPage'
 import { ToolPage } from './pages/ToolPage'
-import {
-  DEFAULT_SCAN_MODE,
-  getDriveLabel,
-  isCancellationError,
-  mergeFileIntoIndex,
-  normalizeRecoveryCompletion,
-} from './recovery-helpers'
+import { DEFAULT_SCAN_MODE, getDriveLabel, isCancellationError } from './recovery-helpers'
 import { getLocale, setLocale as applyLocale, onLocaleChange as subscribeLocale } from './i18n'
 import {
   getTheme,
@@ -64,12 +61,17 @@ import {
   type ToolDialogConfig,
 } from './tool-actions'
 import { toast } from './toast'
+import { useDesktopBridge } from './hooks/useDesktopBridge'
+import { useScanFiles } from './hooks/useScanFiles'
+import { useRecoveryTask } from './hooks/useRecoveryTask'
+import type { ScanSnapshot, ScanResult, ScanProgress, RecoveredFile, WailsApp } from './types/wails'
+import { formatSize } from './formatters'
 import './style.css'
 import './shell.css'
 
 const ONBOARDING_KEY = 'drm.onboardingDone'
 
-const INITIAL_SCAN_PROGRESS = {
+const INITIAL_SCAN_PROGRESS: ScanProgress = {
   phase: 'ready',
   percent: 0,
   bytesScanned: 0,
@@ -79,16 +81,6 @@ const INITIAL_SCAN_PROGRESS = {
   speed: 0,
   eta: '--',
   elapsed: '--',
-}
-
-const INITIAL_RECOVERY_PROGRESS = {
-  current: 0,
-  total: 0,
-  currentFile: '',
-  bytesWritten: 0,
-  success: 0,
-  partial: 0,
-  failed: 0,
 }
 
 function getErrorText(error: unknown): string {
@@ -143,10 +135,11 @@ export default function App() {
   }, [])
 
   // ------------------------- bridge / runtime -------------------------
-  const [bridgeState, setBridgeState] = useState<'loading' | 'ready' | 'error'>('loading')
-  const [bridgeError, setBridgeError] = useState('')
-  const [wailsApp, setWailsApp] = useState<any>(null)
-  const [wailsRuntime, setWailsRuntime] = useState<any>(null)
+  const { bridgeState, bridgeError, wailsApp, wailsRuntime } = useDesktopBridge()
+
+  const surface = useSurfaceTask(wailsApp)
+  const [wishOpen, setWishOpen] = useState(false)
+  const surfaceActive = surface.active
 
   // ------------------------- system metadata -------------------------
   const [isAdmin, setIsAdmin] = useState(false)
@@ -156,6 +149,8 @@ export default function App() {
 
   // ------------------------- shell navigation -------------------------
   const [page, setPage] = useState<AppPage>('home')
+  const surfacePage = React.useRef(false)
+  surfacePage.current = page === 'surface'
   const [selectedCategoryId, setSelectedCategoryId] = useState<CategoryId | null>(null)
   const [selectedToolId, setSelectedToolId] = useState<string | null>(null)
   const [showAboutModal, setShowAboutModal] = useState(false)
@@ -177,7 +172,7 @@ export default function App() {
   const [isLoadingDrives, setIsLoadingDrives] = useState(false)
   const [driveLoadError, setDriveLoadError] = useState('')
   const [selectedDrive, setSelectedDrive] = useState<BackendDrive | null>(null)
-  const [pendingSession, setPendingSession] = useState<any>(null)
+  const [pendingSession, setPendingSession] = useState<ScanSnapshot | null>(null)
   const [shadows, setShadows] = useState<any[]>([])
   const [encryptedVolumes, setEncryptedVolumes] = useState<any[]>([])
 
@@ -196,18 +191,22 @@ export default function App() {
   const [scanActive, setScanActive] = useState(false)
   const [scanProgress, setScanProgress] = useState(INITIAL_SCAN_PROGRESS)
   const [bitlockerState, setBitlockerState] = useState<any>(null)
-  const [files, setFiles] = useState<any[]>([])
-  const fileIndexRef = useRef(new Map<string, any>())
-  const pendingFilesRef = useRef<any[]>([])
-  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const { files, replace: replaceFiles, enqueue: queueFile, flush: flushPending } = useScanFiles()
 
   // ------------------------- recovery state -------------------------
   const [outputDir, setOutputDir] = useState('')
   const [outputValidation, setOutputValidation] = useState('')
   const [outputFreeSpace, setOutputFreeSpace] = useState<any>(null)
-  const [recoveryActive, setRecoveryActive] = useState(false)
-  const [recoveryProgress, setRecoveryProgress] = useState(INITIAL_RECOVERY_PROGRESS)
-  const [recoveryRecords, setRecoveryRecords] = useState<any[]>([])
+  const showRecovery = useCallback(() => setPage('recovery'), [])
+  const {
+    task,
+    active: recoveryActive,
+    start: startRecovery,
+    stop: stopRecovery,
+    retry: retryFailed,
+    clear: clearRecovery,
+  } = useRecoveryTask(wailsApp, wailsRuntime, outputDir, showRecovery)
+  const recoveryRecords = task?.records ?? []
 
   // ------------------------- update state -------------------------
   const [updateInfo, setUpdateInfo] = useState<any>(null)
@@ -274,14 +273,14 @@ export default function App() {
 
   const cancelTask = useCallback(
     async (kind: string) => {
-      const ipcMap: Record<string, string> = {
+      const ipcMap = {
         'android-dump': 'CancelAndroidDump',
         'adb-pull': 'CancelMTPPull',
         'ios-backup': 'CancelIOSBackup',
         'ptp-pull': 'CancelPTPPull',
         'disk-dump': 'CancelDiskDump',
-      }
-      const method = ipcMap[kind]
+      } as const satisfies Record<string, keyof WailsApp>
+      const method = ipcMap[kind as keyof typeof ipcMap]
       if (!method || !wailsApp?.[method]) return
       try {
         await wailsApp[method]()
@@ -292,33 +291,6 @@ export default function App() {
     },
     [wailsApp, upsertTask, completeTask],
   )
-
-  // ------------------------- 1. Load Wails bridge -------------------------
-  useEffect(() => {
-    let cancelled = false
-    ;(async () => {
-      try {
-        // @ts-ignore wails-generated module, exists at runtime / after wails generate module
-        const appMod = await import('../wailsjs/go/appcore/App')
-        // @ts-ignore wails-generated module, exists at runtime / after wails generate module
-        const rtMod = await import('../wailsjs/runtime/runtime')
-        if (cancelled) return
-        setWailsApp(appMod)
-        setWailsRuntime(rtMod)
-        setBridgeError('')
-        setBridgeState('ready')
-      } catch (err: any) {
-        if (cancelled) return
-        setBridgeState('error')
-        setBridgeError(
-          `无法连接本地恢复引擎，请从桌面版程序启动。\n\n技术信息：${getErrorText(err) || '未知错误'}`,
-        )
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [])
 
   // ------------------------- 2. Load drives & metadata -------------------------
   const loadDrives = useCallback(async () => {
@@ -342,17 +314,19 @@ export default function App() {
   const loadEncryptedVolumesForDrive = useCallback(
     async (drivePath: string) => {
       if (!wailsApp?.ScanEncryptedVolumes || !drivePath) return
+      let detected: unknown[]
       try {
         const list = await wailsApp.ScanEncryptedVolumes(drivePath)
-        if (Array.isArray(list)) {
-          setEncryptedVolumes((prev) => {
-            const others = prev.filter((v: any) => v.drivePath !== drivePath)
-            return [...others, ...list]
-          })
-        }
-      } catch {
-        /* 静默降级 */
+        detected = Array.isArray(list) ? list : []
+      } catch (err) {
+        detected = [
+          { drivePath, kind: 'probe-error', note: getFriendlyActionError('加密卷检测', err) },
+        ]
       }
+      setEncryptedVolumes((prev) => [
+        ...prev.filter((volume) => volume.drivePath !== drivePath),
+        ...detected,
+      ])
     },
     [wailsApp],
   )
@@ -379,7 +353,7 @@ export default function App() {
       try {
         if (wailsApp.LoadLastSession) {
           const snap = await wailsApp.LoadLastSession()
-          if (snap && Array.isArray(snap.files)) setPendingSession(snap)
+          if (snap) setPendingSession(snap)
         }
       } catch {
         /* noop */
@@ -422,75 +396,52 @@ export default function App() {
 
   useEffect(() => {
     if (!selectedDrive?.path || selectedDrive.path.startsWith('__')) return
+    if (
+      !selectedDrive.name?.startsWith('镜像:') &&
+      !drives.some((d) => d.path === selectedDrive.path)
+    )
+      return
     loadEncryptedVolumesForDrive(selectedDrive.path)
-  }, [selectedDrive, loadEncryptedVolumesForDrive])
+  }, [selectedDrive, drives, loadEncryptedVolumesForDrive])
 
   // 轻量 30s 刷新磁盘列表（空闲非扫描状态）
   useEffect(() => {
-    if (bridgeState !== 'ready' || scanActive || recoveryActive) return
+    if (bridgeState !== 'ready' || scanActive || recoveryActive || surfaceActive) return
     if (page === 'workbench' || page === 'recovery') return
     const id = setInterval(() => {
       loadDrives()
     }, 30_000)
     return () => clearInterval(id)
-  }, [bridgeState, scanActive, recoveryActive, page, loadDrives])
+  }, [bridgeState, scanActive, recoveryActive, surfaceActive, page, loadDrives])
 
-  // ------------------------- 3. Scan event buffering -------------------------
   const resetScanState = useCallback(() => {
-    fileIndexRef.current = new Map<string, any>()
-    pendingFilesRef.current = []
-    if (flushTimerRef.current) {
-      clearTimeout(flushTimerRef.current)
-      flushTimerRef.current = null
-    }
-    setFiles([])
+    replaceFiles([])
     setScanProgress(INITIAL_SCAN_PROGRESS)
-  }, [])
-
-  const flushPending = useCallback(() => {
-    const pending = pendingFilesRef.current
-    if (pending.length === 0) return
-    pendingFilesRef.current = []
-    flushTimerRef.current = null
-
-    const idx = fileIndexRef.current
-    pending.forEach((f: any) => {
-      if (!f?.id) return
-      mergeFileIntoIndex(idx, f)
-    })
-    startTransition(() => {
-      setFiles(Array.from(idx.values()))
-    })
-  }, [])
-
-  const queueFile = useCallback(
-    (file: any) => {
-      if (!file?.id) return
-      pendingFilesRef.current.push(file)
-      if (flushTimerRef.current) return
-      const n = fileIndexRef.current.size
-      let interval = 200
-      if (n >= 50000) interval = 5000
-      else if (n >= 10000) interval = 2000
-      else if (n >= 2000) interval = 500
-      flushTimerRef.current = setTimeout(flushPending, interval)
-    },
-    [flushPending],
-  )
-
-  useEffect(
-    () => () => {
-      if (flushTimerRef.current) clearTimeout(flushTimerRef.current)
-    },
-    [],
-  )
+    setOutputValidation('')
+    setOutputFreeSpace(null)
+    setOutputDir('')
+  }, [replaceFiles])
 
   // ------------------------- 4. Wails event subscriptions -------------------------
   useEffect(() => {
     if (bridgeState !== 'ready' || !wailsRuntime?.EventsOn) return
 
-    const offProg = wailsRuntime.EventsOn('scan:progress', (p: any) => {
-      setScanProgress((prev: any) => {
+    const offStart = wailsRuntime.EventsOn(
+      'scan:started',
+      (source: { path: string; name: string }) => {
+        resetScanState()
+        clearRecovery()
+        setSelectedDrive((current) =>
+          current?.path === source.path
+            ? current
+            : { path: source.path, name: source.name || source.path },
+        )
+        setScanActive(true)
+        setPage('workbench')
+      },
+    )
+    const offProg = wailsRuntime.EventsOn('scan:progress', (p: ScanProgress) => {
+      setScanProgress((prev) => {
         const merged = { ...prev, ...p }
         if (typeof prev.percent === 'number' && typeof merged.percent === 'number') {
           if (merged.percent < prev.percent && merged.percent < 100) {
@@ -501,7 +452,7 @@ export default function App() {
       })
     })
 
-    const offSlowDrive = wailsRuntime.EventsOn('scan:slowDrive', (payload: any) => {
+    const offSlowDrive = wailsRuntime.EventsOn('scan:slowDrive', (payload: { hint?: string }) => {
       if (!payload || typeof payload !== 'object') return
       toast.warning({
         title: '扫描盘速过慢（硬件层限制）',
@@ -513,64 +464,43 @@ export default function App() {
       })
     })
 
-    const offFound = wailsRuntime.EventsOn('scan:fileFound', (payload: any) => {
-      if (Array.isArray(payload)) {
-        for (const f of payload) queueFile(f)
-      } else if (payload) {
-        queueFile(payload)
-      }
-    })
-
-    const offDone = wailsRuntime.EventsOn('scan:completed', (result: any) => {
+    const offFound = wailsRuntime.EventsOn('scan:fileFound', queueFile)
+    const offDone = wailsRuntime.EventsOn('scan:completed', (result: ScanResult | null) => {
       setScanActive(false)
-      flushPending()
-      if (Array.isArray(result?.files)) {
-        const idx = new Map<string, any>()
-        result.files.forEach((f: any) => {
-          if (f?.id) idx.set(f.id, f)
+      setScanProgress((p) => ({
+        ...p,
+        phase: 'complete',
+        gaps: result?.gaps,
+        skippedBytes: result?.skippedBytes,
+        zeroFilledBytes: result?.zeroFilledBytes,
+      }))
+      if (Array.isArray(result?.files)) replaceFiles(result.files)
+      else flushPending()
+      if (result?.skippedBytes || result?.zeroFilledBytes) {
+        toast.warning({
+          title: '部分区域无法读取',
+          description:
+            '跳过 ' +
+            formatSize(result.skippedBytes || 0) +
+            '，补零 ' +
+            formatSize(result.zeroFilledBytes || 0) +
+            '。相关文件可能不完整。',
+          duration: 0,
         })
-        fileIndexRef.current = idx
-        startTransition(() => setFiles(Array.from(idx.values())))
       }
     })
 
-    const offErr = wailsRuntime.EventsOn('scan:error', (payload: any) => {
-      const msg = payload?.message || payload || '未知错误'
+    const offErr = wailsRuntime.EventsOn('scan:error', (payload: unknown) => {
+      const msg = getErrorText(payload) || '未知错误'
+      setScanProgress((p) => ({ ...p, phase: isCancellationError(msg) ? 'cancelled' : 'failed' }))
       setScanActive(false)
       flushPending()
       if (isCancellationError(msg)) return
       toast.error(getFriendlyActionError('扫描', msg))
     })
 
-    const offRecProg = wailsRuntime.EventsOn('recovery:progress', (p: any) => {
-      setRecoveryProgress((prev: any) =>
-        normalizeRecoveryCompletion(p, prev.total, prev.bytesWritten),
-      )
-    })
-
-    const offRecDone = wailsRuntime.EventsOn('recovery:completed', (p: any) => {
-      const norm = normalizeRecoveryCompletion(p, 0, 0)
-      setRecoveryProgress(norm)
-      setRecoveryActive(false)
-      if (norm.records && norm.records.length > 0) {
-        setRecoveryRecords(norm.records)
-      } else if (wailsApp?.GetLastRecoveryRecords) {
-        wailsApp
-          .GetLastRecoveryRecords()
-          .then((list: any) => setRecoveryRecords(list || []))
-          .catch(() => setRecoveryRecords([]))
-      } else {
-        setRecoveryRecords([])
-      }
-    })
-
-    const offRecErr = wailsRuntime.EventsOn('recovery:error', (payload: any) => {
-      const msg = payload?.message || payload || '未知错误'
-      setRecoveryActive(false)
-      toast.error(getFriendlyActionError('恢复', msg))
-    })
-
     const offFileDrop = wailsRuntime.EventsOn('files:dropped', (paths: any) => {
+      if (surfacePage.current) return
       if (!Array.isArray(paths) || paths.length === 0) return
       const path = String(paths[0])
       const looksLikeImage = /\.(img|raw|dd|iso|dmg|vhd|vhdx|vmdk|001|e01)$/i.test(path)
@@ -582,15 +512,8 @@ export default function App() {
         })
         return
       }
-      const fakeDrive: BackendDrive = { path, name: `镜像: ${path.split(/[\\/]/).pop()}` }
-      setSelectedDrive(fakeDrive)
-      resetScanState()
-      setScanActive(true)
-      setPage('workbench')
-      wailsApp?.StartScan?.(path, DEFAULT_SCAN_MODE).catch((err: any) => {
-        setScanActive(false)
+      wailsApp?.StartScan?.(path, DEFAULT_SCAN_MODE).catch((err: unknown) => {
         toast.error(getFriendlyActionError('启动镜像扫描', err))
-        setPage('home')
       })
     })
 
@@ -632,6 +555,13 @@ export default function App() {
     })
 
     const offMobile = [
+      ...['ios:passwordRequired', 'android:passwordRequired'].map((event) =>
+        wailsRuntime.EventsOn(event, () => {
+          setScanActive(false)
+          setScanProgress((p) => ({ ...p, phase: 'failed' }))
+          toast.warning('备份已加密，请输入正确的密码后重新扫描')
+        }),
+      ),
       wailsRuntime.EventsOn('mtp:dumpStarted', (p: any) => {
         upsertTask('android-dump', {
           label: `Android dump: ${p?.block || '?'}`,
@@ -721,14 +651,12 @@ export default function App() {
 
     return () => {
       ;[
+        offStart,
         offProg,
         offSlowDrive,
         offFound,
         offDone,
         offErr,
-        offRecProg,
-        offRecDone,
-        offRecErr,
         offFileDrop,
         offBLDerive,
         offBLUnlocked,
@@ -747,8 +675,10 @@ export default function App() {
     wailsRuntime,
     wailsApp,
     queueFile,
+    replaceFiles,
     flushPending,
     resetScanState,
+    clearRecovery,
     upsertTask,
     completeTask,
   ])
@@ -777,9 +707,6 @@ export default function App() {
       }
 
       setSelectedDrive(drive)
-      resetScanState()
-      setScanActive(true)
-      setPage('workbench')
       try {
         if (wailsApp.StartScanWithOptions) {
           await wailsApp.StartScanWithOptions(drive.path, mode, includeDeletedPartitions)
@@ -787,12 +714,10 @@ export default function App() {
           await wailsApp.StartScan(drive.path, mode)
         }
       } catch (err: any) {
-        setScanActive(false)
         toast.error(getFriendlyActionError('启动扫描', err))
-        setPage('tool')
       }
     },
-    [bridgeState, wailsApp, resetScanState],
+    [bridgeState, wailsApp],
   )
 
   const scanShadow = useCallback(
@@ -802,36 +727,26 @@ export default function App() {
         path: shadow.devicePath,
         name: `VSS 快照 (${shadow.createdAt ? new Date(shadow.createdAt).toLocaleString() : '未知时间'})`,
       })
-      resetScanState()
-      setScanActive(true)
-      setPage('workbench')
       try {
         await wailsApp.StartScan(shadow.devicePath, DEFAULT_SCAN_MODE)
       } catch (err: any) {
-        setScanActive(false)
         toast.error(getFriendlyActionError('启动 VSS 扫描', err))
-        setPage('tool')
       }
     },
-    [wailsApp, resetScanState],
+    [wailsApp],
   )
 
   const scanImagePath = useCallback(
     async (path: string) => {
       if (!path || !wailsApp?.StartScan) return
       setSelectedDrive({ path, name: `镜像: ${path.split(/[\\/]/).pop()}` })
-      resetScanState()
-      setScanActive(true)
-      setPage('workbench')
       try {
         await wailsApp.StartScan(path, DEFAULT_SCAN_MODE)
       } catch (err: any) {
-        setScanActive(false)
         toast.error(getFriendlyActionError('启动镜像扫描', err))
-        setPage('home')
       }
     },
-    [wailsApp, resetScanState],
+    [wailsApp],
   )
 
   const selectImageFileAndScan = useCallback(async () => {
@@ -848,22 +763,12 @@ export default function App() {
   }, [wailsApp, scanImagePath])
 
   const stopScan = useCallback(async () => {
-    const stoppers = [
-      wailsApp?.StopScan,
-      wailsApp?.StopNASScan,
-      wailsApp?.StopIOSBackupScan,
-      wailsApp?.StopAndroidBackupScan,
-    ]
-    for (const fn of stoppers) {
-      if (typeof fn === 'function') {
-        try {
-          await fn()
-        } catch {
-          /* noop */
-        }
-      }
+    try {
+      // StopScan waits for the registered source and its final event.
+      await wailsApp?.StopScan()
+    } catch (err) {
+      toast.error(getFriendlyActionError('停止扫描', err))
     }
-    setScanActive(false)
   }, [wailsApp])
 
   const safeBackToToolOrHome = useCallback(
@@ -1027,58 +932,6 @@ export default function App() {
     }
   }, [wailsApp])
 
-  const startRecovery = useCallback(
-    async (
-      fileIDs: string[],
-      opts: { allowSameDisk?: boolean; archiveByExifDate?: boolean } = {},
-    ) => {
-      if (!Array.isArray(fileIDs) || fileIDs.length === 0 || !outputDir) return
-      if (!wailsApp?.StartRecovery) return
-      const allowSameDisk = Boolean(opts.allowSameDisk)
-      const archiveByExifDate = Boolean(opts.archiveByExifDate)
-      try {
-        if (wailsApp.StartRecoveryWithOptions) {
-          await wailsApp.StartRecoveryWithOptions(
-            fileIDs,
-            outputDir,
-            allowSameDisk,
-            archiveByExifDate,
-          )
-        } else if (allowSameDisk && wailsApp.StartRecoveryEx) {
-          await wailsApp.StartRecoveryEx(fileIDs, outputDir, true)
-        } else {
-          await wailsApp.StartRecovery(fileIDs, outputDir)
-        }
-      } catch (err: any) {
-        toast.error(getFriendlyActionError('启动恢复', err))
-        return
-      }
-      setRecoveryActive(true)
-      setRecoveryProgress({ ...INITIAL_RECOVERY_PROGRESS, total: fileIDs.length })
-      setRecoveryRecords([])
-      setPage('recovery')
-    },
-    [outputDir, wailsApp],
-  )
-
-  const stopRecovery = useCallback(() => {
-    wailsApp?.StopRecovery?.().catch(() => {})
-    setRecoveryActive(false)
-  }, [wailsApp])
-
-  const retryFailed = useCallback(async () => {
-    if (!outputDir || !wailsApp?.RetryFailedRecovery) return
-    setRecoveryActive(true)
-    setRecoveryProgress(INITIAL_RECOVERY_PROGRESS)
-    setRecoveryRecords([])
-    try {
-      await wailsApp.RetryFailedRecovery(outputDir)
-    } catch (err: any) {
-      setRecoveryActive(false)
-      toast.error(getFriendlyActionError('重试失败项', err))
-    }
-  }, [outputDir, wailsApp])
-
   const exportReport = useCallback(async () => {
     if (!outputDir || !wailsApp?.ExportRecoveryReport) return
     try {
@@ -1097,7 +950,7 @@ export default function App() {
   )
 
   const requestPreview = useCallback(
-    async (file: any) => {
+    async (file: RecoveredFile) => {
       if (!file?.id || !wailsApp?.ReadFilePreview) return null
       const ext = (file.extension || '').toLowerCase()
       const mimeMap: Record<string, string> = {
@@ -1123,48 +976,46 @@ export default function App() {
   )
 
   // ------------------------- 6. Session resume -------------------------
-  const restoreSession = useCallback(() => {
-    if (!pendingSession) return
-    const idx = new Map<string, any>()
-    ;(pendingSession.files || []).forEach((f: any) => {
-      if (f?.id) idx.set(f.id, f)
-    })
-    fileIndexRef.current = idx
-    setFiles(Array.from(idx.values()))
-    setScanProgress({ ...INITIAL_SCAN_PROGRESS, ...(pendingSession.progress || {}) })
-    setScanActive(false)
-    if (pendingSession.drivePath) {
-      const match = drives.find((d) => d.path === pendingSession.drivePath)
-      setSelectedDrive(match || { path: pendingSession.drivePath, name: pendingSession.driveLabel })
+  const restoreSession = useCallback(async () => {
+    if (!pendingSession || !wailsApp) return
+    try {
+      const snap = await wailsApp.RestoreLastSession()
+      resetScanState()
+      replaceFiles(snap.files || [])
+      setScanProgress({ ...INITIAL_SCAN_PROGRESS, ...snap.progress })
+      setScanActive(false)
+      setSelectedDrive(
+        drives.find((d) => d.path === snap.drivePath) ?? {
+          path: snap.drivePath,
+          name: snap.driveLabel,
+        },
+      )
+      setPendingSession(null)
+      setPage('workbench')
+    } catch (err) {
+      toast.error(getFriendlyActionError('恢复上次会话', err))
     }
-    setPendingSession(null)
-    setPage('workbench')
-    wailsApp?.DiscardSession?.().catch(() => {})
-  }, [pendingSession, drives, wailsApp])
+  }, [pendingSession, drives, wailsApp, resetScanState, replaceFiles])
 
-  const discardSession = useCallback(() => {
-    wailsApp?.DiscardSession?.().catch(() => {})
-    setPendingSession(null)
+  const discardSession = useCallback(async () => {
+    try {
+      await wailsApp?.DiscardSession()
+      setPendingSession(null)
+    } catch (err) {
+      toast.error(getFriendlyActionError('删除断点', err))
+    }
   }, [wailsApp])
 
   const resumeLastScan = useCallback(async () => {
     if (!pendingSession || !wailsApp?.ResumeLastScan) return
-    resetScanState()
-    setScanActive(true)
-    setPage('workbench')
-    if (pendingSession.drivePath) {
-      const match = drives.find((d) => d.path === pendingSession.drivePath)
-      setSelectedDrive(match || { path: pendingSession.drivePath, name: pendingSession.driveLabel })
-    }
     try {
+      // scan:started only arrives once the backend has verified the source.
       await wailsApp.ResumeLastScan()
       setPendingSession(null)
-    } catch (err: any) {
-      setScanActive(false)
+    } catch (err) {
       toast.error(getFriendlyActionError('断点续扫', err))
-      setPage('home')
     }
-  }, [pendingSession, drives, wailsApp, resetScanState])
+  }, [pendingSession, wailsApp])
 
   // ------------------------- 7. Unified Tool Launcher -------------------------
   const handleRequestElevation = useCallback(async () => {
@@ -1216,6 +1067,10 @@ export default function App() {
     (tool: ToolDef) => {
       setSelectedCategoryId(tool.categoryId)
       setSelectedToolId(tool.id)
+      if (tool.target.kind === 'surface') {
+        setPage('surface')
+        return
+      }
       if (tool.target.kind === 'disk') {
         setPage('tool')
         return
@@ -1274,6 +1129,7 @@ export default function App() {
     if (bridgeState === 'error') {
       return locale === 'en' ? 'Local recovery engine unavailable' : '本地恢复引擎不可用'
     }
+    if (page === 'surface') return locale === 'en' ? 'Surface Scan & Grading' : '扫盘与定级'
     if (page === 'workbench') {
       return scanActive
         ? `正在扫描 ${getDriveLabel(selectedDrive)} · ${Math.round(scanProgress.percent || 0)}%`
@@ -1312,6 +1168,19 @@ export default function App() {
         inWorkbenchOrRecovery={page === 'workbench' || page === 'recovery'}
       />
 
+      {bridgeState === 'ready' && wailsApp && wishOpen && (
+        <WishDesk
+          app={wailsApp}
+          drives={drives}
+          en={locale === 'en'}
+          busy={surface.active || scanActive || recoveryActive}
+          close={() => setWishOpen(false)}
+          surface={() => {
+            setWishOpen(false)
+            setPage('surface')
+          }}
+        />
+      )}
       <div className="drm-body">
         <Sidebar
           resolvedTheme={resolvedTheme}
@@ -1325,6 +1194,8 @@ export default function App() {
             setSelectedCategoryId(id)
             setPage('category')
           }}
+          onSelectSurface={() => setPage('surface')}
+          surfaceActive={surfaceActive}
           onSelectWorkbench={() => setPage(recoveryActive ? 'recovery' : 'workbench')}
           hasActiveWorkbench={hasActiveWorkbench}
           scanActive={scanActive}
@@ -1357,7 +1228,7 @@ export default function App() {
             downloadState={downloadState}
             downloadProgress={downloadProgress}
             pendingUpdate={pendingUpdate}
-            busy={scanActive || recoveryActive}
+            busy={scanActive || recoveryActive || surfaceActive}
             onDownload={() => {
               if (!updateInfo) return
               const asset = pickAssetForPlatform(updateInfo.assets || [], platform || 'windows')
@@ -1436,8 +1307,20 @@ export default function App() {
               </div>
             )}
 
+            {bridgeState === 'ready' && page === 'surface' && wailsApp && (
+              <SurfacePage
+                app={wailsApp}
+                locale={locale}
+                drives={drives}
+                refresh={loadDrives}
+                surface={surface}
+                busy={scanActive || recoveryActive}
+              />
+            )}
+
             {bridgeState === 'ready' && page === 'home' && (
               <HomePage
+                onOpenWish={() => setWishOpen(true)}
                 resolvedTheme={resolvedTheme}
                 locale={locale}
                 drives={drives}
@@ -1535,31 +1418,22 @@ export default function App() {
               />
             )}
 
-            {bridgeState === 'ready' && page === 'recovery' && (
+            {bridgeState === 'ready' && page === 'recovery' && task && (
               <RecoveryPage
-                isActive={recoveryActive}
-                progress={recoveryProgress}
+                state={task.state}
+                error={task.error}
+                evidenceDir={task.evidenceDir}
+                progress={task.progress}
                 records={recoveryRecords}
                 outputDir={outputDir}
                 onStopRecovery={stopRecovery}
-                onForceComplete={async () => {
-                  if (wailsApp?.GetLastRecoveryRecords) {
-                    try {
-                      const list = await wailsApp.GetLastRecoveryRecords()
-                      if (list && list.length > 0) setRecoveryRecords(list)
-                    } catch {
-                      /* noop */
-                    }
-                  }
-                  setRecoveryActive(false)
-                }}
                 onOpenFolder={openFolder}
                 onRetryFailed={retryFailed}
                 onExportReport={exportReport}
                 onBackToWorkbench={() => setPage('workbench')}
                 onNewScan={() => {
                   resetScanState()
-                  setRecoveryRecords([])
+                  clearRecovery()
                   setSelectedDrive(null)
                   setOutputDir('')
                   setOutputValidation('')
@@ -1580,6 +1454,8 @@ export default function App() {
         selectedToolId={selectedToolId}
         selectedDrive={selectedDrive}
         scanActive={scanActive}
+        surfaceActive={surfaceActive}
+        surfaceImporting={!!surface.task?.importTotal}
         scanPercent={scanProgress.percent || 0}
         filesFound={files.length}
         recoveryActive={recoveryActive}
@@ -1639,28 +1515,10 @@ export default function App() {
         />
       )}
       {openMobileModal === 'nas-smb' && (
-        <NASScanModal
-          kind="smb"
-          wailsApp={wailsApp}
-          onClose={() => setOpenMobileModal(null)}
-          onStarted={() => {
-            resetScanState()
-            setScanActive(true)
-            setPage('workbench')
-          }}
-        />
+        <NASScanModal kind="smb" wailsApp={wailsApp} onClose={() => setOpenMobileModal(null)} />
       )}
       {openMobileModal === 'nas-nfs' && (
-        <NASScanModal
-          kind="nfs"
-          wailsApp={wailsApp}
-          onClose={() => setOpenMobileModal(null)}
-          onStarted={() => {
-            resetScanState()
-            setScanActive(true)
-            setPage('workbench')
-          }}
-        />
+        <NASScanModal kind="nfs" wailsApp={wailsApp} onClose={() => setOpenMobileModal(null)} />
       )}
       {openMobileModal === 'android-dump' && (
         <AndroidDumpModal
@@ -1734,9 +1592,6 @@ export default function App() {
               path: encryptedModalInit?.drivePath || selectedDrive?.path || '',
               name: label,
             })
-            resetScanState()
-            setScanActive(true)
-            setPage('workbench')
           }}
         />
       )}
@@ -1747,9 +1602,6 @@ export default function App() {
           onClose={() => setOpenMobileModal(null)}
           onStarted={(label) => {
             setSelectedDrive({ path: 'raid://virtual', name: label })
-            resetScanState()
-            setScanActive(true)
-            setPage('workbench')
           }}
         />
       )}
@@ -1780,7 +1632,7 @@ export default function App() {
 
       {showCloseConfirm && (
         <CloseConfirmModal
-          scanActive={scanActive}
+          scanActive={scanActive || surfaceActive}
           onMinimize={() => {
             setShowCloseConfirm(false)
             wailsApp?.MinimizeWindow?.()

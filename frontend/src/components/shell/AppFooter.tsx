@@ -12,6 +12,8 @@ export interface AppFooterProps {
   selectedCategoryId: CategoryId | null
   selectedToolId: string | null
   selectedDrive: BackendDrive | null
+  surfaceActive: boolean
+  surfaceImporting: boolean
   scanActive: boolean
   scanPercent: number
   filesFound: number
@@ -28,6 +30,8 @@ export function AppFooter({
   selectedToolId,
   selectedDrive,
   scanActive,
+  surfaceActive,
+  surfaceImporting,
   scanPercent,
   filesFound,
   recoveryActive,
@@ -48,7 +52,9 @@ export function AppFooter({
   const tool = getToolById(selectedToolId)
 
   const breadcrumbs: string[] = [isEn ? 'Home' : '主页']
-  if (page === 'category' && cat) {
+  if (page === 'surface') {
+    breadcrumbs.push(isEn ? 'Surface Scan & Grading' : '扫盘与定级')
+  } else if (page === 'category' && cat) {
     breadcrumbs.push(cat.name[locale])
   } else if (page === 'tool') {
     if (cat) breadcrumbs.push(cat.name[locale])
@@ -69,7 +75,16 @@ export function AppFooter({
       ? `Scanning ${Math.round(scanPercent)}% · ${filesFound.toLocaleString()} files found`
       : `扫描中 ${Math.round(scanPercent)}% · 已发现 ${filesFound.toLocaleString()} 个文件`
     dotColor = '#00d4ff'
-  } else if (selectedDrive) {
+  } else if (surfaceActive) {
+    statusMsg = surfaceImporting
+      ? isEn
+        ? 'Importing disk reports…'
+        : '正在导入检测记录…'
+      : isEn
+        ? 'Surface scan in progress…'
+        : '正在只读扫盘…'
+    dotColor = '#00d4ff'
+  } else if (selectedDrive && page !== 'surface') {
     statusMsg = isEn
       ? `Selected: ${extractDriveShortCode(selectedDrive)} · ${formatDriveCapacity(selectedDrive)}`
       : `已选: ${extractDriveShortCode(selectedDrive)} · ${formatDriveCapacity(selectedDrive)}`

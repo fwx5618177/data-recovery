@@ -15,6 +15,12 @@ func TestMainPackageIPCDTOsHaveJSONTags(t *testing.T) {
 		val  interface{}
 	}
 	samples := []sample{
+		{"RecoveryTaskStatus", RecoveryTaskStatus{}},
+		{"SurfaceRequest", SurfaceRequest{}},
+		{"SurfaceBatchPlan", SurfaceBatchPlan{}},
+		{"SurfaceEntry", SurfaceEntry{}},
+		{"SurfaceTarget", SurfaceTarget{}},
+		{"SurfaceStatus", SurfaceStatus{}},
 		{"GPTPartitionInfo", GPTPartitionInfo{}},
 		{"EncryptedVolumeInfo", EncryptedVolumeInfo{}},
 		{"APFSSnapshotInfo", APFSSnapshotInfo{}},

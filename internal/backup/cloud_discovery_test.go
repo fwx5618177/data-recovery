@@ -35,21 +35,27 @@ func TestIsAndroidBackup(t *testing.T) {
 
 	// 真 magic
 	good := filepath.Join(tmp, "good.ab")
-	os.WriteFile(good, []byte("ANDROID BACKUP\n5\n0\nnone\n"), 0644)
+	if err := os.WriteFile(good, []byte("ANDROID BACKUP\n5\n0\nnone\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	if !isAndroidBackup(good) {
 		t.Error("合法 .ab magic 没识别")
 	}
 
 	// 假 magic
 	bad := filepath.Join(tmp, "bad.ab")
-	os.WriteFile(bad, []byte("not an android backup at all"), 0644)
+	if err := os.WriteFile(bad, []byte("not an android backup at all"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	if isAndroidBackup(bad) {
 		t.Error("非法 .ab 错认")
 	}
 
 	// 太短
 	tiny := filepath.Join(tmp, "tiny.ab")
-	os.WriteFile(tiny, []byte("ANDROID"), 0644)
+	if err := os.WriteFile(tiny, []byte("ANDROID"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	if isAndroidBackup(tiny) {
 		t.Error("太短文件错认")
 	}
@@ -66,20 +72,36 @@ func TestFindBackupsInCloudRoots_FindsBoth(t *testing.T) {
 
 	// 1. 假 iOS backup
 	iosDir := filepath.Join(cloudRoot, "Backups", "iPhone-12345")
-	os.MkdirAll(iosDir, 0755)
-	os.WriteFile(filepath.Join(iosDir, "Manifest.plist"), []byte("<plist></plist>"), 0644)
-	os.WriteFile(filepath.Join(iosDir, "Info.plist"), []byte("<plist></plist>"), 0644)
+	if err := os.MkdirAll(iosDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(iosDir, "Manifest.plist"), []byte("<plist></plist>"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(iosDir, "Info.plist"), []byte("<plist></plist>"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	// 一个文件防止 dirSize=0
-	os.WriteFile(filepath.Join(iosDir, "00", "00", "0000abcd"), []byte("xxxxxxxxx"), 0644)
-	os.MkdirAll(filepath.Join(iosDir, "00"), 0755)
+	if err := os.MkdirAll(filepath.Join(iosDir, "00", "00"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(iosDir, "00", "00", "0000abcd"), []byte("xxxxxxxxx"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	// 2. 假 Android .ab
 	androidPath := filepath.Join(cloudRoot, "AndroidBackups", "phone-2024.ab")
-	os.MkdirAll(filepath.Dir(androidPath), 0755)
-	os.WriteFile(androidPath, []byte("ANDROID BACKUP\n5\n0\nnone\nbinarydata"), 0644)
+	if err := os.MkdirAll(filepath.Dir(androidPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(androidPath, []byte("ANDROID BACKUP\n5\n0\nnone\nbinarydata"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	// 3. 一个不是 backup 的文件，不应被识别
-	os.WriteFile(filepath.Join(cloudRoot, "random.txt"), []byte("random"), 0644)
+	if err := os.WriteFile(filepath.Join(cloudRoot, "random.txt"), []byte("random"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	roots := []CloudSyncRoot{
 		{Provider: ProviderOneDrive, Path: cloudRoot, Reason: "test"},

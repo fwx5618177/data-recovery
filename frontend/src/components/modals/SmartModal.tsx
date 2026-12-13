@@ -388,7 +388,13 @@ export function SmartModal({ drive, wailsApp, resolvedTheme, locale, onClose }: 
                               color: tk.isDark ? st.darkText : st.text,
                             }}
                           >
-                            {m.status === 'ok' ? '正常' : m.status === 'warning' ? '警告' : '危险'}
+                            {m.status === 'unavailable'
+                              ? '—'
+                              : m.status === 'ok'
+                                ? '正常'
+                                : m.status === 'warning'
+                                  ? '警告'
+                                  : '危险'}
                           </span>
                         </td>
                       </tr>

@@ -17,8 +17,10 @@ package forensics
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -65,8 +67,8 @@ const reportHTMLTemplate = `<!DOCTYPE html>
 <h1>数据恢复取证报告</h1>
 
 <div class="warn">
-  <strong>报告有效性依据：</strong>本报告附带的 <code>custody.signed.json</code> 含 Ed25519 数字签名{{if .Custody.TSAURL}}和 RFC 3161 可信时间戳{{end}}。
-  任何对本报告或附件的篡改可通过 <code>bash verify.sh</code> 自动检测。
+  {{if .Signed}}<code>custody.signed.json</code> 含 Ed25519 数字签名{{if .Signed.TSAURL}}和 RFC 3161 响应{{end}}。{{else}}本报告仅含 SHA-256 完整性清单。{{end}}
+  请对照清单核对报告和恢复文件。签名仅覆盖签名原文。
 </div>
 
 <h2>1. 操作摘要</h2>
@@ -93,7 +95,7 @@ const reportHTMLTemplate = `<!DOCTYPE html>
 <h2>3. 恢复文件清单 ({{len .Custody.OutputFiles}} 项)</h2>
 
 <div class="files-summary">
-  共 {{len .Custody.OutputFiles}} 个文件恢复成功；总大小 {{.TotalSizeHuman}}。
+  共收录 {{len .Custody.OutputFiles}} 个文件，包括部分恢复的文件。总大小 {{.TotalSizeHuman}}。
   每个文件的 SHA-256 已单独记录，任何字节级修改可被检测。
 </div>
 
@@ -136,7 +138,7 @@ const reportHTMLTemplate = `<!DOCTYPE html>
 
     {{if .Signed.TSAURL}}
       <hr style="margin: 20px 0; border: none; border-top: 1px solid #ddd;">
-      <strong class="sig-ok">✓ RFC 3161 可信时间戳</strong><br>
+      <strong>RFC 3161 响应已保存，证书链待独立校验</strong><br>
       <div style="font-size: 13px; margin-top: 8px;">
         <p>TSA：<code>{{.Signed.TSAURL}}</code></p>
         <p>时间戳：{{.Signed.TSATimestamp.Format "2006-01-02 15:04:05 UTC"}}</p>
@@ -145,7 +147,7 @@ const reportHTMLTemplate = `<!DOCTYPE html>
     {{else}}
       <hr style="margin: 20px 0; border: none; border-top: 1px solid #ddd;">
       <strong class="sig-none">✗ RFC 3161 时间戳缺失</strong>
-      <p style="font-size: 13px;">TSA 服务不可达或网络受限；签名仍合法但无外部时间证明。</p>
+      <p style="font-size: 13px;">本次未提供外部时间证明。</p>
     {{end}}
   {{else}}
     <hr style="margin: 20px 0; border: none; border-top: 1px solid #ddd;">
@@ -159,7 +161,7 @@ const reportHTMLTemplate = `<!DOCTYPE html>
 <ol>
   <li>获取 evidence.zip 解压出 <code>custody.signed.json</code> + <code>public_key.pem</code> + <code>tsa_response.tsr</code></li>
   <li>执行 <code>bash verify.sh</code> 自动验证 Ed25519 签名</li>
-  <li>执行 <code>openssl ts -reply -in tsa_response.tsr -text</code> 查看 RFC 3161 时间戳详细</li>
+  <li>如有 RFC 3161 响应，请按压缩包内 README.txt 指定可信证书链验证</li>
   <li>对 OutputFiles 中每条重算 SHA-256 比对 → 确认文件未被篡改</li>
 </ol>
 
@@ -187,27 +189,38 @@ func humanSize(b int64) string {
 }
 
 // GenerateHTMLReport 生成专业取证报告 HTML，写到 outputDir/evidence_report.html。
-// signedJSONPath 可选；若指向有效 custody.signed.json 则报告里展示签名信息。
 func GenerateHTMLReport(outputDir string) (string, error) {
-	// 优先读 custody.signed.json，缺就读 custody.json
+	root, err := os.OpenRoot(outputDir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	if err := generateHTML(root); err != nil {
+		return "", err
+	}
+	return filepath.Join(outputDir, "evidence_report.html"), nil
+}
+
+func generateHTML(root *os.Root) error {
 	var signed *SignedCustody
 	var basic Custody
-
-	if signedBytes, err := os.ReadFile(filepath.Join(outputDir, "custody.signed.json")); err == nil {
-		var s SignedCustody
-		if err := json.Unmarshal(signedBytes, &s); err == nil {
-			signed = &s
-			basic = s.Custody
+	raw, err := root.ReadFile("custody.signed.json")
+	switch {
+	case err == nil:
+		if err := VerifySignedCustody(raw); err != nil {
+			return err
 		}
-	}
-	if signed == nil {
-		plainBytes, err := os.ReadFile(filepath.Join(outputDir, "custody.json"))
+		if err := json.Unmarshal(raw, &signed); err != nil {
+			return err
+		}
+		basic = signed.Custody
+	case errors.Is(err, os.ErrNotExist):
+		basic, err = readManifest(root)
 		if err != nil {
-			return "", fmt.Errorf("读保管链失败（请先 BuildAndWrite）: %w", err)
+			return err
 		}
-		if err := json.Unmarshal(plainBytes, &basic); err != nil {
-			return "", fmt.Errorf("解保管链: %w", err)
-		}
+	default:
+		return err
 	}
 
 	var totalSize int64
@@ -233,17 +246,10 @@ func GenerateHTMLReport(outputDir string) (string, error) {
 	}
 	tmpl, err := template.New("report").Funcs(funcMap).Parse(reportHTMLTemplate)
 	if err != nil {
-		return "", fmt.Errorf("解析 template: %w", err)
+		return fmt.Errorf("解析 template: %w", err)
 	}
 
-	dest := filepath.Join(outputDir, "evidence_report.html")
-	f, err := os.Create(dest)
-	if err != nil {
-		return "", fmt.Errorf("创建 HTML 报告文件: %w", err)
-	}
-	defer f.Close()
-	if err := tmpl.Execute(f, data); err != nil {
-		return "", fmt.Errorf("渲染 HTML: %w", err)
-	}
-	return dest, nil
+	return writeExclusive(root, "evidence_report.html", func(out io.Writer) error {
+		return tmpl.Execute(out, data)
+	})
 }

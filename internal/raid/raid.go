@@ -20,6 +20,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"slices"
 
 	"data-recovery/internal/disk"
 )
@@ -144,16 +146,22 @@ func NewReader(cfg Config) (*Reader, error) {
 	if cfg.devicePath == "" {
 		cfg.devicePath = fmt.Sprintf("raid%d://%dx%d", cfg.Level, len(cfg.Disks), cfg.StripeBytes)
 	}
+	cfg.Disks = slices.Clone(cfg.Disks)
 	return &Reader{cfg: cfg}, nil
 }
 
 // Open / Close 透传给所有非 nil 子盘
 func (r *Reader) Open() error {
-	for _, d := range r.cfg.Disks {
+	for idx, d := range r.cfg.Disks {
 		if d == nil {
 			continue
 		}
 		if err := d.Open(); err != nil {
+			for _, opened := range r.cfg.Disks[:idx] {
+				if opened != nil {
+					_ = opened.Close()
+				}
+			}
 			return err
 		}
 	}
@@ -198,6 +206,10 @@ func (r *Reader) Size() (int64, error) {
 		return perDisk, nil
 	case Level5:
 		return perDisk * int64(len(r.cfg.Disks)-1), nil
+	case Level6:
+		return perDisk * int64(len(r.cfg.Disks)-2), nil
+	case Level10:
+		return perDisk * int64(len(r.cfg.Disks)/2), nil
 	}
 	return 0, fmt.Errorf("无法确定阵列大小")
 }
@@ -207,6 +219,9 @@ func (r *Reader) DevicePath() string { return r.cfg.devicePath }
 
 // ReadAt 是核心：按当前 level 翻译 logical → physical(disk_idx, disk_off)
 func (r *Reader) ReadAt(buf []byte, offset int64) (int, error) {
+	if offset < 0 || offset > math.MaxInt64-int64(len(buf)) {
+		return 0, fmt.Errorf("RAID 读取范围无效")
+	}
 	if len(buf) == 0 {
 		return 0, nil
 	}
@@ -271,14 +286,14 @@ func (r *Reader) readRAID6(buf []byte, offset int64) (int, error) {
 			got, err = r.cfg.Disks[diskIdx].ReadAt(buf[total:total+int(want)], diskOff)
 		} else {
 			// 重建目标盘：需要 stripe 级重建
-			got, err = r.rebuildRAID6Row(buf[total:total+int(want)], row, pCol, qCol, diskIdx, int(diskOff), int(want))
+			got, err = r.rebuildRAID6Row(buf[total:total+int(want)], pCol, qCol, diskIdx, diskOff)
 		}
 		total += got
 		if err != nil && err != io.EOF {
 			return total, err
 		}
-		if got == 0 {
-			break
+		if int64(got) != want {
+			return total, io.EOF
 		}
 	}
 	return total, nil
@@ -290,7 +305,7 @@ func (r *Reader) readRAID6(buf []byte, offset int64) (int, error) {
 //	a) 目标缺 + 其它盘（含 P、Q）都在 → 单缺场景：优先用 P（XOR）更快
 //	b) 两盘缺且都是数据盘 → 调 RAID6RecoverTwoDataDisks
 //	c) 两盘缺含 P/Q 一个 + 一个数据盘 → 用另一校验盘重建
-func (r *Reader) rebuildRAID6Row(out []byte, row int64, pCol, qCol, missingCol int64, diskOff int, readLen int) (int, error) {
+func (r *Reader) rebuildRAID6Row(out []byte, pCol, qCol, missingCol int64, diskOff int64) (int, error) {
 	n := int64(len(r.cfg.Disks))
 	// 找所有缺失列
 	missing := []int64{}
@@ -299,17 +314,15 @@ func (r *Reader) rebuildRAID6Row(out []byte, row int64, pCol, qCol, missingCol i
 			missing = append(missing, i)
 		}
 	}
-	// 读整行每个**可用**盘的 stripe 字节
-	stripe := r.cfg.StripeBytes
-	stripeReadOff := row * stripe
+	// P/Q equations operate byte-by-byte. Read only the requested slice of each member.
+	stripe := len(out)
 	rowData := make([][]byte, n)
 	for i := int64(0); i < n; i++ {
 		if r.cfg.Disks[i] == nil {
 			continue
 		}
 		rowData[i] = make([]byte, stripe)
-		cn, err := r.cfg.Disks[i].ReadAt(rowData[i], stripeReadOff)
-		if err != nil && cn == 0 {
+		if err := readStripe(r.cfg.Disks[i], rowData[i], diskOff); err != nil {
 			return 0, err
 		}
 	}
@@ -326,8 +339,7 @@ func (r *Reader) rebuildRAID6Row(out []byte, row int64, pCol, qCol, missingCol i
 				rebuilt[j] ^= rowData[i][j]
 			}
 		}
-		offInStripe := int(diskOff - int(stripeReadOff))
-		n2 := copy(out, rebuilt[offInStripe:offInStripe+readLen])
+		n2 := copy(out, rebuilt)
 		return n2, nil
 	}
 
@@ -344,14 +356,13 @@ func (r *Reader) rebuildRAID6Row(out []byte, row int64, pCol, qCol, missingCol i
 	if m1 == pCol || m2 == pCol || m1 == qCol || m2 == qCol {
 		// 用 P-only 重建非-P/Q 的那个缺失数据盘
 		// 简化：如果 missingCol 就是数据盘，只要另一个校验盘活着 + 所有其它数据盘
-		var parityAlive []byte
+
 		if m1 == pCol || m2 == pCol {
-			parityAlive = qData // P 缺用 Q 重建（需要 GF α^i 累加反向）
+
 			// Q = Σ α^i · Di → 缺失数据盘 Dx = (Q - Σ_{i≠x,其它都在} α^i·Di) / α^x
-			return rebuildSingleDataDiskFromQ(out, rowData, qData, missingCol, n, pCol, qCol, diskOff, stripeReadOff, readLen)
+			return rebuildSingleDataDiskFromQ(out, rowData, qData, missingCol, n, pCol, qCol)
 		}
-		parityAlive = pData
-		_ = parityAlive
+
 		// P 活 + Q 缺 + 一个数据盘缺 → XOR 重建数据盘，同场景 a 算法
 		rebuilt := make([]byte, stripe)
 		for i := int64(0); i < n; i++ {
@@ -362,8 +373,7 @@ func (r *Reader) rebuildRAID6Row(out []byte, row int64, pCol, qCol, missingCol i
 				rebuilt[j] ^= rowData[i][j]
 			}
 		}
-		offInStripe := int(diskOff - int(stripeReadOff))
-		return copy(out, rebuilt[offInStripe:offInStripe+readLen]), nil
+		return copy(out, rebuilt), nil
 	}
 
 	// 场景 b：两个都是数据盘 → 调 RAID6RecoverTwoDataDisks
@@ -386,16 +396,14 @@ func (r *Reader) rebuildRAID6Row(out []byte, row int64, pCol, qCol, missingCol i
 	} else {
 		rebuilt = dy
 	}
-	offInStripe := int(diskOff - int(stripeReadOff))
-	return copy(out, rebuilt[offInStripe:offInStripe+readLen]), nil
+	return copy(out, rebuilt), nil
 }
 
 // rebuildSingleDataDiskFromQ P 缺时用 Q 重建某个数据盘：
 //
 //	Dx = (Q - Σ_{i≠x 的所有数据盘} α^i·Di) / α^x
-func rebuildSingleDataDiskFromQ(out []byte, rowData [][]byte, qData []byte, missingCol, n, pCol, qCol int64, diskOff int, stripeReadOff int64, readLen int) (int, error) {
+func rebuildSingleDataDiskFromQ(out []byte, rowData [][]byte, qData []byte, missingCol, n, pCol, qCol int64) (int, error) {
 	stripe := len(qData)
-	_ = pCol
 	// 取出数据盘视角 index
 	_, dataColMap := dataStripesView(rowData, n, pCol, qCol)
 	x := findDataIdx(dataColMap, missingCol)
@@ -419,8 +427,7 @@ func rebuildSingleDataDiskFromQ(out []byte, rowData [][]byte, qData []byte, miss
 	for j := 0; j < stripe; j++ {
 		rebuilt[j] = gfDiv(qData[j]^accum[j], ax)
 	}
-	offInStripe := diskOff - int(stripeReadOff)
-	return copy(out, rebuilt[offInStripe:offInStripe+readLen]), nil
+	return copy(out, rebuilt), nil
 }
 
 // dataStripesView 按"数据盘顺序"摘出 rowData；返回 (dataStripes, colMap)
@@ -477,13 +484,6 @@ func (r *Reader) readRAID10(buf []byte, offset int64) (int, error) {
 		stripeIdx := logical / stripe
 		stripeOff := logical % stripe
 		pairIdx := stripeIdx % pairs
-		// 在 pair 里挑一块可用盘
-		var d disk.DiskReader
-		if r.cfg.Disks[pairIdx*2] != nil {
-			d = r.cfg.Disks[pairIdx*2]
-		} else {
-			d = r.cfg.Disks[pairIdx*2+1]
-		}
 		// pair 内的 stripe 序号
 		diskStripeNo := stripeIdx / pairs
 		diskOff := diskStripeNo*stripe + stripeOff
@@ -493,13 +493,13 @@ func (r *Reader) readRAID10(buf []byte, offset int64) (int, error) {
 		if want > remain {
 			want = remain
 		}
-		got, err := d.ReadAt(buf[total:total+int(want)], diskOff)
+		got, err := readMirror(r.cfg.Disks[pairIdx*2:pairIdx*2+2], buf[total:total+int(want)], diskOff)
 		total += got
 		if err != nil && err != io.EOF {
 			return total, err
 		}
-		if got == 0 {
-			break
+		if int64(got) != want {
+			return total, io.EOF
 		}
 	}
 	return total, nil
@@ -530,8 +530,8 @@ func (r *Reader) readRAID0(buf []byte, offset int64) (int, error) {
 		if err != nil && err != io.EOF {
 			return total, err
 		}
-		if got == 0 {
-			break
+		if int64(got) != want {
+			return total, io.EOF
 		}
 	}
 	return total, nil
@@ -540,14 +540,39 @@ func (r *Reader) readRAID0(buf []byte, offset int64) (int, error) {
 // ---------------- RAID 1 ----------------
 
 func (r *Reader) readRAID1(buf []byte, offset int64) (int, error) {
-	// 任一非 nil 盘都行；优先第一块
-	for _, d := range r.cfg.Disks {
+	return readMirror(r.cfg.Disks, buf, offset)
+}
+
+func readMirror(members []disk.DiskReader, buf []byte, offset int64) (int, error) {
+	var n int
+	var err error
+	for _, d := range members {
 		if d == nil {
 			continue
 		}
-		return d.ReadAt(buf, offset)
+		n, err = d.ReadAt(buf, offset)
+		if n == len(buf) && (err == nil || err == io.EOF) {
+			return n, nil
+		}
+		if errors.Is(err, disk.ErrReaderCancelled) {
+			return n, err
+		}
 	}
-	return 0, errors.New("RAID 1 没有可用盘")
+	if err == nil {
+		err = io.ErrUnexpectedEOF
+	}
+	return n, err
+}
+
+func readStripe(d disk.DiskReader, buf []byte, offset int64) error {
+	n, err := d.ReadAt(buf, offset)
+	if err != nil && err != io.EOF {
+		return err
+	}
+	if n != len(buf) {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
 }
 
 // ---------------- RAID 5 ----------------
@@ -593,8 +618,8 @@ func (r *Reader) readRAID5(buf []byte, offset int64) (int, error) {
 		if err != nil && err != io.EOF {
 			return total, err
 		}
-		if got == 0 {
-			break
+		if int64(got) != want {
+			return total, io.EOF
 		}
 	}
 	return total, nil
@@ -612,11 +637,10 @@ func (r *Reader) rebuildRAID5Row(out []byte, row int64, missingCol int64, parity
 		out[i] = 0
 	}
 	xorIn := func(d disk.DiskReader) error {
-		got, err := d.ReadAt(tmp, diskOff)
-		if err != nil && err != io.EOF {
+		if err := readStripe(d, tmp, diskOff); err != nil {
 			return err
 		}
-		for i := 0; i < got; i++ {
+		for i := range tmp {
 			out[i] ^= tmp[i]
 		}
 		return nil
@@ -647,3 +671,41 @@ func (r *Reader) rebuildRAID5Row(out []byte, row int64, missingCol int64, parity
 
 // 编译期断言 Reader 实现 disk.DiskReader
 var _ disk.DiskReader = (*Reader)(nil)
+
+// Reopen preserves disk order and missing slots in degraded arrays.
+func (r *Reader) Reopen() (disk.DiskReader, error) {
+	clone := &Reader{cfg: r.cfg}
+	clone.cfg.Disks = make([]disk.DiskReader, len(r.cfg.Disks))
+	for i, d := range r.cfg.Disks {
+		if d == nil {
+			continue
+		}
+		member, err := disk.OpenFresh(d)
+		if err != nil {
+			_ = clone.Close()
+			return nil, fmt.Errorf("重开 RAID 成员 %d: %w", i, err)
+		}
+		clone.cfg.Disks[i] = member
+	}
+	return clone, nil
+}
+func (r *Reader) SourcePaths() []string {
+	var paths []string
+	for _, d := range r.cfg.Disks {
+		if d != nil {
+			paths = append(paths, disk.SourcePaths(d)...)
+		}
+	}
+	return paths
+}
+
+// Cancel interrupts any pending I/O in the backing devices.
+func (r *Reader) Cancel() error {
+	var err error
+	for _, d := range r.cfg.Disks {
+		if c, ok := d.(disk.Canceller); ok {
+			err = errors.Join(err, c.Cancel())
+		}
+	}
+	return err
+}

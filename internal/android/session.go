@@ -25,6 +25,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"data-recovery/internal/safefile"
 )
 
 // ABEntry 一条 .ab 里的文件元数据（来自 tar header）
@@ -34,6 +36,7 @@ type ABEntry struct {
 	Mode      int64
 	ModTime   time.Time
 	IsDir     bool
+	IsRegular bool
 	IsSymlink bool
 	Linkname  string // 仅 IsSymlink=true
 }
@@ -44,10 +47,8 @@ type Backup struct {
 	Header    *ABHeader
 	MasterKey *MasterKey // 仅加密 backup 解锁后非 nil
 	// 缓存元数据：第一次 EnumerateFiles 把整个 tar 头扫一遍存这里
-	entries []ABEntry
-	// 偏移：每个 entry 在 tar 流里的字节起点（含 header）。
-	// RecoverFile 重新打开流后跳到这里读 header + body。
-	tarOffsets map[string]int64 // entry name → 它的 tar header 起点
+	entries  []ABEntry
+	identity os.FileInfo
 }
 
 // IsEncrypted 是否加密（已解锁不变）
@@ -62,18 +63,22 @@ var ErrEncrypted = errors.New("加密 .ab 备份，需要密码解密")
 //   - 非加密 backup → 正常返回
 //   - 加密 backup → 返回 ErrEncrypted（UI 弹密码框后再调一次）
 func DialBackup(_ context.Context, path, password string) (*Backup, error) {
-	f, err := os.Open(path)
+	f, err := safefile.OpenNoFollow(path)
 	if err != nil {
 		return nil, fmt.Errorf("打开 .ab 失败: %w", err)
 	}
 	defer f.Close()
 
+	identity, err := f.Stat()
+	if err != nil || !identity.Mode().IsRegular() {
+		return nil, fmt.Errorf("请选择普通 .ab 文件")
+	}
 	header, err := ParseHeader(f)
 	if err != nil {
 		return nil, err
 	}
 
-	b := &Backup{Path: path, Header: header}
+	b := &Backup{Path: path, Header: header, identity: identity}
 
 	if header.IsEncrypted() {
 		if password == "" {
@@ -113,11 +118,8 @@ func (b *Backup) EnumerateFiles(ctx context.Context, onEntry func(ABEntry)) erro
 	}
 	defer rc.Close()
 
-	tr := tar.NewReader(rc)
+	tr := tar.NewReader(contextReader{ctx, rc})
 	b.entries = b.entries[:0]
-	if b.tarOffsets == nil {
-		b.tarOffsets = make(map[string]int64)
-	}
 
 	for {
 		if ctx.Err() != nil {
@@ -136,6 +138,7 @@ func (b *Backup) EnumerateFiles(ctx context.Context, onEntry func(ABEntry)) erro
 			Mode:      hdr.Mode,
 			ModTime:   hdr.ModTime,
 			IsDir:     hdr.Typeflag == tar.TypeDir,
+			IsRegular: hdr.Typeflag == tar.TypeReg,
 			IsSymlink: hdr.Typeflag == tar.TypeSymlink,
 			Linkname:  hdr.Linkname,
 		}
@@ -188,7 +191,7 @@ func (b *Backup) RecoverMany(ctx context.Context, items []recoverItem) error {
 	}
 	defer rc.Close()
 
-	tr := tar.NewReader(rc)
+	tr := tar.NewReader(contextReader{ctx, rc})
 	missing := len(want)
 
 	for {
@@ -253,9 +256,13 @@ func writeTarEntry(r io.Reader, hdr *tar.Header, outPath string) error {
 
 // openTarReader 打开文件 + Seek 到 PayloadOffset + 返回解码后的 tar reader
 func (b *Backup) openTarReader() (io.ReadCloser, *os.File, error) {
-	f, err := os.Open(b.Path)
+	f, err := safefile.OpenNoFollow(b.Path)
 	if err != nil {
 		return nil, nil, fmt.Errorf("打开 .ab 失败: %w", err)
+	}
+	if err := b.checkFile(f); err != nil {
+		_ = f.Close()
+		return nil, nil, err
 	}
 	if _, err := f.Seek(b.Header.PayloadOffset, io.SeekStart); err != nil {
 		f.Close()
@@ -268,6 +275,14 @@ func (b *Backup) openTarReader() (io.ReadCloser, *os.File, error) {
 	}
 	// 包一层 ReadCloser，关闭时同时关 f
 	return &fileBackedReadCloser{rc: rc, f: f}, f, nil
+}
+
+func (b *Backup) checkFile(f *os.File) error {
+	current, err := f.Stat()
+	if err != nil || b.identity == nil || !os.SameFile(b.identity, current) || current.Size() != b.identity.Size() || !current.ModTime().Equal(b.identity.ModTime()) {
+		return errors.New("所选 Android 备份文件已更改，请重新扫描")
+	}
+	return nil
 }
 
 type fileBackedReadCloser struct {
@@ -299,4 +314,60 @@ func AppDomainFromPath(p string) string {
 		return "shared(共享存储)"
 	}
 	return "(其它)"
+}
+
+// EntryStream reads selected regular files in tar order. One batch only
+// opens and decompresses the backup once, even when many files are selected.
+type EntryStream struct {
+	io.Closer
+	tar    *tar.Reader
+	backup *Backup
+	source *os.File
+	index  int
+}
+
+type contextReader struct {
+	ctx context.Context
+	src io.Reader
+}
+
+func (r contextReader) Read(b []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.src.Read(b)
+}
+
+func (b *Backup) OpenEntries(ctx context.Context) (*EntryStream, error) {
+	rc, f, err := b.openTarReader()
+	if err != nil {
+		return nil, err
+	}
+	return &EntryStream{Closer: rc, backup: b, source: f, tar: tar.NewReader(contextReader{ctx, rc})}, nil
+}
+
+// WriteEntry verifies the one-based position and name recorded during the scan.
+// Position disambiguates multiple tar headers with the same path.
+func (s *EntryStream) WriteEntry(index int, name string, dst io.Writer) error {
+	if index <= s.index {
+		return fmt.Errorf("备份条目顺序无效")
+	}
+	for {
+		hdr, err := s.tar.Next()
+		if err != nil {
+			return fmt.Errorf("读取备份条目 %s: %w", name, err)
+		}
+		s.index++
+		if s.index < index {
+			continue
+		}
+		if hdr.Name != name || hdr.Typeflag != tar.TypeReg {
+			return fmt.Errorf("%s 不是已扫描的普通文件", name)
+		}
+		_, err = io.Copy(dst, s.tar)
+		if check := s.backup.checkFile(s.source); check != nil {
+			return check
+		}
+		return err
+	}
 }

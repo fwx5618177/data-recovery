@@ -43,7 +43,7 @@ type FilesystemScanner interface {
 		onProgress func(types.ScanProgress),
 		onFound func(*types.RecoveredFile),
 	) ([]*types.RecoveredFile, error)
-	Recover(file *types.RecoveredFile, outputPath string) error
+	Recover(writer *SafeWriter, file *types.RecoveredFile, outputPath string) error
 }
 
 // ——— 下面的 compile-time 断言保证各 FS 实现不会悄悄漂离接口 ———
@@ -69,48 +69,48 @@ func (a *ntfsScannerAdapter) Name() string { return "ntfs" }
 func (a *ntfsScannerAdapter) Scan(ctx context.Context, r disk.DiskReader, op func(types.ScanProgress), of func(*types.RecoveredFile)) ([]*types.RecoveredFile, error) {
 	return a.e.runNTFSScan(ctx, r, 0, false, op, of)
 }
-func (a *ntfsScannerAdapter) Recover(file *types.RecoveredFile, out string) error {
-	return a.e.recoverNTFSFile(file, out)
+func (a *ntfsScannerAdapter) Recover(writer *SafeWriter, file *types.RecoveredFile, out string) error {
+	return a.e.recoverNTFSFile(writer, file, out)
 }
 
 func (a *exfatScannerAdapter) Name() string { return "exfat" }
 func (a *exfatScannerAdapter) Scan(ctx context.Context, r disk.DiskReader, op func(types.ScanProgress), of func(*types.RecoveredFile)) ([]*types.RecoveredFile, error) {
 	return a.e.runEXFATScan(ctx, r, false, op, of)
 }
-func (a *exfatScannerAdapter) Recover(file *types.RecoveredFile, out string) error {
-	return a.e.recoverEXFATFile(file, out)
+func (a *exfatScannerAdapter) Recover(writer *SafeWriter, file *types.RecoveredFile, out string) error {
+	return a.e.recoverEXFATFile(writer, file, out)
 }
 
 func (a *fatScannerAdapter) Name() string { return "fat" }
 func (a *fatScannerAdapter) Scan(ctx context.Context, r disk.DiskReader, op func(types.ScanProgress), of func(*types.RecoveredFile)) ([]*types.RecoveredFile, error) {
 	return a.e.runFATScan(ctx, r, false, op, of)
 }
-func (a *fatScannerAdapter) Recover(file *types.RecoveredFile, out string) error {
-	return a.e.recoverFATFile(file, out)
+func (a *fatScannerAdapter) Recover(writer *SafeWriter, file *types.RecoveredFile, out string) error {
+	return a.e.recoverFATFile(writer, file, out)
 }
 
 func (a *extScannerAdapter) Name() string { return "ext" }
 func (a *extScannerAdapter) Scan(ctx context.Context, r disk.DiskReader, op func(types.ScanProgress), of func(*types.RecoveredFile)) ([]*types.RecoveredFile, error) {
 	return a.e.runEXTScan(ctx, r, false, op, of)
 }
-func (a *extScannerAdapter) Recover(file *types.RecoveredFile, out string) error {
-	return a.e.recoverEXTFile(file, out)
+func (a *extScannerAdapter) Recover(writer *SafeWriter, file *types.RecoveredFile, out string) error {
+	return a.e.recoverEXTFile(writer, file, out)
 }
 
 func (a *apfsScannerAdapter) Name() string { return "apfs" }
 func (a *apfsScannerAdapter) Scan(ctx context.Context, r disk.DiskReader, op func(types.ScanProgress), of func(*types.RecoveredFile)) ([]*types.RecoveredFile, error) {
 	return a.e.runAPFSScan(ctx, r, false, op, of)
 }
-func (a *apfsScannerAdapter) Recover(file *types.RecoveredFile, out string) error {
-	return a.e.recoverAPFSFile(file, out)
+func (a *apfsScannerAdapter) Recover(writer *SafeWriter, file *types.RecoveredFile, out string) error {
+	return a.e.recoverAPFSFile(writer, file, out)
 }
 
 func (a *hfsplusScannerAdapter) Name() string { return "hfsplus" }
 func (a *hfsplusScannerAdapter) Scan(ctx context.Context, r disk.DiskReader, op func(types.ScanProgress), of func(*types.RecoveredFile)) ([]*types.RecoveredFile, error) {
 	return a.e.runHFSPlusScan(ctx, r, false, op, of)
 }
-func (a *hfsplusScannerAdapter) Recover(file *types.RecoveredFile, out string) error {
-	return a.e.recoverHFSPlusFile(file, out)
+func (a *hfsplusScannerAdapter) Recover(writer *SafeWriter, file *types.RecoveredFile, out string) error {
+	return a.e.recoverHFSPlusFile(writer, file, out)
 }
 
 // Compile-time 保证六个 adapter 都满足接口；某个 FS 的方法签名漂了 build 就红。

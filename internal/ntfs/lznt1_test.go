@@ -81,7 +81,9 @@ func TestDecompressLZNT1_CompressedBackRef(t *testing.T) {
 	var body bytes.Buffer
 	body.WriteByte(0b0000_0010) // flag: bit0=literal 'A'; bit1=back-ref token
 	body.WriteByte('A')
-	binary.Write(&body, binary.LittleEndian, uint16(0x0000))
+	if err := binary.Write(&body, binary.LittleEndian, uint16(0x0000)); err != nil {
+		t.Fatal(err)
+	}
 
 	blockLen := body.Len()
 	buf := make([]byte, 2+blockLen)
@@ -116,7 +118,9 @@ func TestDecompressLZNT1_RejectsOutOfRangeBackRef(t *testing.T) {
 	// 构造：第一个 token 就是 back-ref，但已解压 0 字节 → offset 必然越界
 	var body bytes.Buffer
 	body.WriteByte(0b0000_0001) // flag: bit0 = back-ref token
-	binary.Write(&body, binary.LittleEndian, uint16(0x0000))
+	if err := binary.Write(&body, binary.LittleEndian, uint16(0x0000)); err != nil {
+		t.Fatal(err)
+	}
 
 	blockLen := body.Len()
 	buf := make([]byte, 2+blockLen)

@@ -50,7 +50,7 @@ type sendCmdInParams struct {
 // SENDCMDOUTPARAMS —— 输出，含 driverStatus + 512 字节数据
 type sendCmdOutParams struct {
 	cBufferSize  uint32
-	driverStatus [8]byte
+	driverStatus [12]byte // ntdddisk.h DRIVERSTATUS, including two reserved ULONGs
 	bBuffer      [512]byte
 }
 
@@ -98,7 +98,7 @@ func querySmartNative(_ context.Context, devicePath string) *SmartHealth {
 			"hint", "通常是没用管理员权限运行；右键→以管理员身份运行")
 		return nil
 	}
-	defer windows.CloseHandle(hFile)
+	defer func() { _ = windows.CloseHandle(hFile) }()
 
 	// v2.8.39: NVMe 路径
 	if isNVMeDrive(hFile) {
@@ -138,20 +138,18 @@ func querySmartNative(_ context.Context, devicePath string) *SmartHealth {
 	); err != nil {
 		return nil
 	}
-	h := parseATASmartData(pf.VendorSpecific[:])
+	if bytesReturned < 4 || (bytesReturned < uint32(unsafe.Sizeof(pf)) && pf.PredictFailure == 0) {
+		return nil
+	}
+	h := predictedHealth(pf.VendorSpecific[:], pf.PredictFailure != 0)
 	if h == nil || !h.Available {
 		return nil
 	}
-	if pf.PredictFailure != 0 {
-		h.Healthy = false
-	}
+
 	h.Source = "native"
 
 	// IDENTIFY DEVICE 拿 model / serial
-	if model, serial := readIdentifyWindows(hFile); model != "" || serial != "" {
-		h.Model = model
-		h.Serial = serial
-	}
+	h.Model, h.Serial, h.Firmware = readIdentifyWindows(hFile)
 	return h
 }
 
@@ -162,6 +160,10 @@ func querySmartNative(_ context.Context, devicePath string) *SmartHealth {
 //
 // 用 1KB 缓冲区接收（descriptor 主体 + trailing 字符串）。
 func readNVMeModelSerial(hFile windows.Handle) (string, string) {
+	return storageIdentity(readDeviceDescriptor(hFile))
+}
+
+func readDeviceDescriptor(hFile windows.Handle) []byte {
 	q := storagePropertyQuery{
 		PropertyID: 0, // StorageDeviceProperty
 		QueryType:  storageQueryStandard,
@@ -175,32 +177,16 @@ func readNVMeModelSerial(hFile windows.Handle) (string, string) {
 		&buf[0], uint32(len(buf)),
 		&bytesReturned, nil,
 	); err != nil {
-		return "", ""
+		return nil
 	}
-	if bytesReturned < 36 {
-		return "", ""
+	if bytesReturned > uint32(len(buf)) {
+		return nil
 	}
-	// STORAGE_DEVICE_DESCRIPTOR 字段偏移：
-	//   ProductIdOffset    @ offset 8 (DWORD)
-	//   SerialNumberOffset @ offset 24 (DWORD)
-	productOff := uint32(buf[8]) | uint32(buf[9])<<8 | uint32(buf[10])<<16 | uint32(buf[11])<<24
-	serialOff := uint32(buf[24]) | uint32(buf[25])<<8 | uint32(buf[26])<<16 | uint32(buf[27])<<24
-
-	readCString := func(off uint32) string {
-		if off == 0 || off >= bytesReturned {
-			return ""
-		}
-		end := off
-		for end < bytesReturned && buf[end] != 0 {
-			end++
-		}
-		return strings.TrimSpace(string(buf[off:end]))
-	}
-	return readCString(productOff), readCString(serialOff)
+	return buf[:bytesReturned]
 }
 
 // readIdentifyWindows 通过 SMART_RCV_DRIVE_DATA 发 IDENTIFY DEVICE (0xEC)
-func readIdentifyWindows(hFile windows.Handle) (string, string) {
+func readIdentifyWindows(hFile windows.Handle) (string, string, string) {
 	const inSize = uint32(unsafe.Sizeof(sendCmdInParams{})) + 511 // bBuffer 占位补到 512
 	in := make([]byte, inSize)
 	inP := (*sendCmdInParams)(unsafe.Pointer(&in[0]))
@@ -218,15 +204,21 @@ func readIdentifyWindows(hFile windows.Handle) (string, string) {
 		&out[0], outSize,
 		&bytesReturned, nil,
 	); err != nil {
-		return "", ""
+		return "", "", ""
+	}
+	if bytesReturned < outSize {
+		return "", "", ""
 	}
 	outP := (*sendCmdOutParams)(unsafe.Pointer(&out[0]))
+	if outP.cBufferSize < 512 || outP.driverStatus[0] != 0 {
+		return "", "", ""
+	}
 	// IDENTIFY DEVICE 数据：
 	//   word 10-19 (byte 20-39): Serial
 	//   word 27-46 (byte 54-93): Model
 	serial := ataSwapStringWindows(outP.bBuffer[20 : 20+20])
 	model := ataSwapStringWindows(outP.bBuffer[54 : 54+40])
-	return model, serial
+	return model, serial, ataSwapStringWindows(outP.bBuffer[46:54])
 }
 
 // ataSwapStringWindows IDENTIFY DEVICE 字符串字段是 16 位字节交换 + 末尾空格 padding
@@ -236,7 +228,7 @@ func ataSwapStringWindows(b []byte) string {
 		out[i] = b[i+1]
 		out[i+1] = b[i]
 	}
-	return strings.TrimSpace(string(out))
+	return strings.Trim(string(out), " \x00")
 }
 
 // tryParseDriveIndex 从 "disk0" / "physicaldrive0" / "0" 提取数字

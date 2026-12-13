@@ -126,8 +126,17 @@ func (r *DecryptingReader) Cancel() error {
 var _ disk.Canceller = (*DecryptingReader)(nil)
 
 // Size / SectorSize / DevicePath 透传或自定义
-func (r *DecryptingReader) Size() (int64, error) { return r.underlying.Size() }
-func (r *DecryptingReader) SectorSize() int      { return r.sectorSize }
+func (r *DecryptingReader) Size() (int64, error) {
+	size, err := r.underlying.Size()
+	if err != nil {
+		return 0, err
+	}
+	if r.volumeOffset < 0 || r.volumeOffset > size {
+		return 0, fmt.Errorf("卷起始偏移越界")
+	}
+	return size - r.volumeOffset, nil
+}
+func (r *DecryptingReader) SectorSize() int { return r.sectorSize }
 func (r *DecryptingReader) DevicePath() string {
 	if r.devicePath != "" {
 		return r.devicePath
@@ -239,3 +248,19 @@ func (r *DecryptingReader) ReadAt(p []byte, offset int64) (int, error) {
 
 // 编译期断言 DecryptingReader 实现 disk.DiskReader 接口
 var _ disk.DiskReader = (*DecryptingReader)(nil)
+
+// Reopen preserves the cipher and logical offsets but uses a new backing handle.
+// A scan's sector cache may contain stale bytes and must not be reused.
+func (r *DecryptingReader) Reopen() (disk.DiskReader, error) {
+	base, err := disk.OpenFresh(r.underlying)
+	if err != nil {
+		return nil, err
+	}
+	clone := *r
+	clone.underlying = base
+	clone.cache = nil
+
+	return &clone, nil
+}
+
+func (r *DecryptingReader) SourcePaths() []string { return disk.SourcePaths(r.underlying) }

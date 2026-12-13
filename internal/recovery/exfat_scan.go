@@ -200,16 +200,12 @@ func (e *Engine) cacheEXFATSource(id string, src exfatRecoverySource) {
 // 两条路径都走 cluster 级恢复（不走 byte offset 的 WriteFile），因为：
 //   - 连续存储如果 FileSize 恰好 ≤ ClusterSize 的边界情况处理复杂
 //   - 统一用 cluster 列表逻辑更简单，性能损失可忽略（磁盘 page cache 兜底）
-func (e *Engine) recoverEXFATFile(file *types.RecoveredFile, outputPath string) error {
+func (e *Engine) recoverEXFATFile(writer *SafeWriter, file *types.RecoveredFile, outputPath string) error {
 	e.mu.RLock()
 	source, ok := e.exfatSources[file.ID]
-	writer := e.writer
-	reader := e.reader
+	reader := writer.reader
 	e.mu.RUnlock()
 
-	if writer == nil {
-		return fmt.Errorf("写入器未初始化")
-	}
 	if !ok || source.Boot == nil {
 		return fmt.Errorf("exFAT 恢复源已丢失 (ID=%s)，请重新扫描后再恢复", file.ID)
 	}

@@ -72,7 +72,7 @@ describe('drive-adapters', () => {
         available: true,
         healthy: true,
         temperature: 58,
-        reallocated: 2,
+        reallocated: 0,
         pendingSectors: 0,
         uncorrectableErrors: 0,
       },
@@ -95,4 +95,34 @@ describe('drive-adapters', () => {
     expect(crit.healthSeverity).toBe('critical')
     expect(crit.healthLabel).toBe('危险')
   })
+})
+
+it('区分 SMART 属性缺失与实测为零', () => {
+  const summary = { available: true, healthy: true, source: 'diskutil', reallocated: 0 }
+  expect(adaptSmartHealth(summary, 'disk0').metrics[0].status).toBe('unavailable')
+  expect(
+    adaptSmartHealth({ ...summary, attributes: [{ id: 5, raw: 0 }] }, 'disk0').metrics[0].value,
+  ).toBe('0')
+})
+
+it('与扫盘引擎的 ATA 及 NVMe 风险条件一致', () => {
+  for (const risk of [
+    { reallocated: 1 },
+    { pendingSectors: 1 },
+    { temperature: 60 },
+    { criticalWarning: 1 },
+    { percentageUsed: 100 },
+    { mediaErrors: 1 },
+    { availableSpare: 9, spareThreshold: 10 },
+  ]) {
+    expect(
+      adaptSmartHealth({ available: true, healthy: true, ...risk }, 'disk').healthSeverity,
+    ).toBe('critical')
+  }
+  const h = adaptSmartHealth(
+    { available: true, healthy: true, percentageUsed: 90, mediaErrors: 0 },
+    'disk',
+  )
+  expect(h.healthSeverity).toBe('warning')
+  expect(h.metrics.find((m) => m.id === 'MEDIA')?.value).toBe('0')
 })

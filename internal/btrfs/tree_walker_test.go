@@ -134,10 +134,12 @@ func TestWalkFSTree_MultipleInodes(t *testing.T) {
 	}
 	reader := testutil.NewMemReader(img)
 	var seen []uint64
-	WalkFSTree(reader, sb, 0x10000, func(it *FSItem) bool {
+	if err := WalkFSTree(reader, sb, 0x10000, func(it *FSItem) bool {
 		seen = append(seen, it.ObjectID)
 		return true
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if len(seen) != 3 || seen[0] != 100 || seen[1] != 200 || seen[2] != 300 {
 		t.Errorf("多 inode 聚合错: %v", seen)
 	}
@@ -167,10 +169,12 @@ func TestWalkFSTree_StopsOnFalse(t *testing.T) {
 	}
 	reader := testutil.NewMemReader(img)
 	count := 0
-	WalkFSTree(reader, sb, 0x10000, func(it *FSItem) bool {
+	if err := WalkFSTree(reader, sb, 0x10000, func(it *FSItem) bool {
 		count++
 		return false // 立即停
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if count != 1 {
 		t.Errorf("应只回调 1 次然后停, got %d", count)
 	}

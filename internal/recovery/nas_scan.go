@@ -14,9 +14,9 @@ package recovery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -90,6 +90,11 @@ func (e *Engine) ScanSMBShare(
 	onProgress func(types.ScanProgress),
 	onFound func(*types.RecoveredFile),
 ) ([]*types.RecoveredFile, error) {
+	ctx, finish, err := e.beginScan(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
 	cfg := netfs.SMBScanConfig{
 		Host: req.Host, Port: req.Port,
 		User: req.User, Password: req.Password, Domain: req.Domain,
@@ -107,7 +112,7 @@ func (e *Engine) ScanSMBShare(
 
 	shares := req.Shares
 	if len(shares) == 0 {
-		if lst, err := sess.ListShares(); err == nil {
+		if lst, err := sess.ListSharesContext(ctx); err == nil {
 			shares = lst
 		} else {
 			logger.Warn("SMB 列 share 失败，需要用户显式指定", "err", err)
@@ -116,6 +121,7 @@ func (e *Engine) ScanSMBShare(
 	}
 
 	var files []*types.RecoveredFile
+	var walkErr error
 	for si, share := range shares {
 		if ctx.Err() != nil {
 			return files, ctx.Err()
@@ -137,7 +143,7 @@ func (e *Engine) ScanSMBShare(
 				return
 			}
 			files = append(files, rf)
-			e.cacheNASSource(rf.ID, NASRecoverySource{
+			e.cacheNASSource(rf, NASRecoverySource{
 				Kind: "smb",
 				SMB: &nasSMBRef{
 					Session: sess,
@@ -150,11 +156,18 @@ func (e *Engine) ScanSMBShare(
 			}
 		})
 		if err != nil {
+			walkErr = errors.Join(walkErr, err)
 			logger.Warn("SMB 扫描 share 失败", "share", share, "err", err)
 			continue
 		}
 	}
 
+	if walkErr != nil {
+		return files, walkErr
+	}
+	if err := ctx.Err(); err != nil {
+		return files, err
+	}
 	if onProgress != nil {
 		onProgress(types.ScanProgress{Phase: "smb", Percent: 100, FilesFound: len(files)})
 	}
@@ -169,6 +182,11 @@ func (e *Engine) ScanNFSExport(
 	onProgress func(types.ScanProgress),
 	onFound func(*types.RecoveredFile),
 ) ([]*types.RecoveredFile, error) {
+	ctx, finish, err := e.beginScan(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
 	cfg := netfs.NFSScanConfig{
 		Host: req.Host, NFSPort: req.NFSPort, MountPort: req.MountPort,
 		UID: req.UID, GID: req.GID,
@@ -193,6 +211,7 @@ func (e *Engine) ScanNFSExport(
 	}
 
 	var files []*types.RecoveredFile
+	var walkErr error
 	for ei, exp := range exports {
 		if ctx.Err() != nil {
 			return files, ctx.Err()
@@ -213,7 +232,7 @@ func (e *Engine) ScanNFSExport(
 				return
 			}
 			files = append(files, rf)
-			e.cacheNASSource(rf.ID, NASRecoverySource{
+			e.cacheNASSource(rf, NASRecoverySource{
 				Kind: "nfs",
 				NFS: &nasNFSRef{
 					Session: sess,
@@ -226,11 +245,18 @@ func (e *Engine) ScanNFSExport(
 			}
 		})
 		if err != nil {
+			walkErr = errors.Join(walkErr, err)
 			logger.Warn("NFS 扫描 export 失败", "export", exp, "err", err)
 			continue
 		}
 	}
 
+	if walkErr != nil {
+		return files, walkErr
+	}
+	if err := ctx.Err(); err != nil {
+		return files, err
+	}
 	if onProgress != nil {
 		onProgress(types.ScanProgress{Phase: "nfs", Percent: 100, FilesFound: len(files)})
 	}
@@ -282,18 +308,21 @@ func nfsEntryToRecoveredFile(e netfs.NFSDirEntryReport, host string) *types.Reco
 	}
 }
 
-func (e *Engine) cacheNASSource(id string, src NASRecoverySource) {
+func (e *Engine) cacheNASSource(file *types.RecoveredFile, src NASRecoverySource) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.nasSources == nil {
 		e.nasSources = make(map[string]NASRecoverySource)
 	}
-	e.nasSources[id] = src
+	if _, exists := e.nasSources[file.ID]; exists {
+		// Underscores in different share/path pairs can produce the same ID.
+		file.ID = fmt.Sprintf("nas_entry_%d", len(e.results)+1)
+	}
+	e.nasSources[file.ID] = src
+	e.results = append(e.results, file)
 }
 
-// recoverNASFile 把 NAS 文件拷贝到 outputPath。用 io.Copy 流式（避免大文件 OOM）。
-// 写完后做 SHA-256 校验（和本地恢复路径对齐）。
-func (e *Engine) recoverNASFile(file *types.RecoveredFile, outputPath string) error {
+func (e *Engine) streamNASFile(ctx context.Context, file *types.RecoveredFile, out io.Writer) error {
 	e.mu.RLock()
 	src, ok := e.nasSources[file.ID]
 	e.mu.RUnlock()
@@ -302,78 +331,69 @@ func (e *Engine) recoverNASFile(file *types.RecoveredFile, outputPath string) er
 		return fmt.Errorf("NAS 恢复源已丢失 (ID=%s)", file.ID)
 	}
 
-	// 打开远程 reader
-	var remoteReader io.ReaderAt
-	var remoteCloser io.Closer
+	// Apply an inactivity timeout, not a total time limit for a large file.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	idle := time.AfterFunc(time.Minute, cancel)
+	defer idle.Stop()
+	var remote remoteFile
 	switch src.Kind {
 	case "smb":
-		if src.SMB == nil {
+		if src.SMB == nil || src.SMB.Session == nil {
 			return fmt.Errorf("SMB 恢复源为空")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
 		handle, err := src.SMB.Session.OpenFileReader(ctx, src.SMB.Share, src.SMB.Path)
 		if err != nil {
 			return fmt.Errorf("SMB 打开远程文件失败: %w", err)
 		}
-		remoteReader = handle
-		remoteCloser = handle
-
+		remote = handle
 	case "nfs":
-		if src.NFS == nil {
+		if src.NFS == nil || src.NFS.Session == nil || len(src.NFS.FH) == 0 {
 			return fmt.Errorf("NFS 恢复源为空")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		defer cancel()
-		r := src.NFS.Session.OpenFileReader(ctx, src.NFS.FH, src.NFS.Size)
-		remoteReader = r
-		remoteCloser = r
-
+		remote = src.NFS.Session.OpenFileReader(ctx, src.NFS.FH, src.NFS.Size)
 	default:
 		return fmt.Errorf("未知 NAS 来源 kind=%q", src.Kind)
 	}
-	defer remoteCloser.Close()
+	defer remote.Close()
+	return copyRemoteFile(file, remote, out, idle)
+}
 
-	// 确保输出目录存在
-	if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
-		return fmt.Errorf("创建输出目录失败: %w", err)
-	}
+type remoteFile interface {
+	io.ReaderAt
+	io.Closer
+	Metadata() (int64, time.Time, error)
+}
 
-	// 流式拷贝：按 64KB 块，避免一次性加载整个大文件
-	tmpPath := outputPath + ".part"
-	outFile, err := os.Create(tmpPath)
-	if err != nil {
-		return fmt.Errorf("创建输出文件失败: %w", err)
-	}
-	defer func() {
-		outFile.Close()
-		_ = os.Remove(tmpPath) // 失败时清理；成功 rename 后 remove 也会是 no-op
-	}()
-
-	buf := make([]byte, 64*1024)
-	var offset int64
-	for {
-		n, rerr := remoteReader.ReadAt(buf, offset)
-		if n > 0 {
-			if _, werr := outFile.Write(buf[:n]); werr != nil {
-				return fmt.Errorf("写入本地文件失败: %w", werr)
-			}
-			offset += int64(n)
+func copyRemoteFile(file *types.RecoveredFile, remote remoteFile, out io.Writer, idle *time.Timer) error {
+	check := func() error {
+		size, mod, err := remote.Metadata()
+		if err != nil {
+			return err
 		}
-		if rerr != nil {
-			if rerr == io.EOF {
-				break
-			}
-			return fmt.Errorf("读远程文件失败: %w", rerr)
+		if size != file.Size || file.ModifiedTime != nil && !mod.Equal(*file.ModifiedTime) {
+			return fmt.Errorf("NAS 文件大小或修改时间已变化，请重新扫描")
 		}
+		return nil
 	}
-	if err := outFile.Close(); err != nil {
+	if err := check(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, outputPath); err != nil {
-		return fmt.Errorf("重命名输出文件失败: %w", err)
+	buf := make([]byte, 64<<10)
+	for off := int64(0); off < file.Size; {
+		idle.Reset(time.Minute)
+		n := min(file.Size-off, int64(len(buf)))
+		if err := streamRange(out, remote, off, n, false, buf); err != nil {
+			if errors.Is(err, errPreviewComplete) {
+				if changed := check(); changed != nil {
+					return changed
+				}
+			}
+			return err
+		}
+		off += n
 	}
-	return nil
+	return check()
 }
 
 // closeNASSessions 在 Engine.Shutdown 时被调用，拆除所有挂着的 NAS 连接。

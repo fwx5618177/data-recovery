@@ -254,3 +254,21 @@ func TestRAID5_RejectsTwoMissing(t *testing.T) {
 		t.Error("RAID 5 应拒绝缺 2 盘")
 	}
 }
+
+// A short surviving member must not implicitly contribute zeros to parity.
+func TestParityReconstructionRejectsShortMember(t *testing.T) {
+	short := testutil.NewMemReader([]byte("abc"))
+	full := testutil.NewMemReader([]byte("abcdefgh"))
+	for _, cfg := range []Config{
+		{Level: Level5, StripeBytes: 8, Disks: []disk.DiskReader{nil, short, full}},
+		{Level: Level6, StripeBytes: 8, Disks: []disk.DiskReader{nil, short, full, full}},
+	} {
+		r, err := NewReader(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.ReadAt(make([]byte, 8), 0); err == nil {
+			t.Fatalf("RAID %d accepted truncated stripe", cfg.Level)
+		}
+	}
+}

@@ -3,8 +3,8 @@
 package disk
 
 import (
+	"errors"
 	"fmt"
-	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -145,8 +145,14 @@ func getDiskFreeSpace(rootPath string) int64 {
 func listPhysicalDrives() ([]*types.DriveInfo, error) {
 	var drives []*types.DriveInfo
 
-	// 尝试打开 PhysicalDrive0 到 PhysicalDrive15
-	for i := 0; i <= 15; i++ {
+	indices, err := physicalDriveIndices(func(buf []uint16) (int, bool, error) {
+		n, e := windows.QueryDosDevice(nil, &buf[0], uint32(len(buf)))
+		return int(n), errors.Is(e, windows.ERROR_INSUFFICIENT_BUFFER), e
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, i := range indices {
 		devicePath := fmt.Sprintf(`\\.\PhysicalDrive%d`, i)
 		pathPtr, err := windows.UTF16PtrFromString(devicePath)
 		if err != nil {
@@ -163,8 +169,11 @@ func listPhysicalDrives() ([]*types.DriveInfo, error) {
 			0,
 			0,
 		)
+		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			// Device metadata can still be available without read privileges.
+			handle, err = windows.CreateFile(pathPtr, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, 0, 0)
+		}
 		if err != nil {
-			// 无法打开，跳过此设备
 			continue
 		}
 
@@ -179,13 +188,15 @@ func listPhysicalDrives() ([]*types.DriveInfo, error) {
 		info.Size = diskSize
 		info.SizeHuman = types.FormatSize(diskSize)
 
-		// 尝试判断是否为可移动设备（通过设备描述中的关键词）
-		if strings.Contains(strings.ToLower(info.Name), "usb") ||
-			strings.Contains(strings.ToLower(info.Name), "removable") {
-			info.IsRemovable = true
+		model, bus, removable := physicalDriveMetadata(readDeviceDescriptor(handle))
+		info.IsRemovable = removable
+		if model != "" {
+			info.Name += " · " + model
 		}
-
-		windows.CloseHandle(handle)
+		if bus != "" {
+			info.Name += " (" + bus + ")"
+		}
+		_ = windows.CloseHandle(handle)
 		drives = append(drives, info)
 	}
 
@@ -213,7 +224,7 @@ func getPhysicalDiskSize(handle windows.Handle) int64 {
 		&bytesReturned,
 		nil,
 	)
-	if err == nil {
+	if err == nil && bytesReturned == 8 && diskLength > 0 {
 		return diskLength
 	}
 
@@ -222,7 +233,9 @@ func getPhysicalDiskSize(handle windows.Handle) int64 {
 	err = setFilePointerEx(handle, 0, &size, windows.FILE_END)
 	if err == nil {
 		// 重置到开头
-		setFilePointerEx(handle, 0, nil, windows.FILE_BEGIN)
+		if setFilePointerEx(handle, 0, nil, windows.FILE_BEGIN) != nil {
+			return 0
+		}
 		return size
 	}
 

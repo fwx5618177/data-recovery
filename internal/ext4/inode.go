@@ -38,7 +38,7 @@ const (
 //	+0x1C  i_blocks_lo        uint32  占用 512 字节扇区数（注意是扇区不是块）
 //	+0x20  i_flags            uint32  bit 19 = use extents
 //	+0x28  i_block[15]        60 字节  data pointers / extent header
-//	+0x68  i_size_hi          uint32  ext4 文件大小高 32 位
+//	+0x6C  i_size_hi          uint32  ext4 文件大小高 32 位
 //	(后续字段省略)
 type Inode struct {
 	Number        uint64
@@ -51,6 +51,7 @@ type Inode struct {
 	Size          int64
 	AccessTime    time.Time
 	ChangeTime    time.Time
+	BirthTime     time.Time
 	ModifyTime    time.Time
 	DeleteTime    time.Time
 	BlockCount512 uint64 // 占用 512 字节扇区数
@@ -130,7 +131,8 @@ func (ir *InodeReader) ReadInode(inum uint64) (*Inode, error) {
 	}
 
 	// ext4 高 32 位文件大小
-	if ir.sb.Variant == VariantEXT4 && len(buf) >= 0x6C {
+	if ir.sb.Variant == VariantEXT4 && len(buf) >= 0x70 {
+		in.BirthTime = inodeBirthTime(buf)
 		sizeHi := binary.LittleEndian.Uint32(buf[0x6C:0x70])
 		in.Size |= int64(sizeHi) << 32
 	}
@@ -151,4 +153,28 @@ func (ir *InodeReader) ReadInode(inum uint64) (*Inode, error) {
 	copy(in.BlockField[:], buf[0x28:0x28+60])
 
 	return in, nil
+}
+
+// i_ctime is metadata change time. Use only a present i_crtime and its
+// extended seconds/nanoseconds, bounded by i_extra_isize, for creation.
+// https://www.kernel.org/doc/html/latest/filesystems/ext4/inodes.html
+func inodeBirthTime(b []byte) time.Time {
+	if len(b) < 0x94 {
+		return time.Time{}
+	}
+	end := 128 + int(binary.LittleEndian.Uint16(b[0x80:]))
+	if end < 0x94 || end > len(b) {
+		return time.Time{}
+	}
+	seconds := int64(int32(binary.LittleEndian.Uint32(b[0x90:])))
+	var nanos int64
+	if end >= 0x98 {
+		more := binary.LittleEndian.Uint32(b[0x94:])
+		seconds += int64(more&3) << 32
+		nanos = int64(more >> 2)
+	}
+	if seconds == 0 && nanos == 0 || nanos >= 1e9 {
+		return time.Time{}
+	}
+	return time.Unix(seconds, nanos).UTC()
 }

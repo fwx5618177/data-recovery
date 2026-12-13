@@ -9,7 +9,10 @@ import (
 
 func TestDetect_VeraCrypt_HighEntropy(t *testing.T) {
 	disk := make([]byte, 4096)
-	rand.Read(disk) // 全随机 = 高熵
+	// 全随机 = 高熵
+	if _, err := rand.Read(disk); err != nil {
+		t.Fatal(err)
+	}
 	r := testutil.NewMemReader(disk)
 	got, _ := Detect(r, 0)
 	if got == nil {

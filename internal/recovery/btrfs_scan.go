@@ -26,7 +26,7 @@ import (
 //   ✅ INODE_ITEM + INODE_REF / DIR_INDEX 关联文件名 + 父目录
 //   ✅ EXTENT_DATA 三种 type：inline / regular / prealloc
 //   ✅ 多 extent 拼接（chunk catalog 翻译 logical → physical）
-//   ❌ 压缩 extent：识别 compression type 字段但不解压（zlib / LZO / ZSTD）
+//   支持 zlib / ZSTD 压缩；LZO 报错并拒绝交付。
 //   ❌ RAID 5/6 parity 重建（单盘 RAID 0 / 1 / 10 走 stripes[0] OK）
 // ================================================================
 
@@ -258,20 +258,13 @@ func (e *Engine) cacheBtrfsSource(id string, src btrfsRecoverySource) {
 
 // recoverBtrfsFile 从缓存的 source 把 btrfs 文件按 extents 拼出来写盘。
 //
-// 当前限制：
-//   - 压缩 extent 直接拷贝原始（压缩后）字节，不解压；用户拿到的 .gz 风格垃圾
-//     提示（产品上应在 UI 上 warn 用户"压缩文件需用 btrfs-progs 打开"）
-//   - prealloc extent 写零（preallocated 但未写入实际数据）
-func (e *Engine) recoverBtrfsFile(file *types.RecoveredFile, outputPath string) error {
+// 预分配范围可填零，映射、解压或读取失败时拒绝发布该文件。
+func (e *Engine) recoverBtrfsFile(writer *SafeWriter, file *types.RecoveredFile, outputPath string) error {
 	e.mu.RLock()
 	source, ok := e.btrfsSources[file.ID]
-	writer := e.writer
-	reader := e.reader
+	reader := writer.reader
 	e.mu.RUnlock()
 
-	if writer == nil {
-		return fmt.Errorf("写入器未初始化")
-	}
 	if !ok || source.File == nil {
 		return fmt.Errorf("btrfs 恢复源已丢失 (ID=%s)", file.ID)
 	}

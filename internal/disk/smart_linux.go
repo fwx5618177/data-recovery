@@ -11,8 +11,7 @@ import (
 )
 
 // Linux 原生 SMART：HDIO_DRIVE_CMD ioctl 直接发 ATA SMART READ DATA 命令。
-// 不需要 cgo / 第三方库。NVMe 走单独的 NVME_IOCTL_ADMIN_CMD —— 当前先支持
-// SATA / IDE 老盘（数据恢复场景下最常见的就是这些有年头的盘）。
+// NVMe 通过 NVME_IOCTL_ADMIN_CMD 读取健康日志。
 //
 // 引用：linux/Documentation/ioctl/hdio.txt
 //   HDIO_DRIVE_CMD = 0x031F
@@ -32,8 +31,14 @@ const (
 )
 
 // querySmartNative 是 Linux 实现。/dev/sd*、/dev/hd* 是 ATA 设备；
-// /dev/nvme* 暂时返回 nil 让 fallback 接手（NVMe 单独的 admin command 协议）。
+
 func querySmartNative(ctx context.Context, devicePath string) *SmartHealth {
+	if ctx.Err() != nil {
+		return nil
+	}
+	if strings.HasPrefix(devicePath, "/dev/nvme") {
+		return queryLinuxNVMe(devicePath)
+	}
 	if !isATADevice(devicePath) {
 		return nil
 	}
@@ -84,6 +89,7 @@ func querySmartNative(ctx context.Context, devicePath string) *SmartHealth {
 	idBuf[2] = 0
 	idBuf[3] = 1
 	if errno := ioctl(f.Fd(), hdioDriveCmd, unsafe.Pointer(&idBuf[0])); errno == 0 {
+		h.Firmware = ataSwapString(idBuf[4+46 : 4+54])
 		h.Serial = ataSwapString(idBuf[4+20 : 4+20+20])
 		h.Model = ataSwapString(idBuf[4+54 : 4+54+40])
 	}

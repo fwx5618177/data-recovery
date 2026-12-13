@@ -3,8 +3,10 @@ package forensics
 import (
 	"bufio"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -29,12 +31,12 @@ func LoadNSRLFromFile(path string) (*NSRLDB, error) {
 		return nil, fmt.Errorf("打开 NSRL 文件: %w", err)
 	}
 	defer f.Close()
-	db := &NSRLDB{hashes: make(map[string]struct{}, 1<<20)}
+	db := &NSRLDB{hashes: make(map[string]struct{})}
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 	for scanner.Scan() {
 		s := strings.ToLower(strings.TrimSpace(scanner.Text()))
-		if len(s) == 64 { // SHA-256 hex
+		if decoded, e := hex.DecodeString(s); e == nil && len(decoded) == 32 { // SHA-256 hex
 			db.hashes[s] = struct{}{}
 		}
 	}
@@ -82,7 +84,7 @@ type VTClient struct {
 func NewVTClient(apiKey string) *VTClient {
 	return &VTClient{
 		APIKey: apiKey,
-		HTTP:   &http.Client{Timeout: 30 * time.Second},
+		HTTP:   &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 }
 
@@ -95,7 +97,13 @@ func (c *VTClient) LookupHash(ctx context.Context, sha256Hex string) (*VTReport,
 		return nil, fmt.Errorf("VirusTotal API key 为空")
 	}
 	url := "https://www.virustotal.com/api/v3/files/" + sha256Hex
-	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if raw, err := hex.DecodeString(sha256Hex); err != nil || len(raw) != 32 {
+		return nil, fmt.Errorf("无效的 SHA-256 摘要")
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
 	req.Header.Set("x-apikey", c.APIKey)
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
@@ -119,7 +127,7 @@ func (c *VTClient) LookupHash(ctx context.Context, sha256Hex string) (*VTReport,
 			} `json:"attributes"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&raw); err != nil {
 		return nil, err
 	}
 	stats := raw.Data.Attributes.LastAnalysisStats

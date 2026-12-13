@@ -1,11 +1,14 @@
 package carver
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 
 	"data-recovery/internal/disk"
+	"data-recovery/internal/zipstructure"
 )
 
 // =========================================================================
@@ -45,23 +48,6 @@ func readUint32LE(reader disk.DiskReader, offset int64) (uint32, error) {
 		return 0, err
 	}
 	return binary.LittleEndian.Uint32(b), nil
-}
-
-// readUint64BE 从 offset 处读取大端序 uint64
-func readUint64BE(reader disk.DiskReader, offset int64) (uint64, error) {
-	b, err := readBytesAt(reader, offset, 8)
-	if err != nil {
-		return 0, err
-	}
-	return binary.BigEndian.Uint64(b), nil
-}
-
-// min64 返回两个 int64 中较小的一个
-func min64(a, b int64) int64 {
-	if a < b {
-		return a
-	}
-	return b
 }
 
 // =========================================================================
@@ -362,83 +348,31 @@ func detectPDFSize(reader disk.DiskReader, offset int64, maxSize int64) int64 {
 
 // detectZIPSize 搜索 EOCD 记录来确定 ZIP 文件大小
 func detectZIPSize(reader disk.DiskReader, offset int64, maxSize int64) int64 {
-	const blockSize = 64 * 1024
-	buf := make([]byte, blockSize)
-
-	endLimit := offset + maxSize
-	pos := offset
-	var bestSize int64
-
-	for pos < endLimit {
-		readLen := endLimit - pos
-		if readLen > int64(blockSize) {
-			readLen = int64(blockSize)
-		}
-
-		n, err := reader.ReadAt(buf[:readLen], pos)
-		if n < 4 {
-			break
-		}
-
-		// 在 buf[:n] 中搜索 EOCD 签名 PK\x05\x06
-		for i := 0; i <= n-4; i++ {
-			if buf[i] != 0x50 || buf[i+1] != 0x4B || buf[i+2] != 0x05 || buf[i+3] != 0x06 {
-				continue
-			}
-
-			eocdDiskOffset := pos + int64(i)
-			eocdFileOffset := eocdDiskOffset - offset // EOCD 在文件内的偏移
-
-			// 读取完整 EOCD 记录（至少 22 字节）
-			eocd, eocdErr := readBytesAt(reader, eocdDiskOffset, 22)
-			if eocdErr != nil || len(eocd) < 22 {
-				continue
-			}
-
-			// 偏移 12: central directory size (4 bytes LE)
-			cdSize := uint32(eocd[12]) | uint32(eocd[13])<<8 | uint32(eocd[14])<<16 | uint32(eocd[15])<<24
-			// 偏移 16: offset of central directory (4 bytes LE)
-			cdOffset := uint32(eocd[16]) | uint32(eocd[17])<<8 | uint32(eocd[18])<<16 | uint32(eocd[19])<<24
-			// 偏移 20: comment length (2 bytes LE)
-			commentLen := uint16(eocd[20]) | uint16(eocd[21])<<8
-
-			// 验证: central directory 应该在 EOCD 之前
-			// cdOffset + cdSize 应该大致等于 eocdFileOffset
-			cdEnd := int64(cdOffset) + int64(cdSize)
-			if cdEnd > eocdFileOffset+1 {
-				// 可能是 ZIP64 或者假阳性，跳过严格验证但仍尝试使用
-				// 对于 ZIP64，central directory offset 可能是 0xFFFFFFFF
-				if cdOffset != 0xFFFFFFFF {
-					continue
-				}
-			}
-
-			totalSize := eocdFileOffset + 22 + int64(commentLen)
-
-			// 验证注释区域不超出搜索范围
-			if totalSize > maxSize {
-				continue
-			}
-
-			// 取最大的合法 EOCD（增量 ZIP 可能有多个 PK\x05\x06）
-			if totalSize > bestSize {
-				bestSize = totalSize
-			}
-		}
-
-		// 向前推进，保留 overlap 避免签名跨块边界
-		advance := int64(n) - 3
-		if advance < 1 {
-			advance = int64(n)
-		}
-		pos += advance
-
-		if err != nil && int64(n) < readLen {
-			break
-		}
+	if offset < 0 || maxSize < 22 || offset > math.MaxInt64-maxSize {
+		return 0
 	}
-
-	return bestSize
+	buf := make([]byte, min(maxSize, 64<<10))
+	limit := offset + maxSize
+	for pos := offset; pos < limit; {
+		n, err := reader.ReadAt(buf[:min(int64(len(buf)), limit-pos)], pos)
+		for i := 0; i+4 <= n; {
+			index := bytes.Index(buf[i:n], []byte(zipstructure.EOCD))
+			if index < 0 {
+				break
+			}
+			i += index
+			start, end, ok := zipstructure.Bounds(reader, pos+int64(i), limit, maxSize)
+			if ok && start == offset {
+				return end - start
+			}
+			i += 4
+		}
+		if n < 4 || err != nil {
+			break
+		}
+		pos += int64(n) - 3
+	}
+	return 0
 }
 
 // =========================================================================
@@ -452,75 +386,35 @@ func detectZIPSize(reader disk.DiskReader, offset int64, maxSize int64) int64 {
 
 // detectMP4Size 解析顶级 atom 链来确定 MP4/MOV 文件大小
 func detectMP4Size(reader disk.DiskReader, offset int64, maxSize int64) int64 {
-	// v2.8.14: 业界标准做法 —— 先试 moov sample-table 精确计算
-	// （参考 iso_bmff_size.go）。这条路径处理"size=0 mdat"等 atom-walk 搞不定的情况。
-	// 失败才回退到下面的 atom-walk 启发式。
+	if offset < 0 || maxSize < 8 || offset > math.MaxInt64-maxSize {
+		return 0
+	}
 	if size := detectISOBMFFSizeFromSampleTable(reader, offset, maxSize); size > 0 {
 		return size
 	}
 
-	endLimit := offset + maxSize
-	pos := offset
-
-	for pos < endLimit {
-		// 读取 atom header: 4字节 size + 4字节 type
-		hdr, err := readBytesAt(reader, pos, 8)
-		if err != nil || len(hdr) < 8 {
+	// 只有已知边界的媒体或元数据块才可确定文件大小。size=0 代表
+	// 直到文件末尾，扫描原盘时不能用最大搜索范围代替这个未知边界。
+	pos, limit := offset, offset+maxSize
+	hasPayload := false
+	for limit-pos >= 8 {
+		b, ok := readBoxHeader(reader, pos)
+		if !ok || b.totalSize <= 0 || b.totalSize > limit-pos {
 			break
 		}
-
-		atomSize := int64(binary.BigEndian.Uint32(hdr[0:4]))
-		atomType := string(hdr[4:8])
-
-		// size == 0 表示 atom 延伸到文件末尾（无法确定精确大小）
-		if atomSize == 0 {
-			// 如果已经解析了一些 atom，使用 maxSize 作为上界
-			if pos > offset {
-				return maxSize
-			}
-			return maxSize
+		if pos > offset && b.boxType == "ftyp" {
+			break // 紧邻的第二个文件
 		}
-
-		// size == 1 表示使用 64-bit extended size
-		if atomSize == 1 {
-			extSize, extErr := readUint64BE(reader, pos+8)
-			if extErr != nil {
-				break
-			}
-			atomSize = int64(extSize)
-			// 64-bit size 包含 header 的 16 字节
-			if atomSize < 16 {
-				break // 无效
-			}
-		} else if atomSize < 8 {
-			// 标准 size 包含 header 的 8 字节，最小合法值为 8
-			break
+		switch b.boxType {
+		case "mdat", "meta", "idat":
+			hasPayload = true
 		}
-
-		// 验证 type 是合法的 ASCII 可打印字符
-		if !isValidAtomType(atomType) {
-			break
-		}
-
-		// 检查 atom 是否超出搜索范围
-		nextPos := pos + atomSize
-		if nextPos > endLimit {
-			// 如果这是第一个 atom 且明显过大，可能数据损坏
-			// 但如果已经成功解析了若干 atom，则最后一个可能是 mdat（很大）
-			if pos > offset {
-				// 信任此 atom 大小，即使超出 maxSize
-				return min64(nextPos-offset, maxSize)
-			}
-			break
-		}
-
-		pos = nextPos
+		pos += b.totalSize
 	}
-
-	if pos > offset {
-		return pos - offset
+	if !hasPayload {
+		return 0
 	}
-	return 0
+	return pos - offset
 }
 
 // isValidAtomType 检查 4 字节 atom type 是否为合法 ASCII 可打印字符

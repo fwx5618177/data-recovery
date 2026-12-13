@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"data-recovery/internal/backup"
+	"data-recovery/internal/desktoptools"
 	"data-recovery/internal/ocr"
 	"data-recovery/internal/updater"
 )
@@ -318,32 +318,30 @@ func (a *App) CancelPendingUpdate() error {
 	return updater.ClearPending()
 }
 
-// InstallTesseractViaWinget 在 Windows 上拉起 winget 自动安装 Tesseract OCR。
-//
-// v2.8.17 加 —— 之前 OCR 引擎未找到时只给个 GitHub releases 链接，国内用户经常
-// 访问不了；winget 内置在 Windows 11 + 10 21H1 后，命令一键安装。
-//
-// 用 cmd.exe /C start 包一层让 winget 在新 console 窗口跑（用户能看到进度 + UAC 提示）。
-// 安装完用户手动重启 OCR 搜图。
-//
-// 仅 Windows。其他系统返回错误。
+// InstallTesseractViaWinget 请求用户确认安装 Tesseract OCR。
 func (a *App) InstallTesseractViaWinget() error {
-	if runtime.GOOS != "windows" {
-		return fmt.Errorf("winget 仅在 Windows 可用；当前平台 %s 请用包管理器（apt/brew）", runtime.GOOS)
+	return a.confirmToolInstall("tesseract")
+}
+
+func (a *App) confirmToolInstall(name string) error {
+	if a.headless || a.ctx == nil {
+		return fmt.Errorf("需要在桌面窗口确认安装")
 	}
-	// 用 cmd /C start 让 winget 在独立窗口跑：用户能看到下载进度 + UAC 提示
-	// 不用 hideCmdWindow —— 这次我们故意要让用户看到 winget 的输出
-	cmd := exec.Command("cmd.exe", "/C", "start",
-		"winget", "install",
-		"--id", "UB-Mannheim.TesseractOCR",
-		"--accept-package-agreements",
-		"--accept-source-agreements",
-	)
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("拉起 winget 失败（请确认系统有 winget 命令；Win10 21H1+ 内置）: %w", err)
+	plan, err := desktoptools.Plan(name)
+	if err != nil {
+		return err
 	}
-	// 不 cmd.Wait() —— 让 winget 异步跑；用户装完自己点"刷新"或重新打开 OCR 搜图。
-	return nil
+	answer, err := wailsRuntime.MessageDialog(a.ctx, wailsRuntime.MessageDialogOptions{
+		Type: wailsRuntime.QuestionDialog, DefaultButton: "No", Title: "确认联网安装",
+		Message: fmt.Sprintf("是否联网安装 %s？\n\n软件源 %s\n程序 %s\n\n确认将接受软件源和软件包的许可协议，并安装当前可用版本。不会主动升级已安装版本。Windows 可能请求管理员授权。", plan.PackageID, plan.SourceURL, plan.Executable),
+	})
+	if err != nil {
+		return err
+	}
+	if answer != "Yes" {
+		return fmt.Errorf("已取消安装")
+	}
+	return desktoptools.InstallChecked(a.ctx, name, plan.Digest)
 }
 
 // ============================================================

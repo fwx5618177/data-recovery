@@ -114,6 +114,9 @@ export function ToolPage({
     Boolean(diskTarget?.includeDeletedPartitions),
   )
   const [unlockingVolume, setUnlockingVolume] = useState<any>(null)
+  const selectedVolumes = encryptedVolumes.filter((v) => v?.drivePath === selectedDrive?.path)
+  const probeError = selectedVolumes.find((v) => v.kind === 'probe-error')
+  const volumes = selectedVolumes.filter((v) => v.kind !== 'probe-error')
 
   useEffect(() => {
     if (diskTarget?.scanMode) setScanMode(diskTarget.scanMode)
@@ -170,12 +173,11 @@ export function ToolPage({
   const handlePrimaryAction = () => {
     if (!selectedDrive) return
     if (diskMode === 'bitlocker') {
-      const matched = encryptedVolumes.find(
-        (v) => v?.path && v.path.toLowerCase() === selectedDrive.path.toLowerCase(),
-      )
+      const matched = volumes.find((v) => v.kind === 'bitlocker')
       setUnlockingVolume(
         matched || {
-          path: selectedDrive.path,
+          drivePath: selectedDrive.path,
+          offset: 0,
           name: selectedDrive.name || selectedDrive.path,
           kind: 'bitlocker',
         },
@@ -507,7 +509,13 @@ export function ToolPage({
         )}
 
         {/* Encrypted Volumes Alert (BitLocker / FileVault / APFS) */}
-        {encryptedVolumes.length > 0 && (
+        {probeError && (
+          <div className="banner banner--warning" role="alert" style={{ marginTop: 14 }}>
+            <AlertTriangle size={16} className="banner__icon" />
+            <div className="banner__text">{probeError.note}</div>
+          </div>
+        )}
+        {volumes.length > 0 && (
           <div
             className="banner banner--warning"
             style={{
@@ -518,13 +526,13 @@ export function ToolPage({
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Lock size={16} className="banner__icon" />
-              <div className="banner__title">发现 {encryptedVolumes.length} 个加密 / 特殊卷</div>
+              <div className="banner__title">发现 {volumes.length} 个加密 / 特殊卷</div>
             </div>
             <div className="banner__text" style={{ marginBottom: 8 }}>
               支持对 BitLocker、VeraCrypt、LUKS 与 FileVault 加密卷进行内存透明解密扫描。
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {encryptedVolumes.map((v, i) => (
+              {volumes.map((v, i) => (
                 <div
                   key={`${v.drivePath}-${v.offset}-${i}`}
                   style={{
@@ -562,6 +570,7 @@ export function ToolPage({
                       <Lock size={12} /> 解锁并扫描
                     </button>
                   ) : (
+                    v.encrypted &&
                     onOpenEncryptedVolumeModal && (
                       <button
                         className="btn btn--sm btn--primary"

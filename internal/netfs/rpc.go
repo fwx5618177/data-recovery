@@ -71,7 +71,8 @@ const (
 // rpcClient 一个 TCP 长连接上的 RPC 客户端，可并发（锁住 wire 一次发一个请求）。
 // 用在小并发场景：一次恢复任务里通常就几条 session。
 type rpcClient struct {
-	conn net.Conn
+	conn      net.Conn
+	closeOnce sync.Once
 
 	// 单写锁：一次只能有一个请求在 fly。做并发优化要求实现 XID 路由 +
 	// 响应分发 goroutine，现在用不着——单请求 round-trip 典型 < 10ms。
@@ -96,8 +97,6 @@ func newRPCClient(ctx context.Context, host string, port int, authUID, authGID u
 	if err != nil {
 		return nil, fmt.Errorf("RPC dial %s:%d 失败: %w", host, port, err)
 	}
-	// 设个 deadline 防止 NAS 挂死
-	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
 
 	hn, err := getHostname()
 	if err != nil {
@@ -123,8 +122,8 @@ func (c *rpcClient) Close() error {
 	if c == nil || c.conn == nil {
 		return nil
 	}
-	err := c.conn.Close()
-	c.conn = nil
+	var err error
+	c.closeOnce.Do(func() { err = c.conn.Close() })
 	return err
 }
 
@@ -147,10 +146,36 @@ func (c *rpcClient) SetDeadline(t time.Time) error {
 //	reply_stat != accepted → auth 或协议版本错误
 //	accept_stat != success → 程序没找到 / 版本不匹配 / 参数畸形
 //	以上三类都是 err；只有 accept_stat == SUCCESS 才返回 (result, nil)
-func (c *rpcClient) call(program, version, procedure uint32, args []byte, useAuthUnix bool) ([]byte, error) {
+func (c *rpcClient) call(ctx context.Context, program, version, procedure uint32, args []byte, useAuthUnix bool) ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	// A mounted share can be idle for hours while the user reviews a scan.
+	// Bound each RPC, not the entire connection lifetime.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if c.conn == nil {
+		return nil, net.ErrClosed
+	}
+	deadline := time.Now().Add(time.Minute)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	conn := c.conn
+	if err := conn.SetDeadline(deadline); err != nil {
+		return nil, err
+	}
+	interrupted := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+		close(interrupted)
+	})
+	defer func() {
+		if !stop() {
+			<-interrupted
+		}
+	}()
 	xid := atomic.AddUint32(&c.nextXID, 1)
 
 	// 构造 RPC request body（不含 fragment header）
@@ -192,16 +217,29 @@ func (c *rpcClient) call(program, version, procedure uint32, args []byte, useAut
 	// 写 record：fragment header + body，last-fragment bit = 1
 	var hdr [4]byte
 	binary.BigEndian.PutUint32(hdr[:], uint32(len(body))|0x80000000)
-	if _, err := c.conn.Write(hdr[:]); err != nil {
+	if _, err := conn.Write(hdr[:]); err != nil {
+		_ = c.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("RPC 写 fragment header: %w", err)
 	}
-	if _, err := c.conn.Write(body); err != nil {
+	if _, err := conn.Write(body); err != nil {
+		_ = c.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("RPC 写 body: %w", err)
 	}
 
 	// 读 reply：可能多个 fragment（大 READ 响应常见）
-	reply, err := readFullRecord(c.conn)
+	reply, err := readFullRecord(conn)
 	if err != nil {
+		// A partially read record cannot safely be reused by another RPC.
+		_ = c.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("RPC 读应答: %w", err)
 	}
 

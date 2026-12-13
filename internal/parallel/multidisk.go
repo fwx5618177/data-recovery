@@ -55,20 +55,40 @@ func ScanMultiple(ctx context.Context, jobs []DiskJob, maxParallel int, cb ScanC
 	var wg sync.WaitGroup
 
 	for i, job := range jobs {
-		i, job := i, job
-		wg.Add(1)
-		sem <- struct{}{} // 占一个并行槽
-		go func() {
-			defer wg.Done()
+		sem <- struct{}{}
+		if err := ctx.Err(); err != nil {
+			<-sem
+			results[i] = JobResult{DrivePath: job.DrivePath, Err: err}
+			continue
+		}
+		wg.Go(func() {
 			defer func() { <-sem }()
-
+			defer func() {
+				if cb.OnDiskDone != nil {
+					cb.OnDiskDone(results[i])
+				}
+			}()
 			if cb.OnDiskStart != nil {
 				cb.OnDiskStart(job)
+			}
+			if err := ctx.Err(); err != nil {
+				results[i] = JobResult{DrivePath: job.DrivePath, Err: err}
+				return
 			}
 			engine := recovery.NewEngine()
 			defer engine.Shutdown()
 
+			// Register after the engine has installed its cancellation hook.
+			// AfterFunc also fires if cancellation happened during device open.
+			var stopWatcher func() bool
+			watcherDone := make(chan struct{})
 			scb := recovery.ScanCallbacks{
+				OnRegistered: func() {
+					stopWatcher = context.AfterFunc(ctx, func() {
+						defer close(watcherDone)
+						engine.Stop()
+					})
+				},
 				OnProgress: func(p types.ScanProgress) {
 					if cb.OnDiskProgress != nil {
 						cb.OnDiskProgress(job, p)
@@ -81,26 +101,15 @@ func ScanMultiple(ctx context.Context, jobs []DiskJob, maxParallel int, cb ScanC
 				},
 			}
 
-			// v2.8.31: ctx 监听必须**并发**跑 —— 之前的代码把 `<-ctx.Done() { engine.Stop() }`
-			// 放在 `engine.Scan` 返回之后，那时候扫描早就结束了，stop 完全没用。用户报
-			// "多盘并行扫描时停止扫描依然存在 IO 占用必须退出" 的真正原因。
-			// 现在开 watcher 在 Scan 跑的同时盯 ctx，触发就调 engine.Stop()。
-			watcherDone := make(chan struct{})
-			go func() {
-				select {
-				case <-ctx.Done():
-					engine.Stop()
-				case <-watcherDone:
-				}
-			}()
-
 			res, err := engine.Scan(job.DrivePath, job.Mode, scb)
-			close(watcherDone) // 通知 watcher 退出（如果是自然完成而非被 cancel）
-			results[i] = JobResult{DrivePath: job.DrivePath, Result: res, Err: err}
-			if cb.OnDiskDone != nil {
-				cb.OnDiskDone(results[i])
+			if stopWatcher != nil && !stopWatcher() {
+				<-watcherDone
 			}
-		}()
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
+			results[i] = JobResult{DrivePath: job.DrivePath, Result: res, Err: err}
+		})
 	}
 
 	wg.Wait()

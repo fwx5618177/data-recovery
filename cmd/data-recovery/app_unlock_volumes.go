@@ -7,21 +7,12 @@ package appcore
 //   <prefix>:keyDeriving / <prefix>:unlocked / <prefix>:wrongPassword
 //   scan:progress / scan:fileFound / scan:completed / scan:error
 //
-// 这个文件从 app.go 拆出，专门承接 Batch 5 (LUKS) + Batch 6 (VeraCrypt) 的
-// IPC 入口，让 app.go 主体回到"app 生命周期 + 历史 BitLocker / FileVault"的
-// 集中度。BitLocker / FileVault 因为接口签名比较复杂、共享 startScanWithUnlockedReader
-// 等辅助函数，留在 app.go 不动；待未来另一波清理时再统一搬。
-// ============================================================================
-
 import (
 	"errors"
 	"fmt"
 
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
-
 	"data-recovery/internal/disk"
 	"data-recovery/internal/luks"
-	"data-recovery/internal/recovery"
 	"data-recovery/internal/types"
 	"data-recovery/internal/veracrypt"
 )
@@ -116,7 +107,7 @@ func (a *App) unlockVCWithFunc(kind, drivePath, volumeOffsetHex, password string
 	appLogger.Info("VC 解锁开始", "kind", kind, "drive", drivePath, "offset", volumeOffset, "pim", pim)
 
 	progressCb := func(tried, total int, currentAlgo string) {
-		wailsRuntime.EventsEmit(a.ctx, "vc:trying", map[string]any{
+		a.emitEvent("vc:trying", map[string]any{
 			"tried":   tried,
 			"total":   total,
 			"current": currentAlgo,
@@ -130,7 +121,7 @@ func (a *App) unlockVCWithFunc(kind, drivePath, volumeOffsetHex, password string
 		underlying.Close()
 		appLogger.Warn("VC 解锁失败", "err", err)
 		if errors.Is(err, veracrypt.ErrWrongPassword) {
-			wailsRuntime.EventsEmit(a.ctx, "vc:wrongPassword", drivePath)
+			a.emitEvent("vc:wrongPassword", drivePath)
 		}
 		return fmt.Errorf("解锁失败: %w", err)
 	}
@@ -142,7 +133,7 @@ func (a *App) unlockVCWithFunc(kind, drivePath, volumeOffsetHex, password string
 		"payloadOffset", uv.Header.PayloadOffset,
 		"payloadSize", uv.Header.PayloadSize)
 
-	wailsRuntime.EventsEmit(a.ctx, "vc:unlocked", map[string]any{
+	a.emitEvent("vc:unlocked", map[string]any{
 		"isTrueCrypt":   uv.IsTrueCrypt,
 		"hash":          uv.HashAlgorithm,
 		"cipher":        uv.Cipher,
@@ -154,61 +145,11 @@ func (a *App) unlockVCWithFunc(kind, drivePath, volumeOffsetHex, password string
 	if uv.IsTrueCrypt {
 		containerLabel = "TrueCrypt"
 	}
-	a.mu.Lock()
-	a.currentDrive = types.DriveInfo{Path: fmt.Sprintf("%s (%s 已解锁)", drivePath, containerLabel)}
-	a.currentMode = mode
-	a.mu.Unlock()
-
-	a.scanSnapshotMu.Lock()
-	a.scanProgress = types.ScanProgress{}
-	a.scanFiles = nil
-	a.scanActive = true
-	a.scanSnapshotMu.Unlock()
-
-	callbacks := recovery.ScanCallbacks{
-		OnProgress: func(p types.ScanProgress) {
-			a.scanSnapshotMu.Lock()
-			a.scanProgress = p
-			a.scanSnapshotMu.Unlock()
-			wailsRuntime.EventsEmit(a.ctx, "scan:progress", p)
-		},
-		OnFileFound: func(f *types.RecoveredFile) {
-			a.scanSnapshotMu.Lock()
-			a.scanFiles = append(a.scanFiles, f)
-			a.scanSnapshotMu.Unlock()
-			wailsRuntime.EventsEmit(a.ctx, "scan:fileFound", f)
-		},
-	}
-
-	stopPersist := make(chan struct{})
-	go a.persistLoop(stopPersist)
-
-	go func() {
-		defer func() {
-			_ = uv.Reader.Close()
-			if err := underlying.Close(); err != nil {
-				appLogger.Warn("关闭 VC underlying reader 失败", "err", err)
-			}
-			_ = uv.Close()
-		}()
-
-		scanResult, err := a.engine.ScanWithReader(uv.Reader, types.ScanMode(mode), callbacks)
-		close(stopPersist)
-		a.scanSnapshotMu.Lock()
-		a.scanActive = false
-		a.scanSnapshotMu.Unlock()
-
-		if err != nil {
-			appLogger.Warn("VC 卷扫描出错", "err", err)
-			wailsRuntime.EventsEmit(a.ctx, "scan:error", err.Error())
-			return
-		}
-		appLogger.Info("VC 卷扫描完成", "files", len(scanResult.Files))
-		a.saveSnapshot(true)
-		wailsRuntime.EventsEmit(a.ctx, "scan:completed", scanResult)
-	}()
-
-	return nil
+	return a.startVirtualScan(fmt.Sprintf("%s (%s 已解锁)", drivePath, containerLabel), mode, uv.Reader, func() {
+		_ = uv.Reader.Close()
+		_ = underlying.Close()
+		_ = uv.Close()
+	})
 }
 
 // ====================================================================
@@ -265,7 +206,7 @@ func (a *App) UnlockLUKSAndScan(drivePath, volumeOffsetHex, password, mode strin
 
 	// 跨 keyslot 进度回调 → luks:keyDeriving 事件流
 	progressCb := func(stage string, tried, total int, info string) {
-		wailsRuntime.EventsEmit(a.ctx, "luks:keyDeriving", map[string]any{
+		a.emitEvent("luks:keyDeriving", map[string]any{
 			"drivePath": drivePath,
 			"offset":    volumeOffset,
 			"stage":     stage,
@@ -281,7 +222,7 @@ func (a *App) UnlockLUKSAndScan(drivePath, volumeOffsetHex, password, mode strin
 		appLogger.Warn("LUKS 解锁失败", "err", err)
 		// 区分错密码与其它错误，前端可以据此提示"再试一次"还是"换工具"
 		if errors.Is(err, luks.ErrWrongPassword) {
-			wailsRuntime.EventsEmit(a.ctx, "luks:wrongPassword", drivePath)
+			a.emitEvent("luks:wrongPassword", drivePath)
 		}
 		return fmt.Errorf("解锁失败: %w", err)
 	}
@@ -293,7 +234,7 @@ func (a *App) UnlockLUKSAndScan(drivePath, volumeOffsetHex, password, mode strin
 		"payloadOffset", uv.PayloadOffset,
 		"payloadSize", uv.PayloadSize)
 
-	wailsRuntime.EventsEmit(a.ctx, "luks:unlocked", map[string]any{
+	a.emitEvent("luks:unlocked", map[string]any{
 		"version":       uv.Version,
 		"slotId":        uv.SlotID,
 		"cipher":        uv.Cipher,
@@ -301,63 +242,9 @@ func (a *App) UnlockLUKSAndScan(drivePath, volumeOffsetHex, password, mode strin
 		"payloadSize":   uv.PayloadSize,
 	})
 
-	a.mu.Lock()
-	a.currentDrive = types.DriveInfo{Path: fmt.Sprintf("%s (LUKS%d 已解锁)", drivePath, uv.Version)}
-	a.currentMode = mode
-	a.mu.Unlock()
-
-	a.scanSnapshotMu.Lock()
-	a.scanProgress = types.ScanProgress{}
-	a.scanFiles = nil
-	a.scanActive = true
-	a.scanSnapshotMu.Unlock()
-
-	callbacks := recovery.ScanCallbacks{
-		OnProgress: func(p types.ScanProgress) {
-			a.scanSnapshotMu.Lock()
-			a.scanProgress = p
-			a.scanSnapshotMu.Unlock()
-			wailsRuntime.EventsEmit(a.ctx, "scan:progress", p)
-		},
-		OnFileFound: func(f *types.RecoveredFile) {
-			a.scanSnapshotMu.Lock()
-			a.scanFiles = append(a.scanFiles, f)
-			a.scanSnapshotMu.Unlock()
-			wailsRuntime.EventsEmit(a.ctx, "scan:fileFound", f)
-		},
-	}
-
-	stopPersist := make(chan struct{})
-	go a.persistLoop(stopPersist)
-
-	go func() {
-		defer func() {
-			// 1) 关闭虚拟解密 reader（no-op 但语义一致）
-			//    2) 关闭真正的底层磁盘 reader
-			//    3) 把 master_key 从内存抹掉
-			_ = uv.Reader.Close()
-			if err := underlying.Close(); err != nil {
-				appLogger.Warn("关闭 LUKS underlying reader 失败", "err", err)
-			}
-			_ = uv.Close()
-		}()
-
-		scanResult, err := a.engine.ScanWithReader(uv.Reader, types.ScanMode(mode), callbacks)
-		close(stopPersist)
-
-		a.scanSnapshotMu.Lock()
-		a.scanActive = false
-		a.scanSnapshotMu.Unlock()
-
-		if err != nil {
-			appLogger.Warn("LUKS 卷扫描出错", "err", err)
-			wailsRuntime.EventsEmit(a.ctx, "scan:error", err.Error())
-			return
-		}
-		appLogger.Info("LUKS 卷扫描完成", "files", len(scanResult.Files))
-		a.saveSnapshot(true)
-		wailsRuntime.EventsEmit(a.ctx, "scan:completed", scanResult)
-	}()
-
-	return nil
+	return a.startVirtualScan(fmt.Sprintf("%s (LUKS%d 已解锁)", drivePath, uv.Version), mode, uv.Reader, func() {
+		_ = uv.Reader.Close()
+		_ = underlying.Close()
+		_ = uv.Close()
+	})
 }

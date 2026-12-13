@@ -49,9 +49,12 @@ var ErrCompressionUnsupported = errors.New("btrfs: 不支持的压缩类型")
 //
 // 返回 [extentOffset, extentOffset+expectedLen) 的解压字节。
 //
-// 不区分 "解压后比 expectedLen 短" 与 "刚好" —— 短读返回拿到的字节，
-// 让 writer 上层决定是否补零；这样对部分损坏的 extent 仍能恢复一段。
+// 短读返回可用字节，写入器必须验证长度。损坏的压缩流直接返回错误。
 func DecompressExtent(rawDiskBytes []byte, compression uint8, expectedLen uint64, extentOffset uint64) ([]byte, error) {
+	const maxExtent = 256 << 20
+	if extentOffset > maxExtent || expectedLen > maxExtent-extentOffset {
+		return nil, fmt.Errorf("btrfs extent 超出解压范围")
+	}
 	if compression == BTRFS_COMPRESSION_NONE {
 		// 不压缩：直接按 [extentOffset, extentOffset+expectedLen) 切
 		start := int(extentOffset)
@@ -106,21 +109,21 @@ func decompressZlib(src []byte, maxOut uint64) ([]byte, error) {
 		return nil, fmt.Errorf("zlib reader 初始化: %w", err)
 	}
 	defer r.Close()
-	limit := int64(maxOut + 1024) // 给点余量
-	if limit > 256*1024*1024 {
-		// 上限 256MB；btrfs 单 extent 一般 ≤ 128KB
-		limit = 256 * 1024 * 1024
-	}
-	out, err := io.ReadAll(io.LimitReader(r, limit))
-	if err != nil && err != io.ErrUnexpectedEOF {
+	// A subrange may be shorter than its enclosing compressed extent.
+	limit := int64(max(maxOut+1024, 128<<10))
+	out, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
 		return nil, fmt.Errorf("zlib 解压: %w", err)
+	}
+	if int64(len(out)) > limit {
+		return nil, fmt.Errorf("zlib 解压结果超出上限")
 	}
 	return out, nil
 }
 
 // decompressZstd 用 klauspost/compress/zstd 解 ZSTD 流。
 func decompressZstd(src []byte, maxOut uint64) ([]byte, error) {
-	dec, err := zstd.NewReader(nil)
+	dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(max(maxOut+1024, 8<<20)))
 	if err != nil {
 		return nil, fmt.Errorf("zstd reader: %w", err)
 	}

@@ -1,0 +1,64 @@
+.wish-desk {
+  width: min(730px, 94vw);
+  max-height: min(88vh, 920px);
+  margin: auto;
+  padding: 0;
+  color: var(--text);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  box-shadow: 0 24px 75px #0004;
+  font: inherit;
+  font-size: 13px;
+  overflow: hidden;
+  -webkit-app-region: no-drag;
+}
+.wish-desk[open] { display: flex; flex-direction: column; }
+.wish-desk::backdrop { background: rgba(8, 15, 30, .46); backdrop-filter: blur(3px); }
+.wish-desk :is(header,footer,.wish-line) { display: flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.wish-desk :is(header,footer) { padding: 14px 20px; background: var(--bg-base); }
+.wish-desk header > svg { color: var(--accent); }
+.wish-desk header h2 { font-size: 15px; font-weight: 650; margin: 0; }
+.wish-desk :is(header,footer) button { margin-left:auto; }
+.wish-body { min-height: 0; overflow-y: auto; padding: 20px 22px; }
+.wish-desk fieldset, .wish-plan { display:flex; flex-direction:column; gap:14px; align-items:stretch; }
+.wish-desk fieldset { min-width: 0; border:0; padding:0; margin:0; }
+.wish-desk :is(small,p,b,span) { overflow-wrap:anywhere; user-select:text; }
+.wish-desk :is(p,small) { display:block; font-size:12px; line-height:1.6; color:var(--text-muted); margin:0; }
+.wish-desk .wish-line > :is(small,b,span) { flex: 1; min-width:120px; }
+.wish-desk :is(h3,ol) { margin:0; font-size:13px; line-height:1.65; }
+.wish-desk ol { padding-left:22px; }
+.wish-desk small svg { vertical-align:text-bottom; }
+.wish-desk button, .wish-desk :is(textarea,select,input:not([type=checkbox])) {
+  border:1px solid var(--border-strong);
+  border-radius:8px;
+  background:var(--bg-base);
+  color:var(--text);
+  font:inherit;
+  padding:8px 11px;
+  min-width:0;
+}
+.wish-desk button { cursor:pointer; display:inline-flex; gap:6px; align-items:center; justify-content:center; font-size:12px; }
+.wish-desk button:hover:not(:disabled), .wish-desk textarea:focus { border-color:var(--accent); }
+.wish-desk button:disabled { opacity:.48; cursor:default; }
+.wish-desk :is(input:not([type=checkbox]),select) { flex:1; min-width:140px; max-width:100%; }
+.wish-desk textarea { resize:vertical; min-height:92px; max-height:32vh; line-height:1.65; padding:12px; }
+.wish-desk .wish-go { background:#205ccc; color:#fff; border-color:transparent; font-weight:600; padding:10px 15px; }
+.wish-desk :is(label,summary) { font-size:12px; cursor:pointer; line-height:1.55; }
+.wish-desk input[type=checkbox] { accent-color:var(--accent); vertical-align:middle; margin:0 7px 0 0; }
+.wish-desk details[open] > * + * { margin-top:8px; }
+.wish-plan, .wish-stats, .wish-list {
+  padding:14px;
+  background:var(--bg-base);
+  border-radius:10px;
+  border:1px solid var(--border);
+  gap:7px;
+}
+.wish-list { margin-top:8px; max-height:200px; overflow:auto; }
+.wish-list > * + *, .wish-desk .wish-warning { margin-top:8px; }
+.wish-list label { display:flex; align-items:flex-start; padding:5px; }
+.wish-list label input { margin-top:3px !important; }
+.wish-desk .wish-warning { color: var(--text); font-weight:600; overflow-wrap:anywhere; }
+.wish-stats { display:grid; grid-template-columns:repeat(3,1fr); font-size:11px; color:var(--text-muted); }
+.wish-stats b { display:block; margin:4px 0; font-size:17px; color:var(--text); }
+.wish-desk footer span { color:var(--accent); }

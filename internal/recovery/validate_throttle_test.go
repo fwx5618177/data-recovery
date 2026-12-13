@@ -53,7 +53,7 @@ func TestValidateAll_ProgressThrottle(t *testing.T) {
 	}
 
 	start := time.Now()
-	eng.validateAll(files, fakeQuickReader{}, onProgress)
+	eng.validateAll(t.Context(), files, fakeQuickReader{}, onProgress)
 	elapsed := time.Since(start)
 
 	cnt := callbackCount.Load()

@@ -17,17 +17,17 @@ import (
 func forgeICOLike(colorPlanes, bitCount uint16, dataOff, dataSize uint32) []byte {
 	var buf bytes.Buffer
 	// ICONDIR
-	buf.Write([]byte{0x00, 0x00, 0x01, 0x00})          // reserved + type=1
-	binary.Write(&buf, binary.LittleEndian, uint16(1)) // count
+	buf.Write([]byte{0x00, 0x00, 0x01, 0x00})              // reserved + type=1
+	mustWriteFixture(&buf, binary.LittleEndian, uint16(1)) // count
 	// ICONDIRENTRY (16 bytes)
 	buf.WriteByte(16) // width
 	buf.WriteByte(16) // height
 	buf.WriteByte(0)  // color count
 	buf.WriteByte(0)  // reserved
-	binary.Write(&buf, binary.LittleEndian, colorPlanes)
-	binary.Write(&buf, binary.LittleEndian, bitCount)
-	binary.Write(&buf, binary.LittleEndian, dataSize)
-	binary.Write(&buf, binary.LittleEndian, dataOff)
+	mustWriteFixture(&buf, binary.LittleEndian, colorPlanes)
+	mustWriteFixture(&buf, binary.LittleEndian, bitCount)
+	mustWriteFixture(&buf, binary.LittleEndian, dataSize)
+	mustWriteFixture(&buf, binary.LittleEndian, dataOff)
 	// 填充到 dataOff+dataSize 的位置以让 detectICOSize 能通过大小检查
 	need := int(dataOff) + int(dataSize) - buf.Len()
 	if need > 0 {

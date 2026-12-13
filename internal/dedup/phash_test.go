@@ -21,7 +21,9 @@ func TestComputeAverageHash_Similar(t *testing.T) {
 			img.SetGray(0, 0, color.Gray{Y: 255})
 		}
 		var buf bytes.Buffer
-		png.Encode(&buf, img)
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
 		return buf.Bytes()
 	}
 
@@ -65,7 +67,9 @@ func TestComputeAverageHash_Different(t *testing.T) {
 			}
 		}
 		var buf bytes.Buffer
-		png.Encode(&buf, img)
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
 		return buf.Bytes()
 	}
 	h1, _ := ComputeAverageHash(bytes.NewReader(mkAll(0)))

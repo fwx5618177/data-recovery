@@ -235,9 +235,6 @@ export default function OCRSearchModal({ wailsApp, outputDir, onClose }: Props) 
                 <div className="banner__text" style={{ whiteSpace: 'pre-wrap' }}>
                   {status.notFoundHint}
                 </div>
-                {/* v2.8.17 Issue 10：一键 winget 安装。GitHub releases 在国内访问不稳，
-                    winget 内置在 Win10 21H1+ / Win11 命令一键。点击会打开 cmd 窗口
-                    让用户看到下载进度 + UAC 提示。 */}
                 {wailsApp?.Platform && (
                   <WingetInstallButton wailsApp={wailsApp} onInstalled={refreshStatus} />
                 )}
@@ -508,83 +505,60 @@ export default function OCRSearchModal({ wailsApp, outputDir, onClose }: Props) 
   )
 }
 
-/**
- * WingetInstallButton — v2.8.17 加。
- *
- * 给"OCR 引擎未找到"banner 用：一键 winget install Tesseract。比让用户去 GitHub
- * releases 手动下载安装包好得多（特别是国内访问 GitHub 不稳）。
- *
- * 用户点击 → 后端 cmd /C start winget install ... → 打开新 cmd 窗口跑 winget →
- * UAC 提示 → 下载安装 → 装完用户回这里点"我已安装，重新检测"或重开 OCR modal。
- */
 function WingetInstallButton({
   wailsApp,
   onInstalled,
 }: {
-  wailsApp: any
-  onInstalled: () => void
+  wailsApp: {
+    Platform(): string | Promise<string>
+    InstallTesseractViaWinget?: () => Promise<void>
+  }
+  onInstalled: () => Promise<void>
 }) {
-  const [platform, setPlatform] = useState<string>('')
-  const [launching, setLaunching] = useState(false)
-  const [launched, setLaunched] = useState(false)
+  const [platform, setPlatform] = useState('')
+  const [installing, setInstalling] = useState(false)
+  const [completed, setCompleted] = useState(false)
+  const [error, setError] = useState('')
 
   useEffect(() => {
-    wailsApp
-      ?.Platform?.()
-      .then((p: string) => setPlatform(p))
+    Promise.resolve(wailsApp.Platform())
+      .then(setPlatform)
       .catch(() => {})
   }, [wailsApp])
 
-  if (platform !== 'windows') {
-    return null // 非 Windows 不显示（macOS/Linux 用 brew/apt）
-  }
+  if (platform !== 'windows' || !wailsApp.InstallTesseractViaWinget) return null
 
   const handleInstall = async () => {
-    if (!wailsApp?.InstallTesseractViaWinget) return
-    setLaunching(true)
+    if (!wailsApp.InstallTesseractViaWinget || installing) return
+    setInstalling(true)
+    setError('')
     try {
       await wailsApp.InstallTesseractViaWinget()
-      setLaunched(true)
-      // 不自动 refresh —— winget 异步下载，用户装完手动点重新检测
-    } catch (err: any) {
-      const msg = err?.message || String(err)
-      // 简化错误：winget 不存在的话提示用户
-      if (msg.includes('winget') || msg.includes('找不到') || msg.includes('not found')) {
-        alert("找不到 winget 命令。请先在 Microsoft Store 搜索 'App Installer' 安装。")
-      } else {
-        alert('启动 winget 失败：' + msg)
-      }
+      setCompleted(true)
+      await onInstalled()
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setLaunching(false)
+      setInstalling(false)
     }
-  }
-
-  if (launched) {
-    return (
-      <div style={{ marginTop: 10, display: 'flex', gap: 8, alignItems: 'center' }}>
-        <span className="muted" style={{ fontSize: 'var(--text-xs)' }}>
-          ✓ 已启动 winget。装完后点击下方按钮重新检测：
-        </span>
-        <button className="btn btn--sm btn--primary" onClick={onInstalled}>
-          重新检测
-        </button>
-      </div>
-    )
   }
 
   return (
     <div style={{ marginTop: 10 }}>
+      <div className="muted" style={{ marginBottom: 6, fontSize: 'var(--text-xs)' }}>
+        {completed
+          ? 'WinGet 已完成。若仍未检测到 Tesseract，请重启本工具后重新检测。'
+          : '确认后将通过 WinGet 联网安装 tesseract-ocr.tesseract 并接受软件源和软件包协议。Windows 可能请求管理员授权。'}
+      </div>
       <button
+        type="button"
         className="btn btn--sm btn--primary"
-        onClick={handleInstall}
-        disabled={launching}
-        title="用 Windows 内置 winget 一键安装 Tesseract OCR（推荐）"
+        onClick={completed ? onInstalled : handleInstall}
+        disabled={installing}
       >
-        {launching ? '正在启动...' : '🚀 一键安装 (winget)'}
+        {installing ? '等待确认或安装完成…' : completed ? '重新检测' : '确认安装 Tesseract'}
       </button>
-      <span className="muted" style={{ marginLeft: 10, fontSize: 'var(--text-xs)' }}>
-        Win10 21H1+ / Win11 内置 winget；首次安装会弹 UAC 提示
-      </span>
+      {error && <div role="alert">{error}</div>}
     </div>
   )
 }

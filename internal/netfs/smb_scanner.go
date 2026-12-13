@@ -2,6 +2,7 @@ package netfs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -82,7 +83,9 @@ func DialSMB(ctx context.Context, cfg SMBScanConfig) (*SMBSession, error) {
 			Domain:   cfg.Domain,
 		},
 	}
-	sess, err := d.DialContext(ctx, conn)
+	authCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	sess, err := d.DialContext(authCtx, conn)
 	if err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("SMB 认证失败: %w", err)
@@ -97,7 +100,9 @@ func (s *SMBSession) Close() error {
 	}
 	var firstErr error
 	if s.session != nil {
-		if err := s.session.Logoff(); err != nil && firstErr == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := s.session.WithContext(ctx).Logoff(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 		s.session = nil
@@ -116,7 +121,13 @@ func (s *SMBSession) Close() error {
 //
 // 对应协议：DCE-RPC over SMB、srvsvc NetShareEnum。go-smb2 封好了。
 func (s *SMBSession) ListShares() ([]string, error) {
-	all, err := s.session.ListSharenames()
+	return s.ListSharesContext(context.Background())
+}
+
+func (s *SMBSession) ListSharesContext(ctx context.Context) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	all, err := s.session.WithContext(ctx).ListSharenames()
 	if err != nil {
 		return nil, fmt.Errorf("列出 share 失败: %w", err)
 	}
@@ -136,13 +147,33 @@ func (s *SMBSession) ListShares() ([]string, error) {
 //   - 深度限制：cfg.MaxDepth（默认 50），防止符号链接循环
 //   - 数量限制：cfg.MaxFiles（默认 1_000_000），防止"几亿文件的企业文件服务器"爆内存
 //   - ctx 取消：fs.WalkDir 本身不接 ctx，我们在 onEntry 里 double-check
-//   - 错误容忍：遇到某个子目录读权限不足时记录 log 继续扫其余，不整体失败
+//   - 部分目录不可读时继续遍历，最终明确返回不完整扫描错误
 func (s *SMBSession) WalkShare(
 	ctx context.Context,
 	shareName string,
 	cfg SMBScanConfig,
 	onEntry func(SMBDirEntry),
-) error {
+) (retErr error) {
+	share, err := s.session.WithContext(ctx).Mount(shareName)
+	if err != nil {
+		return fmt.Errorf("挂载 share %q 失败: %w", shareName, err)
+	}
+	// Unmount the original share even after the walk context is cancelled.
+	defer func() {
+		if err := unmount(share); err != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("卸载 share %q 失败: %w", shareName, err))
+		}
+	}()
+	return walkFS(ctx, share.WithContext(ctx).DirFS("."), s.host, shareName, cfg, onEntry)
+}
+
+func unmount(share *smb2.Share) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return share.WithContext(ctx).Umount()
+}
+
+func walkFS(ctx context.Context, root fs.FS, host, shareName string, cfg SMBScanConfig, onEntry func(SMBDirEntry)) error {
 	maxDepth := cfg.MaxDepth
 	if maxDepth <= 0 {
 		maxDepth = 50
@@ -152,14 +183,6 @@ func (s *SMBSession) WalkShare(
 		maxFiles = 1_000_000
 	}
 
-	share, err := s.session.Mount(shareName)
-	if err != nil {
-		return fmt.Errorf("挂载 share %q 失败: %w", shareName, err)
-	}
-	defer share.Umount()
-	share = share.WithContext(ctx) // 让 ctx 能打断读
-
-	root := share.DirFS(".")
 	var (
 		fileCount int
 		lastErr   error
@@ -184,10 +207,23 @@ func (s *SMBSession) WalkShare(
 
 		info, ierr := d.Info()
 		if ierr != nil {
-			return nil // skip entry
+			lastErr = ierr
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() && (d.Type()|info.Mode())&fs.ModeSymlink != 0 {
+			return fs.SkipDir
+		}
+		if !info.IsDir() && !info.Mode().IsRegular() {
+			return nil
+		}
+		if !fs.ValidPath(p) || strings.ContainsRune(p, '\\') || info.Size() < 0 {
+			return fmt.Errorf("SMB 条目路径或大小无效")
 		}
 		entry := SMBDirEntry{
-			Host:     s.host,
+			Host:     host,
 			Share:    shareName,
 			Path:     p,
 			Name:     path.Base(p),
@@ -213,8 +249,7 @@ func (s *SMBSession) WalkShare(
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	_ = lastErr // 有权限失败也不算整体失败；上层能从 files 数量判断
-	return nil
+	return lastErr
 }
 
 // OpenFileReader 打开 share 里指定文件作为 io.ReaderAt + io.Closer，供 Recover
@@ -223,24 +258,30 @@ func (s *SMBSession) OpenFileReader(
 	ctx context.Context,
 	shareName, filePath string,
 ) (*smbFileHandle, error) {
-	share, err := s.session.Mount(shareName)
+	share, err := s.session.WithContext(ctx).Mount(shareName)
 	if err != nil {
 		return nil, fmt.Errorf("挂载 share %q 失败: %w", shareName, err)
 	}
-	share = share.WithContext(ctx)
 	smbPath := strings.ReplaceAll(filePath, "/", `\`)
-	f, err := share.OpenFile(smbPath, 0, 0)
+	bound := share.WithContext(ctx)
+	info, err := bound.Lstat(smbPath)
 	if err != nil {
-		share.Umount()
-		return nil, fmt.Errorf("打开 %q 失败: %w", smbPath, err)
+		return nil, errors.Join(err, unmount(share))
 	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.Join(errors.New("SMB 来源不是普通文件"), unmount(share))
+	}
+	f, err := bound.OpenFile(smbPath, 0, 0)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("打开 %q 失败: %w", smbPath, err), unmount(share))
+	}
+	handle := &smbFileHandle{file: f, share: share}
 	fi, err := f.Stat()
 	if err != nil {
-		f.Close()
-		share.Umount()
-		return nil, err
+		return nil, errors.Join(err, handle.Close())
 	}
-	return &smbFileHandle{file: f, share: share, size: fi.Size()}, nil
+	handle.size = fi.Size()
+	return handle, nil
 }
 
 // smbFileHandle 一个单文件句柄，包含用完必须释放的 share。
@@ -252,13 +293,26 @@ type smbFileHandle struct {
 
 func (h *smbFileHandle) ReadAt(p []byte, off int64) (int, error) {
 	n, err := h.file.ReadAt(p, off)
-	if err == io.EOF && n > 0 {
+	if err == io.EOF && n == len(p) {
 		return n, nil
 	}
 	return n, err
 }
+func (h *smbFileHandle) Metadata() (int64, time.Time, error) {
+	info, err := h.file.Stat()
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return 0, time.Time{}, errors.New("SMB 文件类型已变化")
+	}
+	return info.Size(), info.ModTime(), nil
+}
 func (h *smbFileHandle) Size() int64 { return h.size }
 func (h *smbFileHandle) Close() error {
+	if h == nil {
+		return nil
+	}
 	var first error
 	if h.file != nil {
 		if err := h.file.Close(); err != nil && first == nil {
@@ -266,7 +320,7 @@ func (h *smbFileHandle) Close() error {
 		}
 	}
 	if h.share != nil {
-		if err := h.share.Umount(); err != nil && first == nil {
+		if err := unmount(h.share); err != nil && first == nil {
 			first = err
 		}
 	}

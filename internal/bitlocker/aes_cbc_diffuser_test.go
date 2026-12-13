@@ -109,8 +109,12 @@ func TestCBC_DifferentSectorsDifferentCT(t *testing.T) {
 	pt := make([]byte, 512)
 	ct1 := make([]byte, 512)
 	ct2 := make([]byte, 512)
-	c.EncryptSector(ct1, pt, 0)
-	c.EncryptSector(ct2, pt, 1)
+	if err := c.EncryptSector(ct1, pt, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.EncryptSector(ct2, pt, 1); err != nil {
+		t.Fatal(err)
+	}
 	if bytes.Equal(ct1, ct2) {
 		t.Error("不同 sector 的密文应不同（IV tweak 失效？）")
 	}

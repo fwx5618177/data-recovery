@@ -15,7 +15,7 @@ import (
 	// staticcheck SA1019：Twofish 是 legacy cipher——对，但取证恢复处理 *老存量*，
 	// 没得选；同 ripemd160 / RIPEMD-160 路径同理。
 	//lint:ignore SA1019 legacy VC compatibility
-	"golang.org/x/crypto/twofish"
+	"golang.org/x/crypto/twofish" //nolint:staticcheck // SA1019: required to read legacy volumes.
 	"golang.org/x/crypto/xts"
 )
 

@@ -41,8 +41,8 @@ func TestParseNVMeSmartHealthLog_Healthy(t *testing.T) {
 	if h.UncorrectableErrors != 0 {
 		t.Errorf("UncorrectableErrors: 期望 0, 得到 %d", h.UncorrectableErrors)
 	}
-	if h.Reallocated != 51 {
-		t.Errorf("Reallocated (= Unsafe Shutdowns): 期望 51, 得到 %d", h.Reallocated)
+	if h.UnsafeShutdowns != 51 || h.Reallocated != 0 || h.HasCriticalIssue() {
+		t.Errorf("非正常关机不应计为坏扇区: %+v", h)
 	}
 }
 
@@ -101,5 +101,50 @@ func TestParseNVMeSmartHealthLog_TruncatedLog(t *testing.T) {
 	short := make([]byte, 100)
 	if h := parseNVMeSmartHealthLog(short); h != nil {
 		t.Errorf("100B log 应返回 nil, 得到 %+v", h)
+	}
+}
+
+func TestNVMeReadCommandAndEmptyData(t *testing.T) {
+	c := linuxHealthCommand()
+	if binary.Size(c) != 72 || c.DataBytes != 512 || c.Opcode != 2 || c.CDW10 != 0x7f0002 || c.NSID != 0xffffffff || c.TimeoutMS == 0 {
+		t.Fatalf("%+v", c)
+	}
+	if parseNVMeSmartHealthLog(make([]byte, 512)) != nil {
+		t.Fatal("empty bridge response should be unknown")
+	}
+}
+
+func TestWindowsNVMeResponseStatusAndBounds(t *testing.T) {
+	b := windowsNVMeQuery()
+	put := binary.LittleEndian.PutUint32
+	if len(b) != 560 || b[0] != 50 || b[16] != 2 || b[24] != 40 {
+		t.Fatal("health property layout")
+	}
+	put(b, 48)
+	put(b[4:], 48)
+	b[48+3] = 100
+	if h := windowsNVMeResult(b, 560, true); h == nil || h.HasCriticalIssue() {
+		t.Fatal(h)
+	}
+	if windowsNVMeResult(b, 559, true) != nil {
+		t.Fatal("short descriptor accepted")
+	}
+	put(b[24:], 0xfffffff0)
+	if windowsNVMeResult(b, 560, true) != nil {
+		t.Fatal("invalid log offset accepted")
+	}
+	b = make([]byte, 656)
+	put(b[52:], 144)
+	put(b[36:], 512)
+	b[144] = 1
+	if windowsNVMeResult(b, 656, false) != nil {
+		t.Fatal("pending command accepted")
+	}
+	put(b[16:], 1)
+	if h := windowsNVMeResult(b, 656, false); h == nil || !h.HasCriticalIssue() {
+		t.Fatal("missed health warning")
+	}
+	if windowsNVMeResult(b, 655, false) != nil {
+		t.Fatal("short pass-through accepted")
 	}
 }
