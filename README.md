@@ -2,7 +2,7 @@
 
 开源、跨平台、支持离线工作的数据恢复工具。专为"电脑被盗 / 系统被重置 / 误删 / 误格式化 / BitLocker 锁住 / RAID 崩盘"等真实场景设计。
 
-[![Release](https://img.shields.io/github/v/release/fwx5618177/data-recovery-win)](https://github.com/fwx5618177/data-recovery-win/releases)
+[![Release](https://img.shields.io/github/v/release/fwx5618177/data-recovery)](https://github.com/fwx5618177/data-recovery/releases)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](#license)
 [![staticcheck](https://img.shields.io/badge/staticcheck-0%20warnings-green)]()
 [![gosec](https://img.shields.io/badge/gosec-0%20issues-green)]()
@@ -59,7 +59,7 @@ AI 可通过本地 CLI 或 stdio MCP 启动后台任务、查询状态和离线�
 
 ## 下载安装
 
-从 [Releases 页面](https://github.com/fwx5618177/data-recovery-win/releases) 选择带版本号的 Windows、macOS 或 Linux 发行包。按 [签名说明](docs/updates/SIGNING.md) 使用独立确认的发行公钥，先验证签名，再核对下载文件摘要。
+从 [Releases 页面](https://github.com/fwx5618177/data-recovery/releases) 选择带版本号的 Windows、macOS 或 Linux 发行包。按 [签名说明](docs/updates/SIGNING.md) 使用独立确认的发行公钥，先验证签名，再核对下载文件摘要。
 
 ```bash
 openssl pkeyutl -verify -pubin -inkey release_pubkey.pem \

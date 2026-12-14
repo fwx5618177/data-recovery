@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"encoding/pem"
 	"os"
 	"path/filepath"
@@ -164,6 +165,53 @@ func releaseRead(t *testing.T, dir, name string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func TestSignedRepositoryRename(t *testing.T) {
+	const repo = "fwx5618177/data-recovery"
+	const former = "fwx5618177/data-recovery-win"
+	pub, priv, _, _ := signingKeys(t)
+	for _, version := range []string{"v3.0.0", "v3.0.1", "v3.0.2", "v3.0.3"} {
+		t.Run(version, func(t *testing.T) {
+			old := prepareAssets(t, pub, version, 1)
+			old.repository = former
+			if err := old.sign(t.Context(), priv); err != nil {
+				t.Fatal(err)
+			}
+			next := options{repository: repo, previous: old.dir, channel: "stable", key: pub, version: "v3.0.4"}
+			m, err := next.verifyPrevious()
+			if version == "v3.0.3" {
+				if err == nil {
+					t.Fatal("accepted former repository for a new release")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			fork := next
+			fork.repository = testRepo
+			if _, err := fork.verifyPrevious(); err == nil {
+				t.Fatal("accepted migration in an unrelated repository")
+			}
+			// A valid signature must not allow mixing the two repositories.
+			m.Assets[1].URL = assetMatrix(repo, version)[1].URL
+			raw, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(old.dir, "update-stable.json")
+			if err := os.WriteFile(path, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path+".sig", ed25519.Sign(priv, raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := next.verifyPrevious(); err == nil {
+				t.Fatal("accepted mixed repositories")
+			}
+		})
+	}
 }
 
 func TestReleaseCompleteMatrixAndDelta(t *testing.T) {

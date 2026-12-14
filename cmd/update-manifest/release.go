@@ -118,6 +118,14 @@ func (opt options) loadSigned(dir string) (updater.Manifest, error) {
 	if len(old.Assets) != len(expected) {
 		return updater.Manifest{}, errPrevious
 	}
+	// The original signatures cover the pre-rename URLs. Select one repository
+	// for the entire verified manifest, including historical rollback targets.
+	const formerRepo = "fwx5618177/data-recovery-win"
+	if opt.repository == "fwx5618177/data-recovery" &&
+		slices.Contains([]string{"v3.0.0", "v3.0.1", "v3.0.2"}, old.Version) &&
+		strings.HasPrefix(old.Assets[0].URL, "https://github.com/"+formerRepo+"/") {
+		expected = assetMatrix(formerRepo, old.Version)
+	}
 	byName := make(map[string]updater.ReleaseAsset)
 	for _, a := range old.Assets {
 		byName[a.Name] = a

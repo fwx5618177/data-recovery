@@ -33,6 +33,10 @@ openssl base64 -A -in release_pubkey.pem -out release_pubkey.b64
 
 ## 标签与产物
 
+正式仓库为 [fwx5618177/data-recovery](https://github.com/fwx5618177/data-recovery)。GitHub Actions 从 `GITHUB_REPOSITORY` 读取仓库名，本地打包时使用 `RELEASE_REPOSITORY=fwx5618177/data-recovery`。维护分支或派生仓库请使用自己的仓库名和密钥。
+
+保留旧仓库地址的重定向，避免占用旧名。已发布的 v3.0.0 至 v3.0.2 客户端仍会从旧地址检查更新。发布和回滚工具仅在校验这三个历史版本时兼容原地址，同一份清单的全部下载地址必须属于同一个仓库。请保留原始签名和清单。
+
 `.github/workflows/release.yml` 由 `v*` 标签触发。格式先经过校验。
 
 | 示例标签 | 客户端通道 | 渠道预发布项 |
@@ -57,7 +61,7 @@ CI 只在构建工作区把 `wails.json` 的 `info.productVersion` 改成标签�
 
 ```sh
 channel=stable
-repo=OWNER/REPO
+repo=fwx5618177/data-recovery
 file="update-$channel.json"
 gh release download "updates-$channel" -R "$repo" -p "$file" -p "$file.sig"
 openssl pkeyutl -verify -pubin -inkey trusted.pem -rawin -in "$file" -sigfile "$file.sig"
@@ -96,9 +100,9 @@ sha256sum --check --ignore-missing SHA256SUMS.txt
 发布工具只处理本地文件，不执行上传。使用临时测试密钥及与发布目录隔离的演练目录。运行以下命令前应已通过安全方式提供所需环境变量。
 
 ```sh
-go run ./cmd/update-manifest --check --repository OWNER/REPO --version v3.0.0
-go run ./cmd/update-manifest --repository OWNER/REPO --version v3.0.0 --dir dist --rollout 5
-go run ./cmd/update-manifest --policy rollout --channel stable --repository OWNER/REPO \
+go run ./cmd/update-manifest --check --repository fwx5618177/data-recovery --version v3.0.0
+go run ./cmd/update-manifest --repository fwx5618177/data-recovery --version v3.0.0 --dir dist --rollout 5
+go run ./cmd/update-manifest --policy rollout --channel stable --repository fwx5618177/data-recovery \
   --previous current --dir next --expect 12345 --rollout 25
 go test -race -count=1 ./cmd/update-manifest ./internal/updater
 actionlint .github/workflows/release.yml .github/workflows/update-policy.yml
