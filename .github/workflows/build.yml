@@ -100,6 +100,14 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+      - name: Reject literal AWS access key IDs without logging their values
+        run: |
+          if git grep -IlE '(AKIA|ASIA)[A-Z0-9]{16}' -- .; then
+            echo '::error::AWS access key ID found. Use non-credential placeholders in tests.'
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod

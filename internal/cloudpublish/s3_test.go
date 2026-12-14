@@ -16,27 +16,28 @@ import (
 	"time"
 )
 
-// Public example values from Amazon S3's header-based SigV4 test vectors,
-// https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-header-based-auth.html
-// Both signatures and the extra conditional PUT case were independently
-// checked offline using the AWS CLI's botocore.auth.S3SigV4Auth.
+// Deliberately invalid for AWS. These tests exercise signing, not credential parsing.
+const offlineSigningSecret = "offline-s3-signature-test-only"
+
+// Requests adapted from the S3 SigV4 examples. The expected signatures were
+// computed independently offline with botocore.auth.S3SigV4Auth.
 func TestS3SigV4Examples(t *testing.T) {
 	now := time.Date(2013, 5, 24, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		method, host, path, body, region, access, session, signed, signature string
 		extra                                                                map[string]string
 	}{
-		{"GET", "examplebucket.s3.amazonaws.com", "/test.txt", "", "us-east-1", "AKIAIOSFODNN7EXAMPLE", "",
+		{"GET", "examplebucket.s3.amazonaws.com", "/test.txt", "", "us-east-1", "offline-access-id", "",
 			"host;range;x-amz-content-sha256;x-amz-date",
-			"f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41",
+			"2967c2bd8ca4ff9a91eef78ec5285dc6508e5c0cfbe44839b4a9b8cde3fbf099",
 			map[string]string{"Range": "bytes=0-9"}},
-		{"PUT", "examplebucket.s3.amazonaws.com", "/test%24file.text", "Welcome to Amazon S3.", "us-east-1", "AKIAIOSFODNN7EXAMPLE", "",
+		{"PUT", "examplebucket.s3.amazonaws.com", "/test%24file.text", "Welcome to Amazon S3.", "us-east-1", "offline-access-id", "",
 			"date;host;x-amz-content-sha256;x-amz-date;x-amz-storage-class",
-			"98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd",
+			"ca09a60b2a49d4f046f3c7bda8b738f44c93736eef98adb95eefe94ac00321a7",
 			map[string]string{"Date": "Fri, 24 May 2013 00:00:00 GMT", "X-Amz-Storage-Class": "REDUCED_REDUNDANCY"}},
-		{"PUT", "sample-archive.s3.us-west-2.amazonaws.com", "/cold/volume_01~.dr3", "synthetic part", "us-west-2", "ASIAIOSFODNN7EXAMPLE", "SYNTHETIC+TOKEN/01==",
+		{"PUT", "sample-archive.s3.us-west-2.amazonaws.com", "/cold/volume_01~.dr3", "synthetic part", "us-west-2", "offline-session-id", "SYNTHETIC+TOKEN/01==",
 			"content-type;host;if-none-match;x-amz-content-sha256;x-amz-date;x-amz-security-token",
-			"c075101a368f5a673c87dfc8279ad418028f8d37741da0fcb88cc92fd63e626e",
+			"4eda11fefc8480167f4acea1d5347634ee5aa0bf994cf909665451696ab952b4",
 			map[string]string{"Content-Type": "application/octet-stream", "If-None-Match": "*"}},
 	} {
 		req, err := http.NewRequestWithContext(t.Context(), tc.method, "https://"+tc.host+tc.path, nil)
@@ -46,7 +47,7 @@ func TestS3SigV4Examples(t *testing.T) {
 		for k, v := range tc.extra {
 			req.Header.Set(k, v)
 		}
-		client := awsCredentials{access: tc.access, secret: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", session: tc.session, region: tc.region}
+		client := awsCredentials{access: tc.access, secret: offlineSigningSecret, session: tc.session, region: tc.region}
 		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(tc.body)))
 		client.sign(req, digest, now)
 		want := "AWS4-HMAC-SHA256 Credential=" + tc.access + "/20130524/" + tc.region + "/s3/aws4_request, SignedHeaders=" + tc.signed + ", Signature=" + tc.signature

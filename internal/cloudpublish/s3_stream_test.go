@@ -21,16 +21,16 @@ import (
 )
 
 func TestMultipartQuerySigning(t *testing.T) {
-	// Cross-checked offline with botocore.auth.S3SigV4Auth on public example keys.
+	// Cross-checked offline with botocore.auth.S3SigV4Auth using the same offline fixtures.
 	req, err := http.NewRequestWithContext(t.Context(), "PUT", "https://bucket-two.s3.us-west-2.amazonaws.com/cold/one.dr3?partNumber=2&uploadId=abc%2Bdef%2F1%3D%3D", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := awsCredentials{access: "AKIAIOSFODNN7EXAMPLE", secret: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", region: "us-west-2"}
+	c := awsCredentials{access: "offline-access-id", secret: offlineSigningSecret, region: "us-west-2"}
 	sum := sha256.Sum256([]byte("abc"))
 	req.Header.Set("X-Amz-Checksum-Sha256", base64.StdEncoding.EncodeToString(sum[:]))
 	c.sign(req, hex.EncodeToString(sum[:]), time.Date(2013, 5, 24, 0, 0, 0, 0, time.UTC))
-	if !strings.HasSuffix(req.Header.Get("Authorization"), "Signature=7373b3bdb4b6221fc10e78c50c67e04e8ad34d3bd0dbb32aa5fa4dd28a4a21ab") {
+	if !strings.HasSuffix(req.Header.Get("Authorization"), "Signature=a6337a4f2e6207b8485a37cd4c03983afe10b473b36e87284ad95c96a3b21447") {
 		t.Fatal("canonical multipart query differs from reference")
 	}
 }
