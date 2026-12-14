@@ -21,6 +21,7 @@ import {
   type ScanMode,
 } from '../catalog'
 import {
+  chooseScanMode,
   extractDriveShortCode,
   formatDriveCapacity,
   partitionDrives,
@@ -109,17 +110,21 @@ export function ToolPage({
     if (diskTarget?.preferPhysical) return true
     return logical.length === 0 && physical.length > 0
   })
-  const [scanMode, setScanMode] = useState<ScanMode>(diskTarget?.scanMode ?? 'full')
+  const [scanChoice, setScanChoice] = useState<ScanMode>()
   const [includeDeleted, setIncludeDeleted] = useState<boolean>(
     Boolean(diskTarget?.includeDeletedPartitions),
   )
+  const scanMode = chooseScanMode(diskTarget, selectedDrive, includeDeleted, scanChoice)
   const [unlockingVolume, setUnlockingVolume] = useState<any>(null)
   const selectedVolumes = encryptedVolumes.filter((v) => v?.drivePath === selectedDrive?.path)
   const probeError = selectedVolumes.find((v) => v.kind === 'probe-error')
   const volumes = selectedVolumes.filter((v) => v.kind !== 'probe-error')
 
   useEffect(() => {
-    if (diskTarget?.scanMode) setScanMode(diskTarget.scanMode)
+    setScanChoice(undefined)
+  }, [toolId])
+
+  useEffect(() => {
     setIncludeDeleted(Boolean(diskTarget?.includeDeletedPartitions))
     if (diskTarget?.preferPhysical) {
       setShowPhysical(true)
@@ -166,9 +171,12 @@ export function ToolPage({
       case 'bitlocker':
         return isEn ? 'Unlock & Scan BitLocker' : '解锁并扫描 BitLocker'
       default:
+        if (scanMode === 'quick' && !includeDeleted)
+          return isEn ? 'Start Quick Scan' : '开始快速扫描'
+        if (scanMode === 'deep') return isEn ? 'Start Deep Scan' : '开始深度扫描'
         return isEn ? 'Start Scan' : '开始扫描'
     }
-  }, [diskMode, isEn])
+  }, [diskMode, isEn, scanMode, includeDeleted])
 
   const handlePrimaryAction = () => {
     if (!selectedDrive) return
@@ -318,7 +326,7 @@ export function ToolPage({
                 ).map((m) => (
                   <button
                     key={m.id}
-                    onClick={() => setScanMode(m.id)}
+                    onClick={() => setScanChoice(m.id)}
                     style={{
                       fontSize: 10,
                       fontWeight: scanMode === m.id ? 600 : 400,
@@ -685,6 +693,21 @@ export function ToolPage({
             {selectedDrive.fileSystem ? ` · ${selectedDrive.fileSystem}` : ''}
             {' · '}
             <span style={{ fontFamily: 'var(--font-mono)' }}>{selectedDrive.path}</span>
+            {diskMode === 'scan' && (
+              <div style={{ marginTop: 4, color: tk.textPrimary }}>
+                {includeDeleted
+                  ? isEn
+                    ? 'Searching for lost partitions can require multiple full reads.'
+                    : '搜寻丢失分区可能需要多次读取整盘。'
+                  : scanMode === 'quick'
+                    ? isEn
+                      ? 'Checks directory records only. Choose Full for formatted drives or missing files.'
+                      : '只查目录和删除记录。已格式化或没找到文件时，请选「完整」。'
+                    : isEn
+                      ? 'Reads the entire drive. For recently deleted files, try Quick first.'
+                      : '将读取整盘。找近期误删的文件，可先选「快速」。'}
+              </div>
+            )}
           </div>
 
           <button

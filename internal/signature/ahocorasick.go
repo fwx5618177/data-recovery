@@ -33,7 +33,8 @@ type acNode struct {
 	children map[byte]*acNode // 子节点映射：字节值 -> 子节点指针
 	fail     *acNode          // 失败链接：当前状态无法匹配时跳转到的最长后缀状态
 	output   []HeaderEntry    // 输出列表：在此节点匹配完成的所有模式（含 fail 链合并）
-	depth    int              // 节点深度（从根到此节点的路径长度，即已匹配的字节数）
+	direct   []HeaderEntry    // 仅此节点自身的签名，重建时不重复合并后缀
+	index    int
 }
 
 // AhoCorasick 多模式匹配自动机
@@ -44,8 +45,10 @@ type acNode struct {
 //  3. 调用 Build() 构建失败链接（必须在搜索前调用）
 //  4. 调用 Search() 或 SearchStream() 执行搜索
 type AhoCorasick struct {
-	root  *acNode // 自动机根节点（初始状态）
-	built bool    // 标记是否已调用 Build() 构建失败链接
+	root    *acNode // 自动机根节点（初始状态）
+	built   bool    // 标记是否已调用 Build() 构建失败链接
+	next    [][256]uint16
+	outputs [][]HeaderEntry
 }
 
 // NewAhoCorasick 创建一个空的 Aho-Corasick 自动机
@@ -73,6 +76,7 @@ func (ac *AhoCorasick) AddPattern(pattern []byte, sig *types.FileSignature) {
 		return
 	}
 
+	ac.built = false
 	// 沿 Trie 树逐字节向下，不存在的节点就创建
 	node := ac.root
 	for _, b := range pattern {
@@ -80,7 +84,6 @@ func (ac *AhoCorasick) AddPattern(pattern []byte, sig *types.FileSignature) {
 		if !exists {
 			child = &acNode{
 				children: make(map[byte]*acNode),
-				depth:    node.depth + 1,
 			}
 			node.children[b] = child
 		}
@@ -88,7 +91,7 @@ func (ac *AhoCorasick) AddPattern(pattern []byte, sig *types.FileSignature) {
 	}
 
 	// 在终止节点上记录匹配的模式（一个节点可能对应多个模式）
-	node.output = append(node.output, HeaderEntry{
+	node.direct = append(node.direct, HeaderEntry{
 		Pattern:   pattern,
 		Signature: sig,
 	})
@@ -109,57 +112,46 @@ func (ac *AhoCorasick) AddPattern(pattern []byte, sig *types.FileSignature) {
 //
 // 本方法必须在所有 AddPattern 调用之后、任何 Search 调用之前执行。
 func (ac *AhoCorasick) Build() {
-	// BFS 队列
-	queue := make([]*acNode, 0)
-
-	// 第一层初始化：根节点的所有直接子节点的 fail 指向根
-	// 这是因为深度为1的节点失败后，最长的可匹配后缀只能是空串（即根节点）
-	for _, child := range ac.root.children {
-		child.fail = ac.root
-		queue = append(queue, child)
+	if ac.built {
+		return
 	}
-
-	// BFS 逐层处理，确保处理某个节点时，其所有祖先的 fail 已构建完毕
-	for len(queue) > 0 {
-		// 出队当前节点
-		current := queue[0]
-		queue = queue[1:]
-
-		// 遍历当前节点的所有子节点，为每个子节点构建 fail 链接
+	nodes := []*acNode{ac.root}
+	for i := 0; i < len(nodes); i++ {
+		current := nodes[i]
+		current.output = current.direct
+		if current.fail != nil {
+			current.output = append(current.output, current.fail.output...)
+		}
 		for b, child := range current.children {
-			// 子节点入队，等待后续处理其自身的子节点
-			queue = append(queue, child)
-
-			// 核心逻辑：为 child 寻找 fail 目标
-			// 从 current 的 fail 开始，沿 fail 链向上查找，
-			// 直到找到一个拥有字节 b 对应子节点的状态
-			fail := current.fail
-			for fail != nil && fail.children[b] == nil {
-				fail = fail.fail
-			}
-
-			if fail == nil {
-				// 沿 fail 链一直回溯到根都没找到匹配，child 的 fail 指向根
-				child.fail = ac.root
-			} else {
-				// 找到了拥有字节 b 转移的状态，child 的 fail 指向该状态的子节点
-				child.fail = fail.children[b]
-				// 安全检查：防止 fail 指向自身形成死循环（理论上不会发生）
-				if child.fail == child {
-					child.fail = ac.root
+			child.index = len(nodes)
+			nodes = append(nodes, child)
+			child.fail = ac.root
+			for fail := current.fail; fail != nil; fail = fail.fail {
+				if suffix := fail.children[b]; suffix != nil {
+					child.fail = suffix
+					break
 				}
-			}
-
-			// 输出合并：将 fail 节点的所有输出追加到 child 的输出列表
-			// 这实现了"字典后缀链接"优化：
-			// 例如模式 "he" 和 "she" 同时存在时，匹配到 "she" 的终止节点
-			// 会通过 fail 链自动包含 "he" 的输出
-			if len(child.fail.output) > 0 {
-				child.output = append(child.output, child.fail.output...)
 			}
 		}
 	}
 
+	// Most disks have only a few hundred signature states. Resolve failure
+	// links once instead of probing maps for every byte of the device.
+	// Keep sparse traversal for large custom dictionaries (2 MiB cap).
+	ac.next, ac.outputs = nil, nil
+	if len(nodes) <= 4096 {
+		ac.next = make([][256]uint16, len(nodes))
+		ac.outputs = make([][]HeaderEntry, len(nodes))
+		for i, node := range nodes {
+			if node.fail != nil {
+				ac.next[i] = ac.next[node.fail.index]
+			}
+			for b, child := range node.children {
+				ac.next[i][b] = uint16(child.index)
+			}
+			ac.outputs[i] = node.output
+		}
+	}
 	ac.built = true
 }
 
@@ -207,6 +199,22 @@ func (ac *AhoCorasick) Search(data []byte, baseOffset int64) []Match {
 func (ac *AhoCorasick) SearchStream(data []byte, baseOffset int64, callback func(Match) bool) {
 	// 安全检查：未构建失败链接时不执行搜索
 	if !ac.built {
+		return
+	}
+
+	if ac.next != nil {
+		var state uint16
+		for i, b := range data {
+			state = ac.next[state][b]
+			for _, entry := range ac.outputs[state] {
+				if !callback(Match{
+					Offset:    baseOffset + int64(i-len(entry.Pattern)+1),
+					Signature: entry.Signature, Pattern: entry.Pattern,
+				}) {
+					return
+				}
+			}
+		}
 		return
 	}
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  deepReadPercent,
   clampPercent,
   formatConfidence,
   formatDuration,
@@ -55,5 +56,14 @@ describe('formatters', () => {
     expect(formatPath({ source: 'carver', validationMsg: '有效头部' })).toBe('有效头部')
     expect(formatPath({})).toBe('原始路径不可用')
     expect(formatPath(null)).toBe('原始路径不可用')
+  })
+})
+
+describe('deep scan read coverage', () => {
+  it('separates bytes read from weighted task progress', () => {
+    expect(deepReadPercent('carving', 552 * 1024 ** 2, 125 * 1024 ** 3)).toBe('0.4%')
+    expect(deepReadPercent('carving', 99, 0)).toBeNull()
+    expect(deepReadPercent('validating', 99, 100)).toBeNull()
+    expect(deepReadPercent('carving', 3, 2)).toBe('100.0%')
   })
 })

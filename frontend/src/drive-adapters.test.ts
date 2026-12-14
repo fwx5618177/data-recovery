@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  chooseScanMode,
   adaptSmartHealth,
   extractDriveShortCode,
   formatDriveCapacity,
@@ -125,4 +126,29 @@ it('与扫盘引擎的 ATA 及 NVMe 风险条件一致', () => {
   )
   expect(h.healthSeverity).toBe('warning')
   expect(h.metrics.find((m) => m.id === 'MEDIA')?.value).toBe('0')
+})
+
+describe('scan mode on external media', () => {
+  const usb = { path: 'G:', driveType: 'logical', isRemovable: true, fileSystem: 'exFAT' }
+  const external = {
+    kind: 'disk',
+    diskMode: 'scan',
+    scanMode: 'full',
+    preferRemovable: true,
+  } as const
+
+  it('starts recognized USB volumes with metadata and keeps explicit choices', () => {
+    for (const fileSystem of ['exFAT', 'FAT32', 'FAT', 'NTFS']) {
+      expect(chooseScanMode(external, { ...usb, fileSystem }, false)).toBe('quick')
+    }
+    expect(chooseScanMode(external, usb, false, 'deep')).toBe('deep')
+    expect(chooseScanMode(external, usb, false, 'full')).toBe('full')
+  })
+
+  it('retains full coverage for unrecognized, physical and lost-partition scans', () => {
+    expect(chooseScanMode(external, { ...usb, fileSystem: 'RAW' }, false)).toBe('full')
+    expect(chooseScanMode(external, { ...usb, driveType: 'physical' }, false)).toBe('full')
+    expect(chooseScanMode(external, usb, true)).toBe('full')
+    expect(chooseScanMode({ ...external, preferRemovable: false }, usb, false)).toBe('full')
+  })
 })

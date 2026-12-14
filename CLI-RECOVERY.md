@@ -11,7 +11,7 @@ data-recovery-cli scan ./a.img --mode full --checkpoint ./state-01 --output ./sc
 data-recovery-cli recover ./scan-01.json --filter "*.jpg,*.zip" --output ./files-01
 ```
 
-- `scan` 默认使用 `full`，搜索文件系统元数据并按文件签名扫描。可用 `quick` 仅检查 NTFS MFT，用 `deep` 仅执行签名扫描。添加 `--forensic` 可在支持的文件系统中搜索已删除分区。报告默认名为 `scan-report.json`，已有同名文件时停止。
+- `scan` 默认使用 `full`，搜索文件系统元数据并按文件签名扫描。`quick` 检查 NTFS、exFAT、FAT、ext、APFS、HFS+ 和 Btrfs 的文件系统元数据，跳过逐字节签名扫描。快速模式的 `totalScanned` 统计探测目录和验证文件时的读取量，可能包含重复读取。目录损坏、已格式化或快速查找无结果时，请选 `full` 或仅执行签名扫描的 `deep`。添加 `--forensic` 可在支持的文件系统中搜索已删除分区。报告默认名为 `scan-report.json`，已有同名文件时停止。
 - `recover` 仅使用可信的本版本报告。打开来源时核对采样指纹，按需重建索引。采样不能证明整盘内容完全相同。
 - `--filter` 用逗号分隔文件名通配符，匹配区分大小写。请用引号防止终端先展开。省略该选项会恢复全部文件。空表达式、无效通配符、拼错、重复或漏值的参数会被拒绝。
 - `--by-exif-date` 按图片 EXIF 日期归档。请保留默认同盘保护。`--allow-same-disk` 会跳过保护，自动化调用不要添加。`--allow-same-disk=false` 与 `--allow-same-disk false` 均保持保护开启。

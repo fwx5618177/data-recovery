@@ -1,3 +1,4 @@
+import type { ScanMode, ToolTarget } from './catalog'
 import { formatSize } from './formatters'
 
 export interface BackendDrive {
@@ -8,6 +9,25 @@ export interface BackendDrive {
   driveType?: string // 'physical' | 'logical' | 'dev-placeholder'
   fileSystem?: string
   isRemovable?: boolean
+}
+
+// Only the external-media entry point recommends metadata mode. A user
+// selecting Full or Deep must never silently lose the signature sweep.
+export function chooseScanMode(
+  target: Extract<ToolTarget, { kind: 'disk' }> | undefined,
+  drive: BackendDrive | null,
+  includeDeletedPartitions: boolean,
+  choice?: ScanMode,
+): ScanMode {
+  if (choice) return choice
+  if (
+    target?.preferRemovable &&
+    !includeDeletedPartitions &&
+    drive?.driveType === 'logical' &&
+    /^(exfat|fat(12|16|32)?|ntfs)$/i.test(drive.fileSystem?.trim() ?? '')
+  )
+    return 'quick'
+  return target?.scanMode ?? 'full'
 }
 
 export interface BackendSmartHealth {

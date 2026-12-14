@@ -74,7 +74,7 @@ func (e *Engine) runHFSPlusScan(
 		return nil, err
 	}
 	if len(vols) == 0 {
-		return nil, nil
+		return nil, fmt.Errorf("未发现 HFS+ 卷")
 	}
 
 	var files []*types.RecoveredFile

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"data-recovery/internal/carver"
@@ -283,6 +284,19 @@ var forensicBudget = phaseBudget{
 	validateStart: 95, validateEnd: 100,
 }
 
+// Quick scans only probe metadata and validate the discovered files. Count
+// bytes returned by those reads instead of claiming full device coverage.
+type metadataReader struct {
+	disk.DiskReader
+	read atomic.Int64
+}
+
+func (r *metadataReader) ReadAt(buf []byte, off int64) (int, error) {
+	n, err := r.DiskReader.ReadAt(buf, off)
+	r.read.Add(int64(n))
+	return n, err
+}
+
 // Scan 主扫描方法，根据扫描模式协调各子模块完成磁盘扫描
 //
 // 参数:
@@ -459,117 +473,67 @@ func (e *Engine) ScanWithReaderOptions(
 		}
 	}
 
-	// 根据模式执行不同的扫描策略
+	var metadata *metadataReader
 	switch mode {
-	case types.ScanQuick:
-		// 快速模式：仅 NTFS MFT 扫描
-		logger.Info("扫描模式", "mode", "quick", "forensic", opts.IncludeDeletedPartitions)
-		files, err := e.runNTFSScan(ctx, reader, 0, opts.IncludeDeletedPartitions, phaseRange(0, 95), safeFound)
-		if err != nil {
-			return nil, fmt.Errorf("NTFS 扫描失败: %w", err)
+	case types.ScanQuick, types.ScanFull:
+		if mode == types.ScanQuick {
+			metadata = &metadataReader{DiskReader: reader}
+			reader = metadata
 		}
-		allFiles = append(allFiles, files...)
-
+		// Both modes use the same directory scanners. Quick stops before
+		// carving and uses the entire pre-validation progress range for metadata.
+		type scanFS func(context.Context, disk.DiskReader, bool, func(types.ScanProgress), func(*types.RecoveredFile)) ([]*types.RecoveredFile, error)
+		ntfsVolume := func(ctx context.Context, r disk.DiskReader, deleted bool, progress func(types.ScanProgress), found func(*types.RecoveredFile)) ([]*types.RecoveredFile, error) {
+			return e.runNTFSScan(ctx, r, 0, deleted, progress, found)
+		}
+		stages := []struct {
+			name       string
+			start, end float64
+			scan       scanFS
+		}{
+			{"NTFS", budget.ntfsStart, budget.ntfsEnd, ntfsVolume},
+			{"exFAT", budget.exfatStart, budget.exfatEnd, e.runEXFATScan},
+			{"FAT", budget.fatStart, budget.fatEnd, e.runFATScan},
+			{"ext", budget.extStart, budget.extEnd, e.runEXTScan},
+			{"APFS", budget.apfsStart, budget.apfsEnd, e.runAPFSScan},
+			{"HFS+", budget.hfsplusStart, budget.hfsplusEnd, e.runHFSPlusScan},
+			{"Btrfs", budget.btrfsStart, budget.btrfsEnd, e.runBtrfsScan},
+		}
+		scale := 1.0
+		if mode == types.ScanQuick {
+			scale = budget.validateStart / budget.carverStart
+		}
+		recognized := false
+		for _, stage := range stages {
+			files, err := stage.scan(ctx, reader, opts.IncludeDeletedPartitions, phaseRange(stage.start*scale, stage.end*scale), safeFound)
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("扫描已取消: %w", ctx.Err())
+			}
+			if err != nil {
+				if disk.IsReaderUnavailable(err) {
+					return nil, err
+				}
+				logger.Info("未找到可扫描的文件系统", "fs", stage.name, "err", err)
+				continue
+			}
+			recognized = true
+			allFiles = append(allFiles, files...)
+		}
+		if mode == types.ScanQuick && !recognized {
+			return nil, fmt.Errorf("未找到可读取的文件系统目录，请检查设备或改用深度扫描")
+		}
 	case types.ScanDeep:
-		// 深度模式：仅深度扫描
-		logger.Info("扫描模式", "mode", "deep")
-		files, err := e.runCarverScan(ctx, reader, startOffset, replayed, phaseRange(0, 95), safeFound)
-		if err != nil {
-			return nil, fmt.Errorf("深度扫描失败: %w", err)
-		}
-		allFiles = append(allFiles, files...)
-
-	case types.ScanFull:
-		// 完整模式：所有 FS scan + 深度扫描 + 验证
-		logger.Info("扫描模式", "mode", "full", "forensic", opts.IncludeDeletedPartitions)
-
-		// 阶段1: NTFS 扫描
-		ntfsFiles, err := e.runNTFSScan(ctx, reader, 0, opts.IncludeDeletedPartitions, phaseRange(budget.ntfsStart, budget.ntfsEnd), safeFound)
-		if err != nil {
-			// NTFS 扫描失败不中断（磁盘本身可能是 exFAT / 只有 exFAT 分区）
-			logger.Warn("NTFS 扫描失败 (继续后续 FS + 深度扫描)", "err", err)
-		} else {
-			allFiles = append(allFiles, ntfsFiles...)
-		}
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("扫描已取消")
-		}
-
-		// 阶段1.5: exFAT 扫描 —— 对 U 盘 / SD 卡 / 移动硬盘关键
-		exfatFiles, exfatErr := e.runEXFATScan(ctx, reader, opts.IncludeDeletedPartitions, phaseRange(budget.exfatStart, budget.exfatEnd), safeFound)
-		if exfatErr != nil {
-			logger.Warn("exFAT 扫描失败或未发现 exFAT 分区", "err", exfatErr)
-		} else {
-			allFiles = append(allFiles, exfatFiles...)
-		}
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("扫描已取消")
-		}
-
-		// 阶段1.6: FAT12/16/32 扫描 —— 老 U 盘 / 老 SD 卡 / 老相机
-		fatFiles, fatErr := e.runFATScan(ctx, reader, opts.IncludeDeletedPartitions, phaseRange(budget.fatStart, budget.fatEnd), safeFound)
-		if fatErr != nil {
-			logger.Warn("FAT 扫描失败或未发现 FAT 分区", "err", fatErr)
-		} else {
-			allFiles = append(allFiles, fatFiles...)
-		}
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("扫描已取消")
-		}
-
-		// 阶段1.7: ext2/3/4 扫描 —— Linux/Android 设备
-		extFiles, extErr := e.runEXTScan(ctx, reader, opts.IncludeDeletedPartitions, phaseRange(budget.extStart, budget.extEnd), safeFound)
-		if extErr != nil {
-			logger.Warn("ext 扫描失败或未发现 ext 分区", "err", extErr)
-		} else {
-			allFiles = append(allFiles, extFiles...)
-		}
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("扫描已取消")
-		}
-
-		// 阶段1.8: APFS 卷文件枚举（macOS / iOS 系统盘）
-		apfsFiles, apfsErr := e.runAPFSScan(ctx, reader, opts.IncludeDeletedPartitions, phaseRange(budget.apfsStart, budget.apfsEnd), safeFound)
-		if apfsErr != nil {
-			logger.Warn("APFS 扫描失败或未发现 APFS", "err", apfsErr)
-		} else {
-			allFiles = append(allFiles, apfsFiles...)
-		}
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("扫描已取消")
-		}
-
-		// 阶段1.9: HFS+ 卷文件枚举（老 macOS / Time Machine）
-		hfsFiles, hfsErr := e.runHFSPlusScan(ctx, reader, opts.IncludeDeletedPartitions, phaseRange(budget.hfsplusStart, budget.hfsplusEnd), safeFound)
-		if hfsErr != nil {
-			logger.Warn("HFS+ 扫描失败或未发现 HFS+", "err", hfsErr)
-		} else {
-			allFiles = append(allFiles, hfsFiles...)
-		}
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("扫描已取消")
-		}
-
-		// 阶段1.95: Btrfs 卷文件枚举（Linux 较新发行版 / Synology / Facebook）
-		btrFiles, btrErr := e.runBtrfsScan(ctx, reader, opts.IncludeDeletedPartitions, phaseRange(budget.btrfsStart, budget.btrfsEnd), safeFound)
-		if btrErr != nil {
-			logger.Warn("Btrfs 扫描失败或未发现 Btrfs", "err", btrErr)
-		} else {
-			allFiles = append(allFiles, btrFiles...)
-		}
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("扫描已取消")
-		}
-
-		// 阶段2: 深度扫描 (默认 9-95% / forensic 78-95%)
-		carverFiles, err := e.runCarverScan(ctx, reader, startOffset, replayed, phaseRange(budget.carverStart, budget.carverEnd), safeFound)
-		if err != nil {
-			return nil, fmt.Errorf("深度扫描失败: %w", err)
-		}
-		allFiles = append(allFiles, carverFiles...)
-
+		budget.carverStart = 0
 	default:
 		return nil, fmt.Errorf("未知扫描模式: %s", mode)
+	}
+
+	if mode != types.ScanQuick {
+		files, err := e.runCarverScan(ctx, reader, startOffset, replayed, phaseRange(budget.carverStart, budget.carverEnd), safeFound)
+		if err != nil {
+			return nil, fmt.Errorf("深度扫描失败: %w", err)
+		}
+		allFiles = append(allFiles, files...)
 	}
 
 	// All modes share validation. Stopping here preserves the completed
@@ -593,6 +557,9 @@ func (e *Engine) ScanWithReaderOptions(
 		skipped, filled, gaps = carving.ReadFailures()
 	}
 	totalScanned := max(int64(0), totalSize-skipped-filled)
+	if metadata != nil {
+		totalScanned = metadata.read.Load()
+	}
 
 	stats := make(map[string]int)
 	for _, f := range allFiles {

@@ -83,7 +83,7 @@ func (e *Engine) runBtrfsScan(
 	}
 	if len(vols) == 0 {
 		logger.Info("未发现 Btrfs 卷")
-		return nil, nil
+		return nil, fmt.Errorf("未发现 Btrfs 卷")
 	}
 
 	concurrency := runtime.NumCPU()

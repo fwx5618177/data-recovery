@@ -19,6 +19,9 @@ type installation struct {
 	Last     InstallStatus `json:"last"`
 	Current  *Pending      `json:"current,omitempty"`
 	Previous *Pending      `json:"previous,omitempty"`
+	// Persist retries with the attempt, even if the helper dies before
+	// recording the outcome. Successful installs retain the original schema.
+	Retries int `json:"retries,omitempty"`
 }
 
 func getInstallation(product string) (installation, error) {
@@ -35,10 +38,27 @@ func getInstallation(product string) (installation, error) {
 	}
 	return state, nil
 }
+
 func LastInstall(product string) (*InstallStatus, error) {
 	state, err := getInstallation(product)
 	if err != nil || state.Last.Status == "" {
 		return nil, err
+	}
+	// A dead helper releases its OS lock. Don't report an installation
+	// still in progress forever, or overwrite a newer helper's state.
+	if state.Last.Status == "installing" {
+		if unlock, err := lockUpdate(product, "install.lock"); err == nil {
+			defer unlock()
+			// The helper may have recorded success between the initial
+			// snapshot and lock acquisition. Prefer that terminal result.
+			state, err = getInstallation(product)
+			if err != nil || state.Last.Status == "" {
+				return nil, err
+			}
+			if state.Last.Status == "installing" {
+				state.Last.Status = "failed"
+			}
+		}
 	}
 	return &state.Last, nil
 }
@@ -62,6 +82,19 @@ func verifySavedPackage(p Pending) error {
 }
 
 func (s *installation) record(p Pending, status string) error {
+	switch status {
+	case "installing":
+		if s.Last.Version == p.Version && s.Last.PreviousVersion == Version &&
+			(s.Last.Status == "failed" || s.Last.Status == "installing") {
+			s.Retries = min(s.Retries, len(retryDelays)-1) + 1
+		} else {
+			s.Retries = 0
+		}
+	case "failed":
+		// Retain the count persisted before this attempt.
+	default:
+		s.Retries = 0
+	}
 	s.Last = InstallStatus{Product: p.Product, PreviousVersion: Version, Version: p.Version, Status: status, Time: time.Now().UTC().Format(time.RFC3339Nano)}
 	if status == "installed" {
 		s.Previous = s.Current

@@ -12,7 +12,7 @@ import (
 //
 // 策略（v2.8.9 重构，对齐 GNU ddrescue 三段式的"fast pass"）：
 //
-//   - **正常模式**：大块读失败时按 sectorSize 切分逐扇区读，每扇区 maxRetry 次。
+//   - **正常模式**：大块读失败时先分组重读健康区，再按 sectorSize 拆分失败组，每扇区 maxRetry 次。
 //     失败的扇区 0 填充 + 记录到 BadSectors。
 //
 //   - **快速跳过模式**：连续 K 个扇区都失败 → 进入跳过模式 → 一次 0 填充 N 字节
@@ -87,6 +87,21 @@ func (r *ResilientReader) isPoisoned(sectorOff int64) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.poisonCache[sectorOff]
+}
+
+// Only used after an I/O error, never on the normal sequential path.
+func (r *ResilientReader) hasKnownFailure(off, size int64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.poisonCache) == 0 {
+		return false
+	}
+	for i := int64(0); i < size; i += r.sectorSize {
+		if r.poisonCache[off+i] {
+			return true
+		}
+	}
+	return false
 }
 
 // Cache only a working set of recent failures. At 512 B/sector a fully
@@ -219,8 +234,24 @@ func (r *ResilientReader) readWithRetry(buf []byte, offset int64, gap func(BadSe
 			continue
 		}
 
-		// ----- 正常模式：逐扇区读取 -----
+		// A single bad sector must not turn the whole 8 MiB request into
+		// 16,384 USB transactions. Only accept complete groups. A failed or
+		// partial group falls through to the original sector recovery path.
 		sectorOff := offset + totalRead
+		const group = 64 << 10
+		if totalSize >= 4*group && totalSize-totalRead >= group && consecutiveFailures == 0 &&
+			totalRead%group == 0 && group%r.sectorSize == 0 && sectorOff%r.sectorSize == 0 &&
+			!r.hasKnownFailure(sectorOff, group) {
+			n, err := r.underlying.ReadAt(buf[totalRead:totalRead+group], sectorOff)
+			if IsReaderUnavailable(err) {
+				return int(totalRead), err
+			}
+			if n == group && err == nil {
+				totalRead += group
+				continue
+			}
+		}
+
 		readLen := r.sectorSize
 		if totalRead+readLen > totalSize {
 			readLen = totalSize - totalRead

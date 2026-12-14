@@ -62,23 +62,43 @@ func Decline(product, version string) error {
 	return ClearPendingFor(product)
 }
 
+var retryDelays = [...]time.Duration{5 * time.Minute, 30 * time.Minute}
+
 func AutomaticAllowed(product, version string, required bool) bool {
-	last, e := LastInstall(product)
-	if e != nil {
-		return false
+	return automaticBlock(product, version, required) == ""
+}
+
+// Only interrupted or pre-activation failures may be retried. A failed
+// health probe, failed rollback or corrupt state always requires review.
+func automaticBlock(product, version string, required bool) string {
+	state, err := getInstallation(product)
+	if err != nil {
+		return "suppressed"
 	}
-	if last != nil {
-		if last.Version == version && last.Status != "installed" {
-			return false
+	last := state.Last
+	if last.Version == version && last.Status != "installed" {
+		if (last.Status != "failed" && last.Status != "installing") || last.PreviousVersion != Version ||
+			state.Retries < 0 || state.Retries >= len(retryDelays) {
+			return "suppressed"
 		}
-		// Don't immediately undo an explicit rollback.
-		if last.Status == "installed" && last.Version == Version && last.PreviousVersion == version && !required {
-			return false
+		when, err := time.Parse(time.RFC3339Nano, last.Time)
+		if err != nil {
+			return "suppressed"
 		}
+		if time.Since(when) < retryDelays[state.Retries] || launchGuard(product) != nil {
+			return "retry_wait"
+		}
+	}
+	// Don't immediately undo an explicit rollback.
+	if last.Status == "installed" && last.Version == Version && last.PreviousVersion == version && !required {
+		return "suppressed"
 	}
 	var skip string
-	e = readRecord(product, "declined.json", &skip)
-	return os.IsNotExist(e) || e == nil && (required || skip != version)
+	err = readRecord(product, "declined.json", &skip)
+	if os.IsNotExist(err) || err == nil && (required || skip != version) {
+		return ""
+	}
+	return "suppressed"
 }
 
 // StageAutomatic re-reads user settings and eligibility under the same lock
@@ -111,7 +131,7 @@ func (c Client) DiscardStale(r *CheckResult) (bool, error) {
 	if p.Channel != r.Channel || m.Sequence > r.Sequence {
 		return false, ErrPolicyChanged
 	}
-	if r.HasUpdate && p.Version == r.LatestVersion && len(r.Assets) == 1 && p.AssetName == r.Assets[0].Name {
+	if (r.HasUpdate || r.Reason == "retry_wait") && p.Version == r.LatestVersion && len(r.Assets) == 1 && p.AssetName == r.Assets[0].Name {
 		return false, nil
 	}
 	return true, ClearPendingFor(c.Product)
@@ -132,10 +152,14 @@ func (c Client) AutomaticCheck(ctx context.Context) (*CheckResult, error) {
 	if e != nil {
 		return nil, e
 	}
-	if r.HasUpdate && !AutomaticAllowed(c.Product, r.LatestVersion, r.Required) {
-		r.HasUpdate = false
-		r.Reason = "suppressed"
-		r.Assets = []Asset{}
+	if r.HasUpdate {
+		if reason := automaticBlock(c.Product, r.LatestVersion, r.Required); reason != "" {
+			r.HasUpdate = false
+			r.Reason = reason
+			if reason != "retry_wait" {
+				r.Assets = []Asset{}
+			}
+		}
 	}
 	return r, nil
 }

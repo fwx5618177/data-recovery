@@ -63,7 +63,7 @@ func TestResumeKeepsDurableFilesOnceAndRescansSuffix(t *testing.T) {
 	}
 }
 
-func TestRestoreRebuildsFATSource(t *testing.T) {
+func fragmentedFATImage() ([]byte, []byte) {
 	// FAT16. The file spans non-contiguous clusters 2 and 4. Reopening
 	// only the raw offset would read zeroes from cluster 3.
 	const sector = 512
@@ -88,6 +88,11 @@ func TestRestoreRebuildsFATSource(t *testing.T) {
 	want := append(bytes.Repeat([]byte("a"), sector), bytes.Repeat([]byte("b"), sector)...)
 	copy(img[113*sector:], want[:sector])
 	copy(img[115*sector:], want[sector:])
+	return img, want
+}
+
+func TestRestoreRebuildsFATSource(t *testing.T) {
+	img, want := fragmentedFATImage()
 	path := reviewImage(t, img)
 	e := NewEngine()
 	snap := &session.Snapshot{DrivePath: path, Mode: "full"}

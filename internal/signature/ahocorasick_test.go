@@ -141,3 +141,32 @@ func TestSignatureDB_AllHeadersNonEmpty(t *testing.T) {
 		t.Error("MaxHeaderLen 应 > 0")
 	}
 }
+
+func TestMatcherRebuildPreservesSuffixesOnce(t *testing.T) {
+	ac := NewAhoCorasick()
+	ac.AddPattern([]byte("b"), newSig("b"))
+	ac.AddPattern([]byte("ab"), newSig("ab"))
+	ac.Build()
+	ac.AddPattern([]byte("cab"), newSig("cab"))
+	if got := ac.Search([]byte("cab"), 9); len(got) != 0 {
+		t.Error("used a stale compiled table after adding a signature")
+	}
+	ac.Build()
+	ac.Build()
+	m := ac.Search([]byte("cab"), 9)
+	if len(m) != 3 || m[0].Offset != 9 || m[1].Offset != 10 || m[2].Offset != 11 {
+		t.Fatal("incorrect suffix emission", m)
+	}
+}
+
+func TestMatcherLongPatternAndBinaryFallback(t *testing.T) {
+	ac := NewAhoCorasick()
+	long := bytes.Repeat([]byte{255, 0}, 3000)
+	ac.AddPattern(long, newSig("long"))
+	ac.AddPattern([]byte{255, 0, 2}, newSig("short"))
+	ac.Build()
+	got := ac.Search(append(long, 2), 100)
+	if len(got) != 2 || got[0].Offset != 100 || got[1].Offset != 6098 {
+		t.Fatal("binary suffix missing", len(got))
+	}
+}

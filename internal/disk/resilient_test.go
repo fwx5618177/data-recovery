@@ -306,3 +306,29 @@ func TestResilientReader_SkipModeRecoversWhenHealthyResumes(t *testing.T) {
 		t.Errorf("尾区健康恢复不足：%d/%d 字节匹配（< 95%%），skip mode 没退出", matching, tailLen)
 	}
 }
+
+func TestLargeScanReadIsolatesOneDamagedSector(t *testing.T) {
+	const size = 8 << 20
+	for _, sector := range []int64{512, 4096} {
+		const bad = (3 << 20) + 4096
+		original := bytes.Repeat([]byte{0x5a}, size)
+		mock := &unstableMock{data: original, badRanges: [][2]int64{{bad, bad + sector}}}
+		reader := NewResilientReader(mock, sector, 1)
+		data := make([]byte, size)
+		for range 2 {
+			var gaps []BadSector
+			mock.readCount.Store(0)
+			n, err := reader.ReadAtWithGaps(data, 0, func(g BadSector) { gaps = append(gaps, g) })
+			if err != nil || n != size || len(gaps) != 1 || gaps[0].Offset != bad || gaps[0].Size != sector {
+				t.Fatalf("n=%d err=%v gaps=%+v", n, err, gaps)
+			}
+			if !bytes.Equal(data[:bad], original[:bad]) || !bytes.Equal(data[bad:bad+sector], make([]byte, sector)) || !bytes.Equal(data[bad+sector:], original[bad+sector:]) {
+				t.Fatal("unexpected changes outside the bad sector")
+			}
+			t.Logf("%d-byte sectors, %d reads", sector, mock.readCount.Load())
+			if mock.readCount.Load() > 400 {
+				t.Errorf("%d-byte sectors: %d reads for one isolated error", sector, mock.readCount.Load())
+			}
+		}
+	}
+}

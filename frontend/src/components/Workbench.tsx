@@ -26,7 +26,13 @@ import {
   bucketFiles,
   BUCKETS,
 } from '../recovery-helpers'
-import { formatSize, formatDuration, formatSpeed, clampPercent } from '../formatters'
+import {
+  formatSize,
+  formatDuration,
+  formatSpeed,
+  clampPercent,
+  deepReadPercent,
+} from '../formatters'
 import { t, onLocaleChange } from '../i18n'
 
 const CATEGORY_KEYS = ['image', 'document', 'video', 'audio', 'archive', 'database', 'other']
@@ -223,6 +229,11 @@ export default function Workbench({
     : 'unknown'
 
   const percent = clampPercent(scanProgress?.percent || 0)
+  const readPercent = deepReadPercent(
+    scanProgress.phase,
+    scanProgress.bytesScanned,
+    scanProgress.totalBytes,
+  )
   const incomplete =
     ['failed', 'cancelled'].includes(scanProgress.phase) ||
     !!(scanProgress.skippedBytes || scanProgress.zeroFilledBytes)
@@ -268,14 +279,17 @@ export default function Workbench({
                   marginLeft: 'var(--space-3)',
                 }}
               >
+                {readPercent && (
+                  <span style={{ fontSize: 'var(--text-sm)' }}>{t('wb.overall')} </span>
+                )}
                 {percent.toFixed(1)}%
               </span>
-              {scanActive && (
+              {scanActive && scanProgress.eta && (
                 <span
                   className="muted"
                   style={{ fontSize: 'var(--text-sm)', marginLeft: 'var(--space-3)' }}
                 >
-                  {t('wb.eta')}{' '}
+                  {readPercent ? t('wb.deepEta') : t('wb.eta')}{' '}
                   <b style={{ color: 'var(--text)' }}>{formatDuration(scanProgress?.eta)}</b>
                 </span>
               )}
@@ -317,6 +331,11 @@ export default function Workbench({
               </span>
             )}
             <span className="progress-strip__stat">
+              {readPercent && (
+                <>
+                  {t('wb.read')} <b>{readPercent}</b> ·{' '}
+                </>
+              )}
               <b>{formatSize(scanProgress?.bytesScanned || 0)}</b> /{' '}
               {formatSize(scanProgress?.totalBytes || 0)}
             </span>

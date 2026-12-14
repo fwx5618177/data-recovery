@@ -62,9 +62,9 @@ func (c FileCategory) Icon() string {
 type ScanMode string
 
 const (
-	ScanQuick ScanMode = "quick" // 快速：仅 NTFS MFT
+	ScanQuick ScanMode = "quick" // 快速：文件系统目录和元数据
 	ScanDeep  ScanMode = "deep"  // 深度：仅深度扫描
-	ScanFull  ScanMode = "full"  // 完整：NTFS + 深度扫描
+	ScanFull  ScanMode = "full"  // 完整：文件系统目录 + 深度扫描
 )
 
 // ScanOptions 扫描参数包。把 Mode + 取证开关 + 未来要加的可选项打包传入 Engine。

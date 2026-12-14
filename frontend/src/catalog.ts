@@ -173,8 +173,8 @@ export const TOOLS: ToolDef[] = [
     categoryId: 'local',
     name: { zh: '快速扫描恢复', en: 'Quick Scan' },
     description: {
-      zh: '快速扫描 NTFS/exFAT/FAT/APFS/ext4 目录表与 MFT 记录，数秒定位近期删除文件。',
-      en: 'Rapidly parses NTFS/exFAT/FAT/APFS/ext4 metadata tables to locate recently deleted files in seconds.',
+      zh: '读取 NTFS、exFAT、FAT、APFS 等文件系统的目录和删除记录，跳过全盘深扫。',
+      en: 'Check directory records on NTFS, exFAT, FAT, APFS and other supported file systems without a full signature scan.',
     },
     iconName: 'ScanSearch',
     target: { kind: 'disk', diskMode: 'scan', scanMode: 'quick', includeDeletedPartitions: false },
@@ -429,7 +429,7 @@ export const TOOLS: ToolDef[] = [
     categoryId: 'external',
     name: { zh: 'U 盘 / SD 卡 / 移动硬盘', en: 'USB / SD / External Drive' },
     description: {
-      zh: '针对可移动存储介质进行只读扫描恢复，支持 FAT32 / exFAT / NTFS 误删与格式损坏修复。',
+      zh: '已识别的 FAT、exFAT 和 NTFS 卷优先快速查找误删文件。格式化后请选完整扫描。',
       en: 'Read-only recovery for USB flash drives, SD cards and external HDD/SSDs.',
     },
     iconName: 'Usb',

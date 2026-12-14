@@ -22,40 +22,10 @@ import (
 
 var logger = logging.L().With("component", "carver")
 
-// chunk 表示从磁盘读取的一个数据块。
-//
-// Data 是池化的大缓冲区（容量固定为 ChunkSize+Overlap），处理完后必须归还：
-// 调用方（worker）在做完 AC 搜索后用 release() 把它还给 Engine.chunkPool。
-// matcher.Search 返回的 Pattern 是引用 AC 树里的常量字节，不是 Data 的切片，
-// 因此归还 Data 不会让后续 Collector 用到悬空引用。
-type chunk struct {
-	Data    []byte // 池化的数据缓冲区（归还前 worker 会用 Data[:Size] 做匹配）
-	Offset  int64  // 在磁盘上的起始偏移
-	Size    int    // 有效数据长度（可能比 cap(Data) 小，因为 overlap 不足或到达末尾）
-	release func() // 把 Data 归还到 Engine.chunkPool
-}
-
-// rawMatch 是 AC 匹配器的原始匹配结果
-//
-// v2.8.45 加 Header 字段：worker 把 chunk 里 match 起点附近 32KB 拷贝过来
-// 让 collector 的 detector / classifier 完全从内存读，零额外 IO。
-//
-// 之前（v2.8.43-44）collector 对每个 match 主动 ReadAt 256KB-1MB prefetch，
-// 但 AC 误报极多（每 8MB chunk 几百 match），bandwidth-limited 盘（USB / 网络盘）
-// 上 IO 放大 5-10×，反而把扫描速度从 305 KB/s 拖到 67 KB/s。
-// chunk 数据已经在内存里 —— 复用它就够了，detector header 解析 30-100 字节，
-// 32KB 足够覆盖 99% 的 JPEG / PNG / MP4 ftyp / TIFF IFD / GIF / BMP 用例。
-type rawMatch struct {
-	chunkDone bool // marker sent after every match in this chunk
-	Offset    int64
-	Signature *types.FileSignature
-	Header    []byte // 32KB 切片副本（来自 chunk）；detector 优先用，未命中再 fallback 底层
-}
-
 // Config 深度扫描引擎配置
 type Config struct {
-	ChunkSize   int64 // 每次读取块大小，默认 4MB
-	Workers     int   // 工作 goroutine 数量，默认 runtime.NumCPU()
+	ChunkSize   int64 // 每次读取块大小，默认 8MB
+	Workers     int   // 并行匹配数量，上限为 16
 	Overlap     int   // 块重叠字节数（自动根据最大签名长度设置）
 	MaxFileSize int64 // 单文件最大大小限制，默认 4GB
 
@@ -71,18 +41,7 @@ type Config struct {
 
 // DefaultConfig 返回默认配置。
 //
-// v2.8.37 perf 调优：
-//   - ChunkSize 从 4MB 提到 8MB：现代盘（NVMe 7 GB/s / SATA SSD 500 MB/s）单次 ReadAt
-//     的内核 syscall + 锁开销是固定成本（~100μs）。4MB → 8MB 把单次读的 I/O 摊销时间
-//     从 ~570μs（4MB / 7 GB/s）翻倍到 ~1.1ms，syscall 占比从 ~15% 降到 ~8%。每 GB 盘
-//     的读 syscall 次数减半。对 SATA SSD 影响更明显（4MB / 500 MB/s = 8ms，syscall 占比小，
-//     但单次 IO 时间更稳定，下游 worker 等待 jitter 更小）。
-//   - Overlap 由签名长度自动算（在 NewEngine 里），跟 ChunkSize 无关 → 改 ChunkSize 安全。
-//   - MaxFileSize 4GB 保留，最大恢复单文件足够。
-//
-// 内存代价：chunkPool 池子里同时存在的 chunk 数 ≈ Workers + chanBuf；8MB × 32 ≈ 256MB
-// 峰值池占用（v2.8.37 实际是 Workers*4 = 32 个）。家用机器 16GB+ 内存可接受。
-// 资源紧张机器可以调小 Workers 或 ChunkSize；这是上限，不是常驻。
+// 默认 8 MiB 连续读。流水线限制在途块数量，避免按 CPU 数量无上限预读。
 func DefaultConfig() Config {
 	workers := runtime.NumCPU()
 	if workers < 2 {
@@ -105,9 +64,7 @@ type Engine struct {
 	matcher *signature.AhoCorasick
 	config  Config
 
-	// chunkPool 复用 IO 读块的大缓冲（容量 = ChunkSize + Overlap）。
-	// 扫 64GB 盘 = 16k 个 chunk，不池化会产生 ~64GB 累计分配，GC 会越跑越慢；
-	// 池化后稳定在 "Workers+chanBuf+1" 个对象上。
+	// Only the ordered collector recycles completed buffers.
 	chunkPool sync.Pool
 
 	// 统计
@@ -256,6 +213,9 @@ func NewEngine(reader disk.DiskReader, sigDB *signature.SignatureDB, cfg Config)
 		if entry.Signature != nil && entry.Signature.Extension == "zip" {
 			pattern = []byte(zipstructure.EOCD)
 		}
+		if entry.Signature != nil && entry.Signature.Extension == "pdf" {
+			matcher.AddPattern([]byte(pdfEndMarker), &pdfEndSignature)
+		}
 		matcher.AddPattern(pattern, entry.Signature)
 		registered++
 	}
@@ -287,7 +247,7 @@ func NewEngine(reader disk.DiskReader, sigDB *signature.SignatureDB, cfg Config)
 //
 // 流水线架构:
 //
-//	IO Goroutine → [chunkCh] → N Worker Goroutines → [matchCh] → Collector Goroutine
+//	顺序读取 → 并行签名匹配 → 按磁盘顺序解析及提交
 //
 // startOffset/endOffset 指定扫描的磁盘字节范围。
 // onProgress 每秒回调一次当前进度。
@@ -340,14 +300,11 @@ func (e *Engine) Scan(
 		},
 	}
 
-	// ---- 创建流水线 channel ----
-	// v2.8.37 perf: chunkCh 缓冲 Workers*2 → Workers*4。让 IO goroutine 能领先 worker
-	// 池更远，吸收 worker AC 搜索的 jitter（AC 搜索时间在不同 chunk 上波动可达 2-3 倍 ——
-	// 含很多签名头字节的 chunk 比纯零字节 chunk 慢得多）。
-	// 内存代价：chunkCh 容量 × ChunkSize ≈ 32 × 8MB = 256MB（仅"in-flight 上限"，
-	// 实际峰值常远低于此 —— 慢 worker 会让池子退还慢，但 chunkCh 不会无限堆积）。
-	chunkCh := make(chan *chunk, e.config.Workers*4) // IO → Workers
-	matchCh := make(chan *rawMatch, 1000)            // Workers → Collector
+	// Limit read-ahead to roughly 128 MiB at the default chunk size.
+	// The per-chunk queues also bound memory on signature-dense media.
+	workers := min(e.config.Workers, 16)
+	chunkCh := make(chan *chunk)
+	ordered := make(chan *chunk, min(workers*2, 16))
 
 	var wgWorkers sync.WaitGroup
 	var wgCollector sync.WaitGroup
@@ -364,6 +321,7 @@ func (e *Engine) Scan(
 	go func() {
 		defer close(ioDone)
 		defer close(chunkCh)
+		defer close(ordered)
 
 		offset := startOffset
 		overlap64 := int64(e.config.Overlap)
@@ -397,15 +355,21 @@ func (e *Engine) Scan(
 			if e.bytesScanned.Load() < offset-startOffset+span {
 				checkpointLimit.CompareAndSwap(totalBytes, offset-startOffset)
 			}
-			// 整块跳过时仍传递空块，使乱序跟踪可以回收已处理的条目。
 			ch := &chunk{
-				Data: buf, Offset: offset, Size: n,
+				Data: buf[:n], Offset: offset,
+				matches: make(chan []rawMatch, 2),
 				release: func() { e.chunkPool.Put(bufPtr) },
 			}
 			select {
 			case chunkCh <- ch:
 			case <-ctx.Done():
 				ch.release()
+				return
+			}
+			select {
+			case ordered <- ch:
+			case <-ctx.Done():
+				// The worker may still be reading this buffer.
 				return
 			}
 			offset += span
@@ -415,72 +379,16 @@ func (e *Engine) Scan(
 	// ================================================================
 	// Worker Goroutines（N 个）：对每个 chunk 执行 AC 签名匹配
 	// ================================================================
-	for i := 0; i < e.config.Workers; i++ {
+	for range workers {
 		wgWorkers.Add(1)
-		go func(workerID int) {
+		go func() {
 			defer wgWorkers.Done()
 			for c := range chunkCh {
-				select {
-				case <-ctx.Done():
-					if c.release != nil {
-						c.release()
-					}
-					return
-				default:
-				}
-
-				// 使用 AC 自动机在数据块中搜索所有签名（只看 Size 范围内的有效数据）
-				matches := e.matcher.Search(c.Data[:c.Size], c.Offset)
-				const headerCopyBytes = 32 * 1024 // 32KB header 拷贝足够 99% detector 用例
-				for _, m := range matches {
-					// v2.8.45: 在 chunk 释放前拷贝 match 起点附近的 header，让
-					// collector 端的 detector / classifier 完全从内存读，零额外 IO。
-					relOff := m.Offset - c.Offset
-					if relOff >= e.config.ChunkSize {
-						continue // overlap 内起始的签名由下一块负责
-					}
-					endRel := relOff + headerCopyBytes
-					if endRel > int64(c.Size) {
-						endRel = int64(c.Size)
-					}
-					var header []byte
-					if relOff >= 0 && relOff < endRel && m.Signature.Extension != "zip" {
-						header = make([]byte, endRel-relOff)
-						copy(header, c.Data[relOff:endRel])
-					}
-					select {
-					case matchCh <- &rawMatch{
-						Offset:    m.Offset,
-						Signature: m.Signature,
-						Header:    header,
-					}:
-					case <-ctx.Done():
-						if c.release != nil {
-							c.release()
-						}
-						return
-					}
-				}
-
-				// AC 搜索结果里的 Pattern 引用签名表常量，与 c.Data 无关；
-				// Header 已经在上面拷贝出来，与 c.Data 独立。这里归还缓冲安全。
-				c.release()
-				select {
-				case matchCh <- &rawMatch{Offset: c.Offset, chunkDone: true}:
-				case <-ctx.Done():
-					return
-				}
+				e.matchChunk(ctx, c)
 			}
-		}(i)
+		}()
 	}
 
-	// Workers 全部完成后关闭 matchCh，通知 Collector 结束
-	go func() {
-		wgWorkers.Wait()
-		close(matchCh)
-	}()
-
-	// ================================================================
 	// Progress Goroutine：每秒报告一次扫描进度
 	// ================================================================
 	progressDone := make(chan struct{})
@@ -558,86 +466,41 @@ func (e *Engine) Scan(
 	go func() {
 		defer wgCollector.Done()
 
-		// 同一偏移只处理一次。只在连续完成的水位线前移时批量裁剪，
-		// 避免特征密集区每个新命中都遍历整个 map。
 		seen := make(map[int64]bool)
-		const seenSoftCap = 200_000
-		lastPruned := startOffset
-
-		// 每种扩展名的序号计数器，用于生成可读文件名
 		extCounter := make(map[string]int)
-
-		next := startOffset
-		completed := make(map[int64]bool)
-		for m := range matchCh {
-			// v2.8.23: Collector 每轮先看一眼 ctx。matchCh 缓冲 1000 + workers
-			// 退出前的最后一波 send 可能让 Collector 在 Stop 之后还有几百个 match
-			// 排队等处理，每个 match 会调 determineFileSize 读盘。即便底层 reader
-			// 已经毒化（ReadAt 立刻返 ErrReaderCancelled），还是花 CPU 处理几百次
-			// AC 分类。直接看 ctx 一次性 drain 掉，停下来更利落。
-			select {
-			case <-ctx.Done():
+		// Once a validated audio stream has been emitted, its subsequent
+		// frame headers are not thousands of independent files.
+		audioEnd := make(map[string]int64)
+		process := func(m rawMatch, fileSize int64, bbReader disk.DiskReader) {
+			if m.Offset < audioEnd[m.Signature.Extension] {
 				return
-			default:
 			}
-
-			// 不同 worker 可能乱序完成。只有连续块的全部回调都已返回，
-			// 才能把断点推进到下一块，防止读取预取导致恢复时遗漏结果。
-			if m.chunkDone {
-				completed[m.Offset] = true
-				for completed[next] {
-					delete(completed, next)
-					next += min(e.config.ChunkSize, endOffset-next)
-				}
-				e.committed.Store(min(next-startOffset, checkpointLimit.Load()))
-				if len(seen) > seenSoftCap && next > lastPruned {
-					for k := range seen {
-						if k < next {
-							delete(seen, k)
-						}
-					}
-					lastPruned = next
-				}
-				continue
-			}
-
-			var fileSize int64
 			if m.Signature.Extension == "zip" {
 				limit := e.config.MaxFileSize
 				if m.Signature.MaxSize > 0 {
 					limit = min(limit, m.Signature.MaxSize)
 				}
-				start, end, ok := zipstructure.Bounds(e.reader, m.Offset, endOffset, limit)
+				start, end, ok := zipstructure.Bounds(bbReader, m.Offset, endOffset, limit)
 				if !ok {
-					continue
+					return
 				}
 				m.Offset, fileSize = start, end-start
 			}
 
 			if seen[m.Offset] {
-				continue
+				return
 			}
 			seen[m.Offset] = true
 
 			// 诊断：记录 AC 命中
 			bumpCounter(&e.hitsByExt, m.Signature.Extension)
 
-			// v2.8.45 perf: 用 worker 已经拷贝好的 header 切片做 detector /
-			// classifier 的 IO 源 —— 零额外 disk read。之前 (v2.8.43-44)
-			// 主动 prefetch 256KB-1MB / match，AC 误报放大 5-10× IO，
-			// bandwidth-limited 盘上反而把扫描速度拖到 67 KB/s。
-			//
-			// m.Header 是 32KB chunk 切片副本（足够 99% 用例）。极少数
-			// detector 读到 32KB 外的情形（MP4 sample table 等）自动 fallback
-			// 底层 reader，行为正确。
-			bbReader := newBufferBackedReader(e.reader, m.Offset, m.Header)
-
 			// 调用格式解析器确定文件大小
 			if fileSize == 0 {
 				fileSize = e.determineFileSize(bbReader, m.Offset, m.Signature, endOffset-m.Offset)
 			}
 			if fileSize <= 0 || fileSize > endOffset-m.Offset {
-				continue
+				return
 			}
 
 			// 限制最大文件大小
@@ -646,10 +509,13 @@ func (e *Engine) Scan(
 			}
 
 			ext := m.Signature.Extension
+			if ext == "mp3" || ext == "aac" {
+				audioEnd[ext] = m.Offset + fileSize
+			}
 			cat := m.Signature.Category
 			desc := m.Signature.Description
 
-			// 对容器格式进行细分类（复用同一个 bbReader，所有读都从内存 header 切片走）
+			// 对容器格式进行细分类（优先复用当前块）
 			switch ext {
 			case "riff":
 				if subExt, subCat := e.classifyRIFF(bbReader, m.Offset); subExt != "" {
@@ -779,6 +645,59 @@ func (e *Engine) Scan(
 			if fileSize >= 64*1024 && fragmentationSupported(ext) {
 				pendingFragFiles = append(pendingFragFiles, file)
 			}
+		}
+		var pdf pdfStream
+		finishPDF := func() {
+			if pdf.end > pdf.header.Offset {
+				process(pdf.header, pdf.end-pdf.header.Offset, e.reader)
+			}
+			pdf = pdfStream{}
+		}
+		for c := range ordered {
+			probes := &probeReader{DiskReader: e.reader, ctx: ctx, limit: endOffset}
+			bbReader := newBufferBackedReader(probes, c.Offset, c.Data)
+			for batch := range c.matches {
+				for _, m := range batch {
+					if ctx.Err() != nil {
+						return
+					}
+					switch {
+					case m.Signature == &pdfEndSignature:
+						pdf.footer(c, m.Offset)
+					case m.Signature.Extension == "pdf":
+						// A literal "%PDF" in a text object is not a new file.
+						if !pdfHeaderAt(c.Data[m.Offset-c.Offset:]) {
+							continue
+						}
+						finishPDF()
+						pdf.start(m, e.config.MaxFileSize, endOffset)
+					default:
+						process(m, 0, bbReader)
+					}
+				}
+			}
+			c.release()
+			if ctx.Err() != nil {
+				return
+			}
+			next := c.Offset + min(e.config.ChunkSize, endOffset-c.Offset)
+			if pdf.header.Signature != nil && next >= pdf.limit {
+				finishPDF()
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			// A resume must repeat the chunk containing any unresolved PDF.
+			commit := next - startOffset
+			if pdf.header.Signature != nil {
+				off := pdf.header.Offset - startOffset
+				commit = off - off%e.config.ChunkSize
+			}
+			e.committed.Store(min(commit, checkpointLimit.Load()))
+			if len(seen) > 200_000 {
+				clear(seen)
+			}
+
 		}
 	}()
 
@@ -1023,12 +942,7 @@ func (e *Engine) fragmentationPass(parentCtx context.Context, files []*types.Rec
 
 // determineFileSize 根据签名类型调用对应的格式解析器确定文件大小。
 //
-// v2.8.43: detector 内部的几十次 1-2 字节 ReadAt（JPEG marker / MP4 box
-// header / EXIF IFD entry 等）在 HDD 上每次寻道 5-10ms。Collector 串行处理
-// 1000 个文件 → 200s 浪费在寻道。
-//
-// v2.8.44: prefetchReader 的构造**上移到 collector**（让 classifier 复用），
-// 这里 reader 已经是 wrapper，直接用即可。MP4 系给到 1MB 窗口覆盖 sample table。
+// 解析器与分类器共享当前读取块。连续的跨块小读由 probeReader 合并。
 func (e *Engine) determineFileSize(
 	reader disk.DiskReader,
 	offset int64,

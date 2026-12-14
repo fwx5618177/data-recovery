@@ -76,7 +76,7 @@ func (e *Engine) runAPFSScan(
 		return nil, err
 	}
 	if len(containers) == 0 {
-		return nil, nil
+		return nil, fmt.Errorf("未发现 APFS 卷")
 	}
 
 	var (

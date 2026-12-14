@@ -141,6 +141,20 @@ func TestCLIUpgradeLifecycle(t *testing.T) {
 		t.Fatal("paused version was applied")
 	}
 	change("resume")
+	// Reproduce a helper that exited between writing the installation
+	// record and replacing the binary. The next scheduled command must
+	// reuse the signed package and actually install it on this platform.
+	dir, err := updater.PendingDirFor("cli")
+	check(err)
+	interrupted, err := json.Marshal(struct {
+		Last updater.InstallStatus `json:"last"`
+	}{Last: updater.InstallStatus{
+		Product: "cli", PreviousVersion: "v1.0.0", Version: "v2.0.0",
+		Status: "installing", Time: time.Now().Add(-6 * time.Minute).UTC().Format(time.RFC3339Nano),
+	}})
+	check(err)
+	check(os.WriteFile(filepath.Join(dir, "installation.json"), interrupted, 0600))
+	wait("v1.0.0", "failed")
 	run("auto", "--yes")
 	wait("v2.0.0", "installed")
 	run("flush", "--yes")

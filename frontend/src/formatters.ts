@@ -51,6 +51,12 @@ export function clampPercent(value: number): number {
   return Math.max(0, Math.min(value, 100))
 }
 
+export function deepReadPercent(phase: string, read: number, total: number): string | null {
+  if (phase !== 'carving' || !Number.isFinite(total) || total <= 0 || !Number.isFinite(read))
+    return null
+  return `${clampPercent((read / total) * 100).toFixed(1)}%`
+}
+
 export function formatConfidence(value: number): number {
   if (!Number.isFinite(value)) {
     return 0
