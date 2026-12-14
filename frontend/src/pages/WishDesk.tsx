@@ -9,7 +9,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react'
-import type { BackendDrive } from '../drive-adapters'
+import { formatDriveLabel, type BackendDrive } from '../drive-adapters'
 import { formatSize } from '../formatters'
 import type { WailsApp } from '../types/wails'
 import {
@@ -305,7 +305,7 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
           .filter((d) => d.driveType !== 'dev-placeholder')
           .map((d) => (
             <option value={d.path} key={d.path}>
-              {d.name} · {d.path}
+              {formatDriveLabel(d, en ? 'en' : 'zh')}
             </option>
           ))}
       </select>

@@ -1,4 +1,4 @@
-import type { ScanMode, ToolTarget } from './catalog'
+import type { Locale, ScanMode, ToolTarget } from './catalog'
 import { formatSize } from './formatters'
 
 export interface BackendDrive {
@@ -111,6 +111,30 @@ export function extractDriveShortCode(drive: BackendDrive): string {
   const unixDev = path.match(/\/dev\/(r?disk\d+(?:s\d+)?|[a-z]+\d*(?:n\d+p?\d*)?)$/i)
   if (unixDev) return unixDev[1]
   return drive.name?.trim() || path || '未知磁盘'
+}
+
+// 仅用于选择器显示。选项值和扫描请求始终保留后端返回的原始路径。
+export function formatDriveLabel(drive: BackendDrive, locale: Locale): string {
+  const { path } = drive
+  const name = drive.name?.trim() || ''
+  const label = name === path ? '' : name
+  const letter = path.match(/^(?:\\\\[.?]\\)?([a-z]:)[\\/]?$/i)?.[1].toUpperCase()
+  if (letter) {
+    if (!label || label.toUpperCase() === letter) return letter
+    if (locale === 'en' && label === `本地磁盘 (${letter})`) return `Local Disk (${letter})`
+    return label.toUpperCase().endsWith(`(${letter})`) ? label : `${label} (${letter})`
+  }
+
+  const number = path.match(/^\\\\[.?]\\PhysicalDrive(\d+)$/i)?.[1]
+  if (number) {
+    const prefix = `物理磁盘 ${number}`
+    const disk = locale === 'en' ? `Physical Disk ${number}` : prefix
+    // Windows 在编号后附加型号和总线，保留这些信息以区分同容量设备。
+    if (label === prefix || label.startsWith(prefix + ' ')) return disk + label.slice(prefix.length)
+    return label ? `${disk} · ${label}` : disk
+  }
+
+  return [path, label].filter(Boolean).join(' · ')
 }
 
 /**

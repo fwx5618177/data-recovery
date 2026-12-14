@@ -4,6 +4,7 @@ import {
   adaptSmartHealth,
   extractDriveShortCode,
   formatDriveCapacity,
+  formatDriveLabel,
   partitionDrives,
 } from './drive-adapters'
 
@@ -26,6 +27,23 @@ describe('drive-adapters', () => {
     expect(extractDriveShortCode({ path: '/dev/rdisk2s1' })).toBe('rdisk2s1')
     expect(extractDriveShortCode({ path: '/dev/nvme0n1p2' })).toBe('nvme0n1p2')
     expect(extractDriveShortCode({ path: '', name: 'My Backup' })).toBe('My Backup')
+  })
+
+  it('keeps Windows drive identities visible when names are missing or shared', () => {
+    expect(formatDriveLabel({ path: '\\\\.\\c:' }, 'zh')).toBe('C:')
+    expect(formatDriveLabel({ path: 'D:\\', name: '数据' }, 'zh')).toBe('数据 (D:)')
+    expect(formatDriveLabel({ path: '\\\\.\\E:', name: '数据 (E:)' }, 'zh')).toBe('数据 (E:)')
+    expect(formatDriveLabel({ path: '\\\\.\\PhysicalDrive0' }, 'zh')).toBe('物理磁盘 0')
+    expect(
+      formatDriveLabel({ path: '\\\\.\\PhysicalDrive10', name: '物理磁盘 10 · SSD (SATA)' }, 'en'),
+    ).toBe('Physical Disk 10 · SSD (SATA)')
+  })
+
+  it('preserves Unix device paths and does not shorten image file paths', () => {
+    expect(formatDriveLabel({ path: '/dev/sdb', name: 'USB' }, 'zh')).toBe('/dev/sdb · USB')
+    expect(formatDriveLabel({ path: '/dev/disk2' }, 'en')).toBe('/dev/disk2')
+    const path = 'D:\\images\\PhysicalDrive2.img'
+    expect(formatDriveLabel({ path }, 'zh')).toBe(path)
   })
 
   it('formats drive capacity preferring backend sizeHuman and falling back to bytes', () => {

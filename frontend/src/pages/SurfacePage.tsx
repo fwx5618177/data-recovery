@@ -19,6 +19,7 @@ import type { Locale } from '../catalog'
 import {
   adaptSmartHealth,
   formatDriveCapacity,
+  formatDriveLabel,
   type BackendDrive,
   type BackendSmartHealth,
 } from '../drive-adapters'
@@ -570,7 +571,7 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
                       </option>
                       {disks.map((d) => (
                         <option key={d.path} value={d.path}>
-                          {d.path} · {d.name} · {formatDriveCapacity(d)}
+                          {formatDriveLabel(d, locale)} · {formatDriveCapacity(d)}
                         </option>
                       ))}
                     </select>

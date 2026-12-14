@@ -49,7 +49,15 @@ describe('扫盘与定级', () => {
       <SurfacePage
         app={{} as WailsApp}
         locale="zh"
-        drives={[{ name: 'fixture', path: '/fake/test.img' }]}
+        drives={[
+          { name: 'Windows (C:)', path: '\\\\.\\C:', sizeHuman: '117.76 GB' },
+          { name: '本地磁盘 (G:)', path: '\\\\.\\G:', sizeHuman: '125.00 GB' },
+          {
+            name: '物理磁盘 2 · UDisk (USB)',
+            path: '\\\\.\\PhysicalDrive2',
+            sizeHuman: '125.00 GB',
+          },
+        ]}
         refresh={async () => {}}
         busy={false}
         surface={{
@@ -62,6 +70,12 @@ describe('扫盘与定级', () => {
       />,
     )
     expect(html).toContain('选择镜像')
+    // The volume and its physical disk can have the same capacity.
+    expect(html).toContain('<option value="\\\\.\\C:">Windows (C:) · 117.76 GB</option>')
+    expect(html).toContain('<option value="\\\\.\\G:">本地磁盘 (G:) · 125.00 GB</option>')
+    expect(html).toContain(
+      '<option value="\\\\.\\PhysicalDrive2">物理磁盘 2 · UDisk (USB) · 125.00 GB</option>',
+    )
     expect(html).toContain('批量检测')
     expect(html).toContain('深度复测')
     expect(html).toContain('载入断点')
