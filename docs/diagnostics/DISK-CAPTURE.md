@@ -1,6 +1,6 @@
 # 采集 HD Tune 或 Victoria 窗口并归档
 
-Windows 10/11 桌面可在 **扫盘与定级 → 连续截图并生成报告** 中操作，也可用 `surface-capture` 或[独立 PowerShell 脚本](scripts/capture-disk-window.ps1)。CLI 使用安装在标准 Program Files 目录下的 PowerShell 7.2 及以上版本，运行内嵌脚本。两种入口均要求可交互桌面和本地绝对路径。采集已有窗口时由操作者先选盘并发起测试。HD Tune Pro 部分版本另有实验性命令可以启动只读检测。采集只读取选定主窗口，不操作第三方界面，不获取全屏、不上传文件。
+Windows 10/11 桌面可在 **扫盘与定级 → 连续截图并生成报告** 中操作，也可用 `surface-capture` 或[独立 PowerShell 脚本](../../scripts/capture-disk-window.ps1)。CLI 使用安装在标准 Program Files 目录下的 PowerShell 7.2 及以上版本，运行内嵌脚本。两种入口均要求可交互桌面和本地绝对路径。采集已有窗口时由操作者先选盘并发起测试。HD Tune Pro 部分版本另有实验性命令可以启动只读检测。采集只读取选定主窗口，不操作第三方界面，不获取全屏、不上传文件。
 
 ## 可选的受控启动
 

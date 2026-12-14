@@ -117,7 +117,7 @@ go build -o ./update-control ./cmd/update-control
 python3 deploy/update-control/smoke.py --binary ./update-control
 ```
 
-[自检脚本](deploy/update-control/smoke.py) 在临时目录生成两对测试密钥，导入合成清单，在随机回环端口启动编译后的服务。它会独立验签，检查重试去重、暂停、禁止远程发布和正常关机。预期最后一行以 `PASS` 开头。整个过程不会下载软件包，也不会使用生产密钥或管理系统服务。
+[自检脚本](../../deploy/update-control/smoke.py) 在临时目录生成两对测试密钥，导入合成清单，在随机回环端口启动编译后的服务。它会独立验签，检查重试去重、暂停、禁止远程发布和正常关机。预期最后一行以 `PASS` 开头。整个过程不会下载软件包，也不会使用生产密钥或管理系统服务。
 
 ### 准备专用服务账号
 
@@ -140,7 +140,7 @@ sudo -u dr-update /usr/local/bin/update-control init --state /var/lib/dr-update/
   --release-pub /etc/dr-update/release.pub --control-pub /etc/dr-update/control.pub
 ```
 
-记录 `keygen` 输出的公钥，给客户端构建流程配置 `ControlPublicKey`。生产主机只需要离线发布公钥。线上签名私钥由 root 保管，[服务单元](deploy/update-control/dr-update-control.service) 通过 [systemd 凭据机制](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#LoadCredential=) 将其只读副本提供给服务。请勿把发布私钥放到服务端，也不要在普通管理命令中传入在线密钥。
+记录 `keygen` 输出的公钥，给客户端构建流程配置 `ControlPublicKey`。生产主机只需要离线发布公钥。线上签名私钥由 root 保管，[服务单元](../../deploy/update-control/dr-update-control.service) 通过 [systemd 凭据机制](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#LoadCredential=) 将其只读副本提供给服务。请勿把发布私钥放到服务端，也不要在普通管理命令中传入在线密钥。
 
 ### 导入首个版本并启动
 
@@ -168,7 +168,7 @@ curl --noproxy '*' -fsS --max-time 10 -o /dev/null -w '%{http_code}\n' \
 
 ### HTTPS 入口和验收
 
-使用已有域名与有效证书。将 [Nginx 模板](deploy/update-control/nginx.conf) 中所有 `updates.example.org` 换成实际域名，调整证书路径后另存为 `dr-update.conf`。模板必须由 `http {}` 上下文引入一次。为更新服务使用独立的 HTTPS 入口，核实其他默认站点、上游负载均衡和 CDN 不会缓存响应或记录客户端请求、地址、票据。以下命令假设网关已安装并启用 Nginx，且主配置会加载 `/etc/nginx/conf.d/*.conf`。
+使用已有域名与有效证书。将 [Nginx 模板](../../deploy/update-control/nginx.conf) 中所有 `updates.example.org` 换成实际域名，调整证书路径后另存为 `dr-update.conf`。模板必须由 `http {}` 上下文引入一次。为更新服务使用独立的 HTTPS 入口，核实其他默认站点、上游负载均衡和 CDN 不会缓存响应或记录客户端请求、地址、票据。以下命令假设网关已安装并启用 Nginx，且主配置会加载 `/etc/nginx/conf.d/*.conf`。
 
 ```sh
 sudo install -o root -g root -m 0644 ./dr-update.conf /etc/nginx/conf.d/dr-update.conf

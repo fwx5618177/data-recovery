@@ -33,7 +33,7 @@ const usage = `update-control <command> [flags]
   target --state DIR --channel CHANNEL --expect SEQUENCE --rules JSON
   rollout --state DIR --channel CHANNEL --expect SEQUENCE --rollout PERCENT
   serve --state DIR [--key FILE] [--listen 127.0.0.1:8787]
-Use <command> -h for flags. See UPDATER-CONTROL.md for signing and recovery`
+Use <command> -h for flags. See docs/updates/UPDATER-CONTROL.md for signing and recovery`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

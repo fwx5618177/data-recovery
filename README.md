@@ -2,10 +2,12 @@
 
 开源、跨平台、支持离线工作的数据恢复工具。专为"电脑被盗 / 系统被重置 / 误删 / 误格式化 / BitLocker 锁住 / RAID 崩盘"等真实场景设计。
 
-[![Release](https://img.shields.io/github/v/release/fwx5618177/data-recovery-win)](../../releases)
+[![Release](https://img.shields.io/github/v/release/fwx5618177/data-recovery-win)](https://github.com/fwx5618177/data-recovery-win/releases)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](#license)
 [![staticcheck](https://img.shields.io/badge/staticcheck-0%20warnings-green)]()
 [![gosec](https://img.shields.io/badge/gosec-0%20issues-green)]()
+
+[文档目录](docs/README.md) · [文件恢复](docs/recovery/CLI-RECOVERY.md) · [扫盘与定级](docs/diagnostics/DISK-SURFACE.md) · [存储助手](docs/storage/WISH.md) · [升级手册](docs/updates/UPDATES.md)
 
 <p align="center">
   <img src="./assets/screenshots/01-home-light.png" alt="数据恢复大师 v2.9.0 主界面" width="100%" />
@@ -13,15 +15,15 @@
 
 ## 存储助手
 
-首页选择 **存储助手**，输入“我的 D 盘误删了几份去年创建的年报”，先预览检索条件，再选来源、核对候选、指定独立输出目录。也可[复核同名候选的正文](CONTENT-SEARCH.md)、连续观测容量变化、结合 eBay 美、英、澳、加四站或本地报价按实测增长比较扩容选择，或预览冷文件并加密分片。支持可选冗余、WebDAV 与 AWS S3 混合发布、密文取回和桌面还原。默认使用本地规则，可选本机 Ollama 或通过 MCP 对接 AI 客户端。
+首页选择 **存储助手**，输入“我的 D 盘误删了几份去年创建的年报”，先预览检索条件，再选来源、核对候选、指定独立输出目录。也可[复核同名候选的正文](docs/recovery/CONTENT-SEARCH.md)、连续观测容量变化、结合 eBay 美、英、澳、加四站或本地报价按实测增长比较扩容选择，或预览冷文件并加密分片。支持可选冗余、WebDAV 与 AWS S3 混合发布、密文取回和桌面还原。默认使用本地规则，可选本机 Ollama 或通过 MCP 对接 AI 客户端。
 
 ```sh
 data-recovery-cli wish plan --text '我的D盘误删了几份去年创建的年报'
 ```
 
-参阅 [CLI 和 MCP 接入说明](WISH.md)、[AI 操作技能](.agents/skills/storage-wish/SKILL.md)、[加密归档与还原](STORAGE-ARCHIVE.md)、[三云发布](CLOUD-PUBLISH.md) 和 [Windows 指定窗口截图](DISK-CAPTURE.md)。
+参阅 [CLI 和 MCP 接入说明](docs/storage/WISH.md)、[AI 操作技能](.agents/skills/storage-wish/SKILL.md)、[加密归档与还原](docs/storage/STORAGE-ARCHIVE.md)、[三云发布](docs/storage/CLOUD-PUBLISH.md) 和 [Windows 指定窗口截图](docs/diagnostics/DISK-CAPTURE.md)。
 
-[桌面功能与 CLI 对照](CLI-COVERAGE.md)列出了每个桌面后端方法的命令或保留原因。运行 `data-recovery-cli capabilities` 查看当前版本的机器可读清单。`files` 用于扫描报告分页、文件预览、取证导出和失败重试。`local` 用于本机设备、阵列、备份、OCR、共享目录及并行文件扫描。
+[桌面功能与 CLI 对照](docs/reference/CLI-COVERAGE.md)列出了每个桌面后端方法的命令或保留原因。运行 `data-recovery-cli capabilities` 查看当前版本的机器可读清单。`files` 用于扫描报告分页、文件预览、取证导出和失败重试。`local` 用于本机设备、阵列、备份、OCR、共享目录及并行文件扫描。
 
 ## 批量硬盘检测
 
@@ -29,9 +31,9 @@ data-recovery-cli wish plan --text '我的D盘误删了几份去年创建的年�
 
 用 `make cli` 构建命令行工具。运行 `build/bin/data-recovery-cli surface --output ./batch-01 --pdf ./a.img ./b.img`，可按盘保存读取覆盖率、延迟分布、速度、异常位置和报告。实体设备会尝试采集读测前后的 SMART。已有结果可用 `surface-report` 离线重建报告。
 
-Windows 在 **扫盘与定级 → 连续截图并生成报告** 中选择 HD Tune 或 Victoria 的进程。可导入已有日志，或等待指定的新日志导出。可勾选“日志就绪后拍最后一张”。选择特定版本的 HD Tune Pro 时，另有实验性 `surface-hdtune` 命令，核对设备序号、序列号和审批后可启动只读错误扫描。Victoria 仍需在软件中选盘启动。保留原件、回执和报告，按[采集说明](DISK-CAPTURE.md)联合校验。
+Windows 在 **扫盘与定级 → 连续截图并生成报告** 中选择 HD Tune 或 Victoria 的进程。可导入已有日志，或等待指定的新日志导出。可勾选“日志就绪后拍最后一张”。选择特定版本的 HD Tune Pro 时，另有实验性 `surface-hdtune` 命令，核对设备序号、序列号和审批后可启动只读错误扫描。Victoria 仍需在软件中选盘启动。保留原件、回执和报告，按[采集说明](docs/diagnostics/DISK-CAPTURE.md)联合校验。
 
-AI 可通过本地 CLI 或 stdio MCP 启动后台任务、查询状态和离线出报告。可在中断后整批续扫，导入 HD Tune / Victoria 的历史记录，并通过人工标注样本检查定级规则。可独立[核验原生逐块记录和报告](NATIVE-AUDIT.md)。参阅 [第三方导入](DISK-IMPORT.md)、[批次检测与 MCP](DISK-SURFACE.md)、[文件恢复 CLI](CLI-RECOVERY.md) 和 [AI 扫盘技能](.agents/skills/disk-surface/SKILL.md)。
+AI 可通过本地 CLI 或 stdio MCP 启动后台任务、查询状态和离线出报告。可在中断后整批续扫，导入 HD Tune / Victoria 的历史记录，并通过人工标注样本检查定级规则。可独立[核验原生逐块记录和报告](docs/diagnostics/NATIVE-AUDIT.md)。参阅 [第三方导入](docs/diagnostics/DISK-IMPORT.md)、[批次检测与 MCP](docs/diagnostics/DISK-SURFACE.md)、[文件恢复 CLI](docs/recovery/CLI-RECOVERY.md) 和 [AI 扫盘技能](.agents/skills/disk-surface/SKILL.md)。
 
 ## 界面展示
 
@@ -57,7 +59,7 @@ AI 可通过本地 CLI 或 stdio MCP 启动后台任务、查询状态和离线�
 
 ## 下载安装
 
-从 [Releases 页面](../../releases) 选择带版本号的 Windows、macOS 或 Linux 发行包。按 [签名说明](SIGNING.md) 使用独立确认的发行公钥，先验证签名，再核对下载文件摘要。
+从 [Releases 页面](https://github.com/fwx5618177/data-recovery-win/releases) 选择带版本号的 Windows、macOS 或 Linux 发行包。按 [签名说明](docs/updates/SIGNING.md) 使用独立确认的发行公钥，先验证签名，再核对下载文件摘要。
 
 ```bash
 openssl pkeyutl -verify -pubin -inkey release_pubkey.pem \
@@ -65,7 +67,7 @@ openssl pkeyutl -verify -pubin -inkey release_pubkey.pem \
 sha256sum --check --ignore-missing SHA256SUMS.txt
 ```
 
-默认以普通用户权限启动。扫描物理盘需要额外权限，可在首页按需提权。首次迁移请阅读[更新手册](UPDATES.md)。
+默认以普通用户权限启动。扫描物理盘需要额外权限，可在首页按需提权。首次迁移请阅读[更新手册](docs/updates/UPDATES.md)。
 
 ---
 
@@ -175,7 +177,7 @@ sha256sum --check --ignore-missing SHA256SUMS.txt
 
 ## 恢复取证与独立校验
 
-CLI 的 `evidence` 和 `evidence-verify` 用法见 [取证命令与独立校验](RECOVERY-EVIDENCE.md)。
+CLI 的 `evidence` 和 `evidence-verify` 用法见 [取证命令与独立校验](docs/recovery/RECOVERY-EVIDENCE.md)。
 
 桌面端成功写出完整或部分恢复的文件后，会进入“正在生成取证包”阶段。程序仅对本次写出的文件计算摘要。每次导出在恢复输出目录内新建独立的 `evidence-日期-随机标识/` 子目录。可在恢复结果页点击“打开取证目录”。附件写入失败时保留已恢复文件，任务显示失败原因。
 
@@ -212,7 +214,7 @@ CLI 的 `evidence` 和 `evidence-verify` 用法见 [取证命令与独立校验]
 
 **从 v2.10.0 或更早版本迁移，需要先手动安装一次新版。** 旧的待安装记录不会执行。新安装器按系统、架构和产品选择已签名包，支持断点续传、差分、整包回退和启动异常自动还原。设置环境变量 `DATA_RECOVERY_NO_AUTO_UPDATE=1` 可禁用自动更新与结果上报。
 
-参阅[升级与迁移手册](UPDATES.md)、[发布签名](SIGNING.md)、[动态灰度和故障回退](UPDATER-CONTROL.md)。
+参阅[升级与迁移手册](docs/updates/UPDATES.md)、[发布签名](docs/updates/SIGNING.md)、[动态灰度和故障回退](docs/updates/UPDATER-CONTROL.md)。
 
 ---
 
@@ -335,8 +337,9 @@ golangci-lint run ./...
 
 ## 文档
 
-- [SIGNING.md](./SIGNING.md) — 自动更新安全模型 + 密钥管理 + 外部审计 checklist
-- [CHANGELOG.md](./CHANGELOG.md) — 版本历史
+按任务查找操作步骤，请从[文档目录](docs/README.md)开始。查阅各版本变更，请看[版本历史](CHANGELOG.md)。
+
+新增专题文档时，请放入对应的 `docs/` 子目录，在目录页添加入口，并同步更新 [CLI 离线资料清单](scripts/disk-cli-files.txt)。本地扫描报告和内部资料不随项目发布。
 
 ---
 

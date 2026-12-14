@@ -33,7 +33,7 @@ data-recovery-cli wish find --report /reports/scan.json \
 
 盘符是提示，不能从 D: 推断物理盘编号。Windows 选定逻辑卷时使用 `\\.\D:`。按当前本地日期计算“去年”，只对创建时间进行年份匹配。引号中的文件名按主干包含关系匹配，扩展名另行核对。不对正文执行模型语义搜索。明确符合的 `matches`、信息不足的 `alternatives` 和不可直接恢复的 `hints` 分组展示。每组最多列出 200 条，超出后缩小搜索范围。
 
-若同名候选较多，在桌面勾选后展开 **只读核对所选文件正文**，或在终端指定要读取的 ID。只返回命中项与原因，不能将“未知”视为未命中。正文检索不会替用户勾选或恢复文件。详见[正文检索](CONTENT-SEARCH.md)。
+若同名候选较多，在桌面勾选后展开 **只读核对所选文件正文**，或在终端指定要读取的 ID。只返回命中项与原因，不能将“未知”视为未命中。正文检索不会替用户勾选或恢复文件。详见[正文检索](../recovery/CONTENT-SEARCH.md)。
 
 ```sh
 data-recovery-cli wish content --source /images/D.img --report /reports/scan.json \
@@ -121,7 +121,7 @@ secret-provider | data-recovery-cli wish restore \
 
 ## 四、专业工具截图和报告
 
-在“扫盘与定级”选择“导入 HD Tune / Victoria”。保存真实 PNG、JPEG 截图及原始日志。Windows 可参阅 [指定窗口采集](DISK-CAPTURE.md)。不制造软件截图，不根据截图或模型描述推断检测等级。需要指定对应关系时使用下列 CLI。
+在“扫盘与定级”选择“导入 HD Tune / Victoria”。保存真实 PNG、JPEG 截图及原始日志。Windows 可参阅 [指定窗口采集](../diagnostics/DISK-CAPTURE.md)。不制造软件截图，不根据截图或模型描述推断检测等级。需要指定对应关系时使用下列 CLI。
 
 ```sh
 data-recovery-cli surface-import --output /reports/evidence-01 --pdf \
@@ -129,9 +129,9 @@ data-recovery-cli surface-import --output /reports/evidence-01 --pdf \
 data-recovery-cli surface-verify --sha256 INDEX_SHA256 /reports/evidence-01
 ```
 
-序号从 1 开始，`2=1` 表示第二项截图由操作者关联到第一份记录。`indexSHA256` 需要另行可信保存。校验能发现保存之后的变化，不能证明截图原本真实或客户一定接受报告。详见[导入与校验](DISK-IMPORT.md)。
+序号从 1 开始，`2=1` 表示第二项截图由操作者关联到第一份记录。`indexSHA256` 需要另行可信保存。校验能发现保存之后的变化，不能证明截图原本真实或客户一定接受报告。详见[导入与校验](../diagnostics/DISK-IMPORT.md)。
 
-核验本程序的原生扫盘批次请使用 `surface-audit` 或 **扫盘与定级 → 核验原生扫盘报告和逐块日志**。核验前先确认批次完成，完整步骤见[原生读测核验](NATIVE-AUDIT.md)。
+核验本程序的原生扫盘批次请使用 `surface-audit` 或 **扫盘与定级 → 核验原生扫盘报告和逐块日志**。核验前先确认批次完成，完整步骤见[原生读测核验](../diagnostics/NATIVE-AUDIT.md)。
 
 ## 五、给 AI 客户端的 MCP 配置
 
@@ -139,7 +139,7 @@ data-recovery-cli surface-verify --sha256 INDEX_SHA256 /reports/evidence-01
 {"mcpServers":{"storage":{"command":"/absolute/path/data-recovery-cli","args":["mcp","--root","/reports","--catalog","scan.json","--inventory","/data/work"]}}}
 ```
 
-`--root` 是已有的专用报告目录。`--catalog` 是该目录内明确授权的一份原生扫描报告，客户端可能获得候选文件名与路径。`--inventory` 可重复，按顺序从 1 编号。两者都可省略。短时负载需要在启动端额外提供 `--allow-load` 和至少一个 `--inventory`，再由客户端明确传 `"load":true`。接口按设备或卷合并计数器，返回目录编号，不返回设备名。普通统计无须此权限。操作者可另加 `--offers /data/offers.json` 在启动时加载报价，之后 `storage_summary` 会向客户端提供符合当时日期与容量约束的报价和网址。更换报价需重启 MCP，不要传入含令牌的链接。物理盘及镜像读取另需 `--source`，见[读测接口](DISK-SURFACE.md)。
+`--root` 是已有的专用报告目录。`--catalog` 是该目录内明确授权的一份原生扫描报告，客户端可能获得候选文件名与路径。`--inventory` 可重复，按顺序从 1 编号。两者都可省略。短时负载需要在启动端额外提供 `--allow-load` 和至少一个 `--inventory`，再由客户端明确传 `"load":true`。接口按设备或卷合并计数器，返回目录编号，不返回设备名。普通统计无须此权限。操作者可另加 `--offers /data/offers.json` 在启动时加载报价，之后 `storage_summary` 会向客户端提供符合当时日期与容量约束的报价和网址。更换报价需重启 MCP，不要传入含令牌的链接。物理盘及镜像读取另需 `--source`，见[读测接口](../diagnostics/DISK-SURFACE.md)。
 
 | 工具 | 参数示例 |
 | --- | --- |
@@ -151,4 +151,4 @@ data-recovery-cli surface-verify --sha256 INDEX_SHA256 /reports/evidence-01
 | `surface_audit` | `{"batch":"scan-01"}` |
 | `surface_verify` | `{"batch":"history-01","sha256":"独立留存的64位摘要"}` |
 
-摘要接口不返回库存文件名或文件正文。`capabilities` 返回 `commands`、`wish` 与 `mcpToolNames`，可在运行前核对功能。CLI 支持 `COMMAND --help` 和 `wish ACTION --help`。MCP 不提供任意命令、恢复写入、归档密码输入、云上传或购物付款工具。用户的 AI 若另有终端权限，仍应按 [storage-wish 技能](.agents/skills/storage-wish/SKILL.md) 执行审批流程。需要运行验证时执行 `make test-wish`。
+摘要接口不返回库存文件名或文件正文。`capabilities` 返回 `commands`、`wish` 与 `mcpToolNames`，可在运行前核对功能。CLI 支持 `COMMAND --help` 和 `wish ACTION --help`。MCP 不提供任意命令、恢复写入、归档密码输入、云上传或购物付款工具。用户的 AI 若另有终端权限，仍应按 [storage-wish 技能](../../.agents/skills/storage-wish/SKILL.md) 执行审批流程。需要运行验证时执行 `make test-wish`。

@@ -42,7 +42,9 @@ func extraUsage() string {
   evidence MANIFEST_JSON
   evidence-verify EVIDENCE_DIR
   capabilities
-` + updateUsage + localUsage + filesUsage + wishUsage + `详见 WISH.md、DISK-SURFACE.md、DISK-CAPTURE.md。特殊来源的 --session 会话协议见 CLI-COVERAGE.md。读测完成与验收结论是独立字段。
+` + updateUsage + localUsage + filesUsage + wishUsage + `离线文档目录见 docs/README.md。特殊来源的 --session 会话协议见 docs/reference/CLI-COVERAGE.md。
+存储助手见 docs/storage/WISH.md。读测与截图见 docs/diagnostics/DISK-SURFACE.md 和 docs/diagnostics/DISK-CAPTURE.md。
+读测完成与验收结论是独立字段。
 `
 }
 

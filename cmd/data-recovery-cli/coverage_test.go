@@ -4,8 +4,11 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -45,7 +48,7 @@ func TestDesktopCLICoverage(t *testing.T) {
 	if len(methods) < 100 {
 		t.Fatal("incomplete desktop source list")
 	}
-	raw, err := os.ReadFile("../../CLI-COVERAGE.md")
+	raw, err := os.ReadFile("../../docs/reference/CLI-COVERAGE.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,10 +97,60 @@ func TestDesktopCLICoverage(t *testing.T) {
 		}
 	}
 	for name := range methods {
-		t.Errorf("map %s in CLI-COVERAGE.md", name)
+		t.Errorf("map %s in docs/reference/CLI-COVERAGE.md", name)
 	}
 	if len(exclusive) > 0 {
 		t.Errorf("stale desktop classification: %v", exclusive)
 	}
 	t.Logf("coverage %v", counts)
+}
+
+// Both CLI packagers use this allowlist. A link that works in a checkout
+// must also resolve when only the contents of the ZIP are available.
+func TestCLIOfflineGuideLinks(t *testing.T) {
+	repo := os.DirFS("../..")
+	raw, err := fs.ReadFile(repo, "scripts/disk-cli-files.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const index = "docs/README.md"
+	files := map[string]bool{}
+	for _, name := range strings.Fields(string(raw)) {
+		info, err := fs.Stat(repo, name)
+		if err != nil || !info.Mode().IsRegular() || files[name] {
+			t.Fatalf("invalid or duplicate CLI package entry %q: %v", name, err)
+		}
+		files[name] = true
+	}
+	if !files[index] {
+		t.Fatalf("CLI package missing %s", index)
+	}
+	link := regexp.MustCompile(`\]\(([^\s)#]+)(?:#[^)]*)?\)`)
+	indexed := map[string]bool{}
+	for name := range files {
+		if !strings.HasSuffix(name, ".md") {
+			continue
+		}
+		body, err := fs.ReadFile(repo, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, match := range link.FindAllStringSubmatch(string(body), -1) {
+			if strings.Contains(match[1], ":") {
+				continue
+			}
+			target := path.Join(path.Dir(name), match[1])
+			if !files[target] {
+				t.Errorf("%s links to missing CLI package entry %s", name, target)
+			}
+			if name == index {
+				indexed[target] = true
+			}
+		}
+	}
+	for name := range files {
+		if strings.HasPrefix(name, "docs/") && name != index && !indexed[name] {
+			t.Errorf("missing link to %s in %s", name, index)
+		}
+	}
 }

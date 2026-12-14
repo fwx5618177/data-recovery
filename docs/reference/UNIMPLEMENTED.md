@@ -1,10 +1,10 @@
 # 已知限制
 
-以下列出发布依赖、验证缺口和可选的后续开发方向。逐项入口见[桌面与 CLI 对照](../CLI-COVERAGE.md)。其中 11 项是桌面交互，8 项涉及本机管理或敏感操作，其余方法有命令或等效工作流。
+以下列出发布依赖、验证缺口和可选的后续开发方向。逐项入口见[桌面与 CLI 对照](CLI-COVERAGE.md)。其中 11 项是桌面交互，8 项涉及本机管理或敏感操作，其余方法有命令或等效工作流。
 
 ## 存储助手与硬盘检测的已知限制
 
-- 正文复核按支持格式提取可读文本并匹配字面关键词。可复核部分旧版 Office 与 PDF，并按需调用本机 OCR。不同平台与格式的识别范围见[正文检索](../CONTENT-SEARCH.md)。未解析或超限的内容不作否定判断。
+- 正文复核按支持格式提取可读文本并匹配字面关键词。可复核部分旧版 Office 与 PDF，并按需调用本机 OCR。不同平台与格式的识别范围见[正文检索](../recovery/CONTENT-SEARCH.md)。未解析或超限的内容不作否定判断。
 - 负载为系统计数器的短时采样。历史数据从开始观测时累积，不能追溯之前的实际读写。低频访问、文件最近修改和硬件健康需分别判断。
 - 联网商品搜索支持 eBay 美国、英国、澳大利亚和加拿大站固定筛选，需用户提供有效访问令牌。其他市场可导入结构化报价，价格、兼容性和库存待独立核实。
 - 直接发布与取回支持合规的 WebDAV 及限定的 AWS S3 区域普通桶，单个 S3 加密片超过 4 GiB 需选择私有进度目录分段上传。暂不开放任意端点或全厂商专有接口。
@@ -13,7 +13,7 @@
 
 ## 1. Windows 代码签名
 
-发布流水线已调用 Authenticode 脚本，覆盖桌面端和 CLI，检查证书指纹、签名和时间戳。正式发布仍需要受信任的代码签名证书及 Windows 实机验收。参阅[平台签名说明](../RELEASE-SIGNING.md)。
+发布流水线已调用 Authenticode 脚本，覆盖桌面端和 CLI，检查证书指纹、签名和时间戳。正式发布仍需要受信任的代码签名证书及 Windows 实机验收。参阅[平台签名说明](../updates/RELEASE-SIGNING.md)。
 
 ## 2. macOS 签名和公证
 
@@ -33,7 +33,7 @@
 
 默认移动设备测试通过临时进程模拟工具，不访问硬件。在授权测试机上可设置 `DR_TEST_MTP_DEVICE` 为 `adb`、`gphoto2` 或 `ios`，再运行 `go test -count=1 -tags mtp_hardware ./internal/mtp -run TestHardwareEnumeration`。
 
-Windows 测试机用 `pwsh -NoProfile -File scripts/test-capture-disk-window.ps1 -Cli 本机CLI路径 -RequirePDF -Window` 运行中性窗口和归档测试。脚本只拍摄自建测试窗口，不能代替在 HD Tune、Victoria 的具体版本中核实窗口变化和导出格式。实机操作见[采集说明](../DISK-CAPTURE.md)。
+Windows 测试机用 `pwsh -NoProfile -File scripts/test-capture-disk-window.ps1 -Cli 本机CLI路径 -RequirePDF -Window` 运行中性窗口和归档测试。脚本只拍摄自建测试窗口，不能代替在 HD Tune、Victoria 的具体版本中核实窗口变化和导出格式。实机操作见[采集说明](../diagnostics/DISK-CAPTURE.md)。
 
 ## 4. 文件识别和远程存储
 

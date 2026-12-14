@@ -9,11 +9,11 @@
 
 | 功能 | 入口 | 验收重点 |
 | --- | --- | --- |
-| 原生扫盘、定级、续扫、PDF | 首页“扫盘与定级”、[CLI 与 MCP](../DISK-SURFACE.md) | 任务 ID、原始日志、SMART 与等级，分开核查批次完成和单盘验收 |
-| 专业软件资料 | [指定窗口采集](../DISK-CAPTURE.md)、[导入](../DISK-IMPORT.md) | 不伪造截图，原始导入用 `surface-verify`，原生批次用 [`surface-audit`](../NATIVE-AUDIT.md) |
-| 误删文件复核 | 首页“存储助手”、[正文检索](../CONTENT-SEARCH.md) | 同名 ID、多种文本及 Office 格式、按已选项恢复 |
-| 观测与扩容 | [存储助手](../WISH.md) | 元数据盘点、定时观测、增长估算、可选商品报价 |
-| 冷归档与还原 | [归档](../STORAGE-ARCHIVE.md)、[三云操作](../CLOUD-PUBLISH.md) | 三片或任意两片还原、发布复读、密文取回及独立审批 |
+| 原生扫盘、定级、续扫、PDF | 首页“扫盘与定级”、[CLI 与 MCP](../diagnostics/DISK-SURFACE.md) | 任务 ID、原始日志、SMART 与等级，分开核查批次完成和单盘验收 |
+| 专业软件资料 | [指定窗口采集](../diagnostics/DISK-CAPTURE.md)、[导入](../diagnostics/DISK-IMPORT.md) | 不伪造截图，原始导入用 `surface-verify`，原生批次用 [`surface-audit`](../diagnostics/NATIVE-AUDIT.md) |
+| 误删文件复核 | 首页“存储助手”、[正文检索](../recovery/CONTENT-SEARCH.md) | 同名 ID、多种文本及 Office 格式、按已选项恢复 |
+| 观测与扩容 | [存储助手](../storage/WISH.md) | 元数据盘点、定时观测、增长估算、可选商品报价 |
+| 冷归档与还原 | [归档](../storage/STORAGE-ARCHIVE.md)、[三云操作](../storage/CLOUD-PUBLISH.md) | 三片或任意两片还原、发布复读、密文取回及独立审批 |
 
 ## 本次发版核对（v2.8.43 → v2.8.47 累计）
 
@@ -237,6 +237,6 @@ data-recovery/
 │   ├── dtocontract/          #     IPC JSON tag 契约
 │   └── encryptedfastpath/    #     加密卷探测快速路径
 ├── frontend/                  # React UI (Wails 嵌入)
-├── docs/                      # 含本 FEATURE_INVENTORY.md
+├── docs/                      # README.md 为目录，功能清单在 reference/ 下
 └── go.mod / go.sum / Makefile / wails.json / *.md
 ```

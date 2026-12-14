@@ -370,9 +370,9 @@ jobs:
           | macOS | amd64、arm64 | mac-amd64.zip、mac-arm64.zip |
           | Linux | amd64 | gnu-amd64.tar.gz |
 
-          Linux 另附 .deb 和 .rpm，交给系统包管理器安装。CLI 的 pc、mac 和 gnu 含义相同。压缩包中附使用说明和技能。
+          Linux 另附 .deb 和 .rpm，交给系统包管理器安装。CLI 的 pc、mac 和 gnu 含义相同。CLI 压缩包中附使用说明和技能，解压后可从 `docs/README.md` 开始阅读。
 
-          首次升级到签名渠道需手动安装。请用事先确认的 Ed25519 发行公钥校验 SHA256SUMS.txt.sig，再核对下载文件的 SHA-256。详见项目 SIGNING.md。差分文件由更新器使用。
+          首次升级到签名渠道需手动安装。请用事先确认的 Ed25519 发行公钥校验 SHA256SUMS.txt.sig，再核对下载文件的 SHA-256。详见项目 `docs/updates/SIGNING.md`。差分文件由更新器使用。
           NOTES
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "数据恢复大师 $GITHUB_REF_NAME" \
             --notes-file "$RUNNER_TEMP/release-notes.md" "${flags[@]}" dist/*

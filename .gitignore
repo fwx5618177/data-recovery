@@ -54,7 +54,17 @@ Desktop.ini
 
 claude.md
 
-docs/
+# Only publish the documentation index and Markdown in the public sections.
+# Local reports, docs/ip and other working files stay private.
+/docs/**
+!/docs/README.md
+!/docs/recovery/
+!/docs/diagnostics/
+!/docs/storage/
+!/docs/updates/
+!/docs/reference/
+!/docs/*/*.md
+
 skills/
 
 !.agents/skills/

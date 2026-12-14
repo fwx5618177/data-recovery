@@ -49,8 +49,8 @@ PDF 依赖本机 Chrome、Chromium 或 Edge。导出失败时保留 JSON 和 HTM
 
 ## 历史记录与定级复核
 
-- 有 HD Tune 或 Victoria 的文本、日志、CSV、JSON 时，用 `data-recovery-cli surface-import --output NEW_DIR --pdf HD_FILE VICT_FILE`。可在输入前加 `--native RESULT_JSON` 对照本项目记录。核对导入条数、原件哈希、来源标识和冲突警告。交付外部记录的汇总，不给第三方报告补写原生等级。支持的字段见工具包内的 [导入说明](../../../DISK-IMPORT.md)。
-- 专业软件截图只接受真实原件。Windows 可由操作者[采集指定窗口](../../../DISK-CAPTURE.md)。可按需定时连续采集并在结束后自动归档。不要擅自启动专业软件的扫描，操作者须确认窗口和设备。已明确对应关系时，可用 `surface-import --output NEW_DIR --pdf --attach 2=1 LOG_FILE SCREENSHOT_PNG`。独立保存 `indexSHA256`，用 `surface-verify --sha256 HEX NEW_DIR` 核查，不能把哈希一致表述为软件认证。
+- 有 HD Tune 或 Victoria 的文本、日志、CSV、JSON 时，用 `data-recovery-cli surface-import --output NEW_DIR --pdf HD_FILE VICT_FILE`。可在输入前加 `--native RESULT_JSON` 对照本项目记录。核对导入条数、原件哈希、来源标识和冲突警告。交付外部记录的汇总，不给第三方报告补写原生等级。支持的字段见工具包内的 [导入说明](../../../docs/diagnostics/DISK-IMPORT.md)。
+- 专业软件截图只接受真实原件。Windows 可由操作者[采集指定窗口](../../../docs/diagnostics/DISK-CAPTURE.md)。可按需定时连续采集并在结束后自动归档。不要擅自启动专业软件的扫描，操作者须确认窗口和设备。已明确对应关系时，可用 `surface-import --output NEW_DIR --pdf --attach 2=1 LOG_FILE SCREENSHOT_PNG`。独立保存 `indexSHA256`，用 `surface-verify --sha256 HEX NEW_DIR` 核查，不能把哈希一致表述为软件认证。
 - 有人工标注时可用 `data-recovery-cli grade-calibrate --candidate POLICY_JSON LABELS_CSV`。表头为 `result,expected`，首列是相对 CSV 目录的首轮原生 JSON 路径。逐项汇报独立设备数、误放行、UNKNOWN 和分歧原因，不按测试结果自动替换线上策略。
 
 ## MCP 工作流
@@ -67,11 +67,11 @@ PDF 依赖本机 Chrome、Chromium 或 Edge。导出失败时保留 JSON 和 HTM
 
 Windows 的 `surface-capture` 在操作者核对 PID、工具、文件和范围后使用。需要最后一张结果截图时配合 `--log NEW_LOG --wait-log-seconds 3600 --final-frame`。通过 `surface-log-check` 复核日志。覆盖状态 `unknown`、`incomplete`、`conflict` 均不能认定扫描完整，`reported-end` 只代表工具报告到了终点。
 
-仅在用户明确要求启动 HD Tune Pro 只读检测时，按[受控检测说明](../../../DISK-CAPTURE.md)预览实验性 `surface-hdtune`。须分别提供经确认的厂商设备序号、物理盘号、序列号、可信程序摘要和独立输出位置。不要推算盘号或自动批准。软件、序列号、SMART、窗口或导出不符就停止，禁止更换设备重试。保留 Info 原件、扫描日志、截图、导入回执和标准输出，核对摘要。Victoria 仍由操作者启动检测，不按坐标操作窗口。
+仅在用户明确要求启动 HD Tune Pro 只读检测时，按[受控检测说明](../../../docs/diagnostics/DISK-CAPTURE.md)预览实验性 `surface-hdtune`。须分别提供经确认的厂商设备序号、物理盘号、序列号、可信程序摘要和独立输出位置。不要推算盘号或自动批准。软件、序列号、SMART、窗口或导出不符就停止，禁止更换设备重试。保留 Info 原件、扫描日志、截图、导入回执和标准输出，核对摘要。Victoria 仍由操作者启动检测，不按坐标操作窗口。
 
 ## 原生证据核验
 
-完整批次结束后，用 `data-recovery-cli surface-audit BATCH` 或 MCP `surface_audit` 传 `{"batch":"inspection-01"}`，检查 `intact` 与全部警告，首次另行留存 `digest`。如果已有独立摘要，传 CLI `--sha256 HEX` 或 MCP `sha256` 字段，并要求 `pinned=true`。可用 CLI 获得逐文件 SHA-256 清单。不要混淆原生批次与第三方导入批次的核验命令，也不要以证据完整代替验收结论。详见[原生证据说明](../../../NATIVE-AUDIT.md)。
+完整批次结束后，用 `data-recovery-cli surface-audit BATCH` 或 MCP `surface_audit` 传 `{"batch":"inspection-01"}`，检查 `intact` 与全部警告，首次另行留存 `digest`。如果已有独立摘要，传 CLI `--sha256 HEX` 或 MCP `sha256` 字段，并要求 `pinned=true`。可用 CLI 获得逐文件 SHA-256 清单。不要混淆原生批次与第三方导入批次的核验命令，也不要以证据完整代替验收结论。详见[原生证据说明](../../../docs/diagnostics/NATIVE-AUDIT.md)。
 
 ## 交付前核验
 

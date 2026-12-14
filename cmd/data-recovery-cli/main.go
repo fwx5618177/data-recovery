@@ -34,7 +34,7 @@ Usage:
   surface 做只读读测。scan 查找可恢复文件，scan-resume 仅从未完成的文件扫描断点继续。
   recover 需要源路径和指纹与本版本报告一致。不提供 --filter 会选择所有文件。
   --allow-same-disk 会跳过同盘保护，可能覆盖待恢复数据。
-  文件命令退出码 0 成功，1 异常或部分完成，2 参数错误，3 无匹配，130 取消。详见 CLI-RECOVERY.md。
+  文件命令退出码 0 成功，1 异常或部分完成，2 参数错误，3 无匹配，130 取消。详见 docs/recovery/CLI-RECOVERY.md。
 `
 
 func main() {

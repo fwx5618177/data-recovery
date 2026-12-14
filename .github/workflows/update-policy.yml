@@ -68,7 +68,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n "$UPDATE_CONTROL_URL$UPDATE_CONTROL_PUBKEY_B64" ]]; then
-            echo "::error::Use update-control on the configured policy service. See UPDATER-CONTROL.md."
+            echo "::error::Use update-control on the configured policy service. See docs/updates/UPDATER-CONTROL.md."
             exit 1
           fi
           case "$CHANNEL" in stable|beta|canary) ;; *) exit 1 ;; esac

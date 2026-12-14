@@ -2,13 +2,13 @@
 
 桌面版从侧栏 **扫盘与定级** 进入，也可从 **本地硬盘** 或命令面板搜索。选择镜像或设备、输出父目录，按需加入多个来源。界面提供速度曲线、响应分布图、异常位置、SMART 和分级依据。支持载入断点及查看历史报告。桌面与 CLI 使用相同的 Go 扫描引擎、批次调度及判定规则。
 
-`surface` 检测所选来源能否读通。`scan` 搜索可恢复的文件。文件恢复、克隆、BitLocker 和 USN 详见 [CLI-RECOVERY.md](CLI-RECOVERY.md)，取证校验见 [RECOVERY-EVIDENCE.md](RECOVERY-EVIDENCE.md)。
+`surface` 检测所选来源能否读通。`scan` 搜索可恢复的文件。文件恢复、克隆、BitLocker 和 USN 详见 [CLI-RECOVERY.md](../recovery/CLI-RECOVERY.md)，取证校验见 [RECOVERY-EVIDENCE.md](../recovery/RECOVERY-EVIDENCE.md)。
 
 ## 给 AI 的一句话
 
 > 使用 $disk-surface，只检测我指定的两份镜像 a.img 和 b.img。保存每块读测数据、异常、SMART 可用性和分级依据，为每份镜像和整批生成 PDF。检查报告是否齐全，导出失败时用已保存的 JSON 离线重建，最后按来源汇总。
 
-AI 需要能够运行本机程序，或接入下文的 MCP 服务。仓库提供 [disk-surface 技能](.agents/skills/disk-surface/SKILL.md)。用户指定设备前，不会因为枚举到设备就自动启动检测。
+AI 需要能够运行本机程序，或接入下文的 MCP 服务。仓库提供 [disk-surface 技能](../../.agents/skills/disk-surface/SKILL.md)。用户指定设备前，不会因为枚举到设备就自动启动检测。
 
 ## 快速验证
 
@@ -184,7 +184,7 @@ data-recovery-cli surface-audit --sha256 PREVIOUS_DIGEST BATCH_DIR
 | `surface_import` | `{"batch":"history","files":["raw/hd.txt","raw/victoria.json"],"results":["batch-01/001/result.json"],"pdf":true}` |
 | `surface_report` | `{"batch":"reprint-01","results":["batch-01/001/result.json"],"pdf":true}` |
 
-`surface_start` 可传 `mode`、`passes` 和 `jobs`，续扫传 `resume` 相对路径并显式指定一个来源。整批续扫用 `resumeBatch`，必须再次提交全部授权来源编号，不能与 `resume`、`mode`、`passes` 混用。`grade` 和 `compare` 可传 `policy` 相对路径。设备检测另需 `serials` 字符串数组且要求 SMART。MCP 使用编号白名单、独立的报告根目录和相对路径。控制批次时必须重新授权全部来源。还可用 [存储助手](WISH.md) 规划需求、筛选授权的报告及汇总库存。客户端无法执行任意 shell、恢复写入、云上传或提权。
+`surface_start` 可传 `mode`、`passes` 和 `jobs`，续扫传 `resume` 相对路径并显式指定一个来源。整批续扫用 `resumeBatch`，必须再次提交全部授权来源编号，不能与 `resume`、`mode`、`passes` 混用。`grade` 和 `compare` 可传 `policy` 相对路径。设备检测另需 `serials` 字符串数组且要求 SMART。MCP 使用编号白名单、独立的报告根目录和相对路径。控制批次时必须重新授权全部来源。还可用 [存储助手](../storage/WISH.md) 规划需求、筛选授权的报告及汇总库存。客户端无法执行任意 shell、恢复写入、云上传或提权。
 
 ### 已完成的镜像离线后重启 MCP
 

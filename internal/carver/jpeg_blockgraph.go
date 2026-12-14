@@ -256,7 +256,7 @@ func findJPEGEOI(buf []byte) int {
 
 // =====================================================================
 // JPEG huffman state 增强：用"marker 密度 + 非法 marker 命中"作为"huffman state
-// 一致性"的代理信号，不实际解 huffman（完整解码 ~3000 行工作量，见 UNIMPLEMENTED.md）。
+// 一致性"的代理信号，不实际解 huffman（完整解码 ~3000 行工作量，见 docs/reference/UNIMPLEMENTED.md）。
 //
 // 思路：健康的 JPEG 熵区里 0xFF 字节只会以下几种形式出现：
 //   0xFF 0x00  - stuffed byte（熵数据里的 0xFF 必须 stuff 一个 0x00）
@@ -268,7 +268,7 @@ func findJPEGEOI(buf []byte) int {
 // 那是"hu huffman 流被打断 → 可能跨越了碎片"的强信号。
 //
 // 这个启发比原来的"仅 SOI 检测"覆盖多 10x 场景，是 huffman state stitching 的
-// 轻量替代。完整 huffman decoder 留待 UNIMPLEMENTED.md。
+// 轻量替代。完整 huffman decoder 留待 docs/reference/UNIMPLEMENTED.md。
 // =====================================================================
 
 // scanJPEGMarkerHealth 遍历 chunk 里所有 0xFF 序列，统计"合法 marker"比"非法 marker"。
