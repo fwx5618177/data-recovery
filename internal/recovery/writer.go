@@ -41,6 +41,7 @@ const LowConfidenceThreshold = 0.5
 type SafeWriter struct {
 	photoBytes    []byte
 	photoVerified bool
+	preparedTail  *pendingPhoto
 	inferred      bool
 	root          *os.Root
 	archive       *android.EntryStream

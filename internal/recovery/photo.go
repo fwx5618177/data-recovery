@@ -79,6 +79,10 @@ func imageCandidate(ctx context.Context, raw []byte, ext string) imageCopy {
 	return imageCopy{}
 }
 
+func imageCopyPath(path, method, ext string) string {
+	return resolveConflict(filepath.Join(filepath.Dir(path), sanitizeFilename(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))+"."+method+"."+ext))
+}
+
 func (w *SafeWriter) inspectPhoto(f *types.RecoveredFile, raw []byte, path string) (ImageResult, error) {
 	ext := photoExtension(f)
 	ctx := w.ctx
@@ -87,6 +91,18 @@ func (w *SafeWriter) inspectPhoto(f *types.RecoveredFile, raw []byte, path strin
 	}
 	if w.photoVerified {
 		return ImageResult{Status: "decoded", Detail: "图片已完整解码，原始字节已保留"}, nil
+	}
+	// publishOutput has already re-read and matched the source digest.
+	if p := w.preparedTail; p != nil {
+		dst := p.stage.path
+		if p.syncErr == nil && dst == imageCopyPath(path, "end-marker", "jpg") {
+			copyFile := &types.RecoveredFile{Source: "local-copy"}
+			w.preparedTail = nil // publishOutput takes ownership of the temporary file.
+			if err := w.publishOutput(p.stage, copyFile, nil); err != nil {
+				return ImageResult{Status: "damaged", Detail: "缺少 JPEG 结束标记"}, err
+			}
+			return ImageResult{Status: "repaired", Detail: "已补充 JPEG 结束标记", Method: "end-marker", CopyPath: dst, CopySHA256: copyFile.SHA256, CopyBytes: p.stage.expected}, nil
+		}
 	}
 	c := fillCopy(ctx, raw, ext)
 	_, err := imagefile.Inspect(ctx, raw, ext)
@@ -125,7 +141,7 @@ func (w *SafeWriter) inspectPhoto(f *types.RecoveredFile, raw []byte, path strin
 		return r, nil
 	}
 	// Use the same exclusive, rehashed publication as the original.
-	dst := resolveConflict(filepath.Join(filepath.Dir(path), sanitizeFilename(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))+"."+c.method+"."+c.ext))
+	dst := imageCopyPath(path, c.method, c.ext)
 	copyFile := &types.RecoveredFile{Source: "local-copy"}
 	if err := w.writeBytes(copyFile, dst, c.data, int64(len(c.data))); err != nil {
 		return r, fmt.Errorf("副本写入失败: %w", err)

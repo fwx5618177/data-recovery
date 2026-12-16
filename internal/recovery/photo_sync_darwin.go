@@ -20,10 +20,10 @@ func syncStaged(s *stagedOutput) error {
 	}
 }
 
-func finishSync(batch []pendingPhoto) {
+func finishSync(batch []*pendingPhoto) {
 	flushed := make(map[int32]error)
 	for i := range batch {
-		p := &batch[i]
+		p := batch[i]
 		if p.syncErr != nil {
 			continue
 		}

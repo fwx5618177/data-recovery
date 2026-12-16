@@ -3,24 +3,30 @@ package recovery
 import (
 	"bytes"
 	"errors"
+	"io"
 	"strings"
 	"time"
 
 	"data-recovery/internal/imagefile"
 	"data-recovery/internal/types"
+	"data-recovery/internal/validator"
 )
 
 // Bound both open descriptors and the amount of work pending at cancellation.
-// The queue holds file metadata, never buffers from the source device.
-const maxPendingPhotos = 8
+// Share one cache barrier across small outputs, without scaling the
+// memory budget with the descriptor limit. Repairs add at most one file each.
+const maxPendingPhotos = 32
+const maxPendingBytes = 16 << 20
 
 type pendingPhoto struct {
-	file    *types.RecoveredFile
-	start   time.Time
-	stage   *stagedOutput
-	done    chan error
-	syncErr error
-	checked chan bool
+	file     *types.RecoveredFile
+	start    time.Time
+	stage    *stagedOutput
+	done     chan error
+	syncErr  error
+	checked  chan bool
+	tail     chan *pendingPhoto
+	repaired *pendingPhoto
 }
 
 func (b *recoveryBatch) queuePhoto(file *types.RecoveredFile, opts RecoverOptions) {
@@ -67,8 +73,37 @@ func (b *recoveryBatch) queuePhoto(file *types.RecoveredFile, opts RecoverOption
 			checked <- err == nil && fillCopy(w.ctx, raw, ext).data == nil
 		}()
 	}
-	b.pending = append(b.pending, pendingPhoto{file: file, start: start, stage: stage, done: done, checked: checked})
+	p := pendingPhoto{file: file, start: start, stage: stage, done: done, checked: checked}
+	if len(raw) > 0 && kind == "jpeg" && checked == nil {
+		tail := make(chan *pendingPhoto, 1)
+		p.tail = tail
+		go func() { tail <- w.prepareTail(raw, path) }()
+	}
+	b.pending = append(b.pending, p)
+	b.pendingBytes += file.Size
 	go func() { done <- syncStaged(stage) }()
+}
+
+// A missing EOI is common on erased media. Stage a separate derived file
+// only when every expected block is present and the exact end is known.
+// This worker never publishes a name or mutates deduplication state.
+func (w *SafeWriter) prepareTail(raw []byte, path string) *pendingPhoto {
+	if validator.JPEGScanEnd(w.ctx, raw) != len(raw) {
+		return nil
+	}
+	candidate := append(raw, 255, 217)
+	if _, err := imagefile.Inspect(w.ctx, candidate, "jpg"); err != nil {
+		return nil
+	}
+	dst := imageCopyPath(path, "end-marker", "jpg")
+	s, err := w.stageOutput(w.root, dst, int64(len(candidate)), func(out io.Writer) error {
+		_, err := out.Write(candidate)
+		return err
+	})
+	if err != nil {
+		return nil
+	}
+	return &pendingPhoto{stage: s, syncErr: syncStaged(s)}
 }
 
 func (b *recoveryBatch) finishFirst() {
@@ -76,6 +111,15 @@ func (b *recoveryBatch) finishFirst() {
 	b.pending = b.pending[1:]
 	w := b.writer
 	w.inferred = false
+	if p.repaired != nil {
+		defer func() {
+			if w.preparedTail != nil {
+				_ = p.repaired.stage.root.Remove(p.repaired.stage.tmpName)
+			}
+			w.preparedTail = nil
+		}()
+		w.preparedTail = p.repaired
+	}
 	err := w.publishOutput(p.stage, p.file, p.syncErr)
 	if p.checked != nil {
 		w.photoVerified = <-p.checked && err == nil
@@ -92,14 +136,24 @@ func (b *recoveryBatch) drain() {
 	if len(b.pending) == 0 || b.writer.ctx.Err() != nil {
 		return
 	}
-	for i := range b.pending {
-		b.pending[i].syncErr = <-b.pending[i].done
-	}
-	finishSync(b.pending)
+	b.pendingBytes = 0
+	var stages []*pendingPhoto
 	for i := range b.pending {
 		p := &b.pending[i]
-		p.syncErr = errors.Join(p.syncErr, p.stage.tmp.Close())
+		p.syncErr = <-p.done
 		p.done = nil
+		stages = append(stages, p)
+		if p.tail != nil {
+			p.repaired = <-p.tail
+			p.tail = nil
+			if p.repaired != nil {
+				stages = append(stages, p.repaired)
+			}
+		}
+	}
+	finishSync(stages)
+	for _, p := range stages {
+		p.syncErr = errors.Join(p.syncErr, p.stage.tmp.Close())
 	}
 	for len(b.pending) > 0 && b.writer.ctx.Err() == nil {
 		b.finishFirst()
@@ -111,6 +165,15 @@ func (b *recoveryBatch) discardPending() {
 		if p.done != nil {
 			<-p.done
 			_ = p.stage.tmp.Close()
+		}
+		if p.tail != nil {
+			p.repaired = <-p.tail
+			if p.repaired != nil {
+				_ = p.repaired.stage.tmp.Close()
+			}
+		}
+		if p.repaired != nil {
+			_ = p.repaired.stage.root.Remove(p.repaired.stage.tmpName)
 		}
 		if p.checked != nil {
 			<-p.checked

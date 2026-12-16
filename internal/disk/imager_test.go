@@ -211,3 +211,33 @@ func TestCloneBoundsReadsOn4Kn(t *testing.T) {
 		t.Fatal(err, r.calls, r.invalid, gaps)
 	}
 }
+
+type prefixReader struct {
+	*flakyReader
+	calls int
+}
+
+func (r *prefixReader) ReadAt(p []byte, off int64) (int, error) {
+	r.calls++
+	if off == 0 && r.calls == 1 {
+		return copy(p, r.data[:8192]), io.ErrUnexpectedEOF
+	}
+	if off < 8192 {
+		return 0, os.ErrInvalid
+	}
+	return r.flakyReader.ReadAt(p, off)
+}
+
+func TestImageKeepsFirstReadPrefix(t *testing.T) {
+	data := bytes.Repeat([]byte{0x89}, 65536)
+	rd := &prefixReader{flakyReader: &flakyReader{data: data}}
+	path := filepath.Join(t.TempDir(), "once.img")
+	_, err := DumpDiskToImage(t.Context(), rd, path, DefaultImageOptions(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(data, b) || rd.calls != 2 {
+		t.Fatalf("prefix lost or read twice, calls=%d err=%v", rd.calls, err)
+	}
+}

@@ -105,7 +105,7 @@ def cohort(archive, start, holdout):
 
 def evaluate(train, test):
     prior = train["failures"]/train["n"]
-    score = null = 0
+    score = null = expected = deviation = 0
     for g in GROUPS:
         a, b = train["groups"][g], test["groups"][g]
         prob = (a["failures"]+100*prior)/(a["n"]+100)
@@ -113,14 +113,20 @@ def evaluate(train, test):
         n, k = b["n"], b["failures"]
         b["observed"] = k/n if n else None
         b["wilson95"] = bounds(n,k)
+        expected += prob*n
+        deviation += abs(k-prob*n)
         score += k*(1-prob)**2+(n-k)*prob**2
         null += k*(1-prior)**2+(n-k)*prior**2
     return dict(brier=score/test["n"], baselineBrier=null/test["n"],
-                skill=1-score/null if null else None)
+                skill=1-score/null if null else None,
+                expectedFailures=expected, observedFailures=test["failures"],
+                observedToExpected=test["failures"]/expected if expected else None,
+                groupedCalibrationError=deviation/test["n"])
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("archive",type=Path)
+    p.add_argument("--test-archive",type=Path,help="Optional independent Drive Stats ZIP for the test dates")
     p.add_argument("--train",type=dt.date.fromisoformat,default=dt.date(2013,6,1))
     p.add_argument("--test",type=dt.date.fromisoformat,default=dt.date(2013,11,30))
     args = p.parse_args()
@@ -128,11 +134,15 @@ def main():
         p.error("Non-overlapping time windows required")
     with ZipFile(args.archive) as z:
         train = cohort(z,args.train,False)
+    holdout = args.test_archive or args.archive
+    with ZipFile(holdout) as z:
         test = cohort(z,args.test,True)
     metrics = evaluate(train,test)
     with args.archive.open("rb") as src:
         digest = hashlib.file_digest(src,"sha256").hexdigest()
-    print(json.dumps(dict(schema="drive-stats-30d/v1", source="Backblaze Drive Stats",
+    with holdout.open("rb") as src:
+        test_digest = hashlib.file_digest(src,"sha256").hexdigest()
+    print(json.dumps(dict(testArchiveSHA256=test_digest, schema="drive-stats-30d/v1", source="Backblaze Drive Stats",
         archiveSHA256=digest, horizonDays=30, train=train, test=test, metrics=metrics,
         scope="Historical cohorts only. No per-drive remaining life estimate."),indent=2))
 

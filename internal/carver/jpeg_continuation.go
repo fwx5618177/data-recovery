@@ -21,13 +21,30 @@ func continuedJPEG(ctx context.Context, r disk.DiskReader, off, limit int64, raw
 		}
 		from := len(raw) - 1
 		raw = append(raw, buf[:n]...)
-		next := bytes.Index(raw[from:], []byte{255, 216})
-		end := bytes.Index(raw[from:], []byte{255, 217})
-		if next >= 0 && (end < 0 || next < end) {
-			return 0
-		}
-		if end >= 0 {
-			raw = raw[:from+end+2]
+		for from < len(raw)-1 {
+			k := bytes.IndexByte(raw[from:len(raw)-1], 255)
+			if k < 0 {
+				break
+			}
+			i := from + k
+			from = i + 1
+			marker := raw[i+1]
+			if marker != 216 && marker != 217 {
+				continue
+			}
+			// Exclude a marker synthesized by the last byte of an inserted
+			// sector. A competing SOI with its own FF must stop the search.
+			start := i
+			for start > 0 && raw[start-1] == 255 {
+				start--
+			}
+			if (i-start+1)%512 == 0 {
+				continue
+			}
+			if marker == 216 {
+				return 0
+			}
+			raw = raw[:i+2]
 			if validator.JPEGScanEnd(ctx, raw) == len(raw)-2 || validator.CompactJPEG(ctx, raw) != nil {
 				return int64(len(raw))
 			}

@@ -39,7 +39,10 @@ func CompactJPEG(ctx context.Context, raw []byte) []byte {
 		for j < end && raw[j] == b {
 			j++
 		}
-		if b == 255 && j < end {
+		// If the entire run is an integral number of sectors the next
+		// ordinary byte may look like a marker code or a stuffed zero.
+		// A real marker following inserted sectors adds its own FF.
+		if b == 255 && j < end && (j-i)%512 != 0 {
 			if raw[j] == 216 || raw[j] == 217 || raw[j] == 218 {
 				return nil
 			}

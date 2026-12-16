@@ -3,4 +3,4 @@
 package recovery
 
 func syncStaged(s *stagedOutput) error { return s.tmp.Sync() }
-func finishSync(_ []pendingPhoto)      {}
+func finishSync(_ []*pendingPhoto)     {}

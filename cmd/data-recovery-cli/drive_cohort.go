@@ -13,6 +13,9 @@ import (
 //go:embed drive-cohorts.json
 var historicalData []byte
 
+//go:embed drive-cohorts-2016.json
+var laterData []byte
+
 type historicalPoint struct {
 	RiskSet int     `json:"riskSet"`
 	P       float64 `json:"failureProbability"`
@@ -24,12 +27,17 @@ type historicalGroup struct {
 	Wilson   [2]float64                 `json:"wilson95"`
 	Curve    map[string]historicalPoint `json:"kaplanMeier"`
 }
-type historicalReference struct {
-	Source   string          `json:"source"`
+type historicalWindow struct {
 	Start    string          `json:"start"`
-	Group    string          `json:"group"`
 	Observed historicalGroup `json:"observedCohort"`
-	Scope    string          `json:"scope"`
+}
+type historicalReference struct {
+	Later    *historicalWindow `json:"laterWindow,omitempty"`
+	Source   string            `json:"source"`
+	Start    string            `json:"start"`
+	Group    string            `json:"group"`
+	Observed historicalGroup   `json:"observedCohort"`
+	Scope    string            `json:"scope"`
 }
 
 func cohortFor(h *disk.SmartHealth) (historicalReference, bool) {
@@ -59,13 +67,14 @@ func cohortFor(h *disk.SmartHealth) (historicalReference, bool) {
 	if seen != 3 {
 		return ref, false
 	}
-	var data struct {
+	type cohorts struct {
 		Source string `json:"source"`
 		Test   struct {
 			Start  string                     `json:"start"`
 			Groups map[string]historicalGroup `json:"groups"`
 		} `json:"test"`
 	}
+	var data cohorts
 	if json.Unmarshal(historicalData, &data) != nil {
 		return ref, false
 	}
@@ -74,5 +83,13 @@ func cohortFor(h *disk.SmartHealth) (historicalReference, bool) {
 	if !ok || obs.N < 100 {
 		return ref, false
 	}
-	return historicalReference{data.Source, data.Test.Start, group, obs, "仅供核对 2013 年历史样本。按 ATA 5、197 原始值是否为正分组，不能预测本盘寿命或作为换盘阈值。"}, true
+	ref = historicalReference{Source: data.Source, Start: data.Test.Start, Group: group, Observed: obs,
+		Scope: "仅供核对历史样本。按 ATA 5、197 原始值分组。各期独立展示，少于 100 个完整结局的组不展示。不能预测本盘寿命或作为换盘阈值。"}
+	var later cohorts
+	if json.Unmarshal(laterData, &later) == nil {
+		if g, ok := later.Test.Groups[group]; ok && g.N >= 100 {
+			ref.Later = &historicalWindow{Start: later.Test.Start, Observed: g}
+		}
+	}
+	return ref, true
 }

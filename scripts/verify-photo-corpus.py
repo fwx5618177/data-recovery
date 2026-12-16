@@ -29,6 +29,14 @@ def transform(raw, mode):
         return raw[:-2]
     if mode == "half":
         return raw[:len(raw)//2]
+    if mode == "quarter":
+        return raw[:len(raw)//4]
+    if mode == "mixedFill":
+        a=len(raw)//3
+        return raw[:a] + bytes(4096) + raw[a:2*a] + bytes([255])*8192 + raw[2*a:]
+    if mode == "nonuniform":
+        a = len(raw)//2
+        return raw[:a] + hashlib.shake_256(raw[:a]).digest(4096) + raw[a:]
     if mode == "gaps":
         a = len(raw)//3
         return raw[:a] + bytes(4096) + raw[a:2*a] + bytes(8192) + raw[2*a:]

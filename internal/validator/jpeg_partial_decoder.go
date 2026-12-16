@@ -278,11 +278,12 @@ func (d *partialDecoder) parseDQTs() error {
 			if pos+tableSize > len(p) {
 				return errors.New("quant table 截断")
 			}
+			// DQT is serialized in zig-zag order. decodeBlock stores coefficients in raster order.
 			for i := 0; i < 64; i++ {
 				if pq == 0 {
-					d.qTables[tq][i] = int32(p[pos+i])
+					d.qTables[tq][zigzag[i]] = int32(p[pos+i])
 				} else {
-					d.qTables[tq][i] = int32(binary.BigEndian.Uint16(p[pos+i*2 : pos+i*2+2]))
+					d.qTables[tq][zigzag[i]] = int32(binary.BigEndian.Uint16(p[pos+i*2 : pos+i*2+2]))
 				}
 			}
 			pos += tableSize

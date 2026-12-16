@@ -29,3 +29,16 @@ func TestHistoricalDriveGroups(t *testing.T) {
 		t.Fatal("NVMe is outside the cohort")
 	}
 }
+
+func TestHistoricalCrossYearEvidence(t *testing.T) {
+	h := &disk.SmartHealth{Available: true, Attributes: []disk.SmartAttribute{{ID: 5}, {ID: 197}}}
+	v, ok := cohortFor(h)
+	if !ok || v.Later == nil || v.Later.Start != "2016-02-29" || v.Later.Observed.N != 30515 || v.Later.Observed.Failures != 48 || v.Start != "2013-11-30" {
+		t.Fatal(v)
+	}
+	h.Attributes[1].Raw = 1
+	v, ok = cohortFor(h)
+	if !ok || v.Later != nil {
+		t.Fatal("did not suppress small cohort", v)
+	}
+}

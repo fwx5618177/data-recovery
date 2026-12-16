@@ -54,14 +54,17 @@ data-recovery-cli files preview --checkpoint ./state-01 --source ./a.img --id "$
 data-recovery-cli smart <device> --historical
 ```
 
-此选项保留 smart 的退出码。输出的 `smart` 为原有结果，`historicalAvailable` 为真时另含 `historical`。只有明确读到 ATA 5 和 197 两项原始计数才分组，缺失不会按零处理。明确的 NVMe 状态不套用此表。分组依据为两项原始计数是否大于零。此功能使用 [Backblaze Drive Stats](https://www.backblaze.com/cloud-storage/resources/hard-drive-test-data) 2013 年的历史样本，不能外推到当前具体设备。可用性和设备健康分别判断，不改变现有定级。
+此选项保留 smart 的退出码。输出的 `smart` 为原有结果，`historicalAvailable` 为真时另含 `historical`。只有明确读到 ATA 5 和 197 两项原始计数才分组，缺失不会按零处理。明确的 NVMe 状态不套用此表。分组依据为两项原始计数是否大于零。此功能使用 [Backblaze Drive Stats](https://www.backblaze.com/cloud-storage/resources/hard-drive-test-data) 2013 年与 2016 年第一季度的历史样本，不能外推到当前具体设备。可用性和设备健康分别判断，不改变现有定级。
 
 `observedCohort` 中的 n 和 failures 是已观察到失效或有第 30 天记录的数量与失效数。censored 是未观察到事件且缺少期末记录的数量。wilson95 对完整随访比例给出区间。kaplanMeier 把未失效且退出观察的设备记为右删失，按最后一次观察日期退出风险集。riskSet 为该日开始时的在险数。failureProbability 为自基准日起至对应日期的历史累积故障率。不能据此推算还可用几天。
 
-下载官方 2013 年 ZIP 后可离线重建。需要 Python 3.11 或更高版本。
+原有字段保留 2013 年观测结果。可选的 `historical.laterWindow` 包含 2016 年的时间起点和同组观测结果。各窗口少于 100 个完整结局时不展示该组。不要合并窗口计算设备数量或据此预测个盘寿命。
+
+下载官方年度及季度 ZIP 后可离线重建。需要 Python 3.11 或更高版本。
 
 ```sh
 python3 scripts/calibrate-drive-risk.py data_2013.zip
+python3 scripts/calibrate-drive-risk.py data_2013.zip --test-archive data_Q1_2016.zip --test 2016-02-29
 ```
 
 脚本按序列号摘要奇偶划分互不重叠的设备。用 6 月 1 日基准数据估算四组发生率，按全体发生率加入权重为 100 的平滑项。用 11 月 30 日起 30 天做留出验证。内置输出显示留出组实际观测，未将训练概率用于个盘预测。变更日期时要求同一归档内有两个不重叠的完整观察窗口。各型号 SMART 含义可能有差异，退出观察也可能与故障有关。
@@ -93,7 +96,7 @@ data-recovery-cli local photo-repair --image ./export/PIC.JPG --output ./copies-
 
 JPEG、PNG、GIF、BMP、WebP 和 TIFF 使用 Go 标准库或 `golang.org/x/image` 解码。HEIC/HEIF 静态图使用 `gen2brain/h265`，AVIF 静态图使用 `gen2brain/avif`。正式包和 Makefile 使用 `-tags nodynamic` 内置 AVIF 的 WebAssembly 解码器。Windows 手工编译也请添加这个标签，否则 AVIF 只标为未验证。多帧、多页和动画仅解出首帧时不会判定整份文件通过。
 
-v3.2.0 深度扫描新增严重截断基线 JPEG 候选。至少完成一行且不少于四个最小编码单元、在前缀末端中断时可保留局部结果。重启间隔内解码中断时只允许按正确序号接续。方法 `partial-decode` 以灰色标明缺失区域，副本经过重新编码。方法 `jpeg-fill` 尝试跳过至多八处连续零或全一字节的插入区，经过压缩块数量、末位与完整解码复核。对插入位置和长度的推断可能有误，输出始终需要人工评估。截断处的零字节可能无法与介质填充区区分。普通用户升级后需要重新扫描只读镜像。
+v3.2.1 在基线 JPEG 前缀末端中断时，已完成至少四个最小编码单元且满一行或已完成八个单元即可保留局部结果。若错误发生在外来数据内部，则至少要求一整行和八个单元，仅保留至最后完整单元所在字节。编码合法不能证明内容归属。重启间隔内解码中断时只允许按正确序号接续。方法 `partial-decode` 以灰色标明缺失区域，副本经过重新编码。方法 `jpeg-fill` 尝试跳过至多八处连续零或全一字节的插入区，经过压缩块数量、末位与完整解码复核。对插入位置和长度的推断可能有误，输出始终需要人工评估。截断处的零字节可能无法与介质填充区区分。普通用户升级后需要重新扫描只读镜像。
 
 批量导出保持顺序、回读校验和防覆盖。macOS 同卷分批同步，先逐文件执行 fsync，再发出设备缓存刷新，完成后才发布。解码可与同步并行，逐个文件回读的 SHA-256 一致后才能使用预检查结论。
 
@@ -183,3 +186,16 @@ V2 和 [V3 文件名记录](https://learn.microsoft.com/en-us/windows/win32/api/
 恢复命令返回 `filesFound`、`selected`、`summary` 和 `manifest`。执行前无匹配时没有清单。失败时保留可提供的诊断字段。扫描和恢复报告可能含路径、文件名与设备信息，请仅与获准人员共享。
 
 恢复文件取证命令请参考 [取证说明](RECOVERY-EVIDENCE.md)。
+
+
+### v3.2.1 验证补充
+
+对于不超过 256 MiB 的小镜像使用 2 MiB 读取块。大盘维持原有读取块大小。相片按最多 32 个原件及 16 MiB 原始输入分批。只缺结束标记的基线 JPEG 可以与原件一起暂存，独立校验并另存副本。取消后仅清理未发布的临时文件。
+
+镜像采集在短读后保留已取得的完整逻辑扇区，从未读尾部继续。中止或输出补零时检查返回的实际进度和缺口列表，不能用预分配文件的长度代表完整度。
+
+使用已备份的独立照片语料执行下列命令。每种条件复用同一批原图。随机插入与原像素被覆盖是不同的故障，局部图不计为完整还原。
+
+```sh
+python3 scripts/verify-photo-corpus.py /path/to/data-recovery-cli /path/to/photos --modes clean missing half quarter gaps mixedFill nonuniform
+```

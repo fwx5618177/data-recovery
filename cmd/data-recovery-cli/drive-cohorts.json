@@ -1,4 +1,5 @@
 {
+  "testArchiveSHA256": "7f5a53e79b16e695b4b034955806bb3bb194534b169f6eca460dfd3dc48096fe",
   "schema": "drive-stats-30d/v1",
   "source": "Backblaze Drive Stats",
   "archiveSHA256": "7f5a53e79b16e695b4b034955806bb3bb194534b169f6eca460dfd3dc48096fe",
@@ -198,7 +199,11 @@
   "metrics": {
     "brier": 0.004887929057583329,
     "baselineBrier": 0.0049338002295020306,
-    "skill": 0.009297330614322807
+    "skill": 0.009297330614322807,
+    "expectedFailures": 38.43803370329427,
+    "observedFailures": 65,
+    "observedToExpected": 1.6910334306312156,
+    "groupedCalibrationError": 0.002650147222624979
   },
   "scope": "Historical cohorts only. No per-drive remaining life estimate."
 }

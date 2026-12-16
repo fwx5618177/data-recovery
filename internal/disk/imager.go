@@ -3,6 +3,7 @@ package disk
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -53,7 +54,7 @@ func DefaultImageOptions() ImageOptions {
 // DumpDiskToImage 把 src 里的所有字节顺序复制到 dstPath 产生一个镜像文件。
 //
 // 这是业界 image-first 工作流的关键一步：
-//   - 源盘只被读一次、只读不写，随后就可以放回保险箱不再动
+//   - 源盘以只读方式采集，失败区间可能重读，随后就可以放回保险箱不再动
 //   - 后续任意扫描工具（本项目 / PhotoRec / DMDE 等）都跑在镜像上
 //   - 重试不同参数 / 不同工具不用再折磨源盘，尤其对老 HDD 非常关键
 //
@@ -73,6 +74,13 @@ func DumpDiskToImage(
 	if opts.ChunkSize <= 0 {
 		opts.ChunkSize = 4 * 1024 * 1024
 	}
+	// Stop subdivision at the device's logical sector, including 4Kn.
+	sector := int64(src.SectorSize())
+	if sector < 512 || sector > 65536 || sector&(sector-1) != 0 {
+		sector = 512
+	}
+	// Keep every nonterminal request aligned on native-sector devices.
+	opts.ChunkSize = max(sector, opts.ChunkSize/sector*sector)
 	if opts.FallbackChunkSize <= 0 {
 		opts.FallbackChunkSize = 4 * 1024
 	}
@@ -165,11 +173,6 @@ func DumpDiskToImage(
 		lastReportBytes = read
 	}
 
-	// Stop subdivision at the device's logical sector, including 4Kn.
-	sector := int64(src.SectorSize())
-	if sector < 512 || sector > 65536 || sector&(sector-1) != 0 {
-		sector = 512
-	}
 	buf := make([]byte, opts.ChunkSize)
 	// Walk the failed interval in source order. A binary split avoids
 	// rereading every 4 KiB of a large chunk after a single media error.
@@ -178,14 +181,47 @@ func DumpDiskToImage(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		n, err := src.ReadAt(p, off)
-		if IsReaderUnavailable(err) {
-			return fmt.Errorf("镜像源不可用: %w", err)
+		// A failing ReaderAt can still return a trustworthy prefix. Commit
+		// whole sectors before narrowing the unread tail. Iterate to avoid
+		// unbounded recursion when each request returns just one sector.
+		bad := false
+		for {
+			n, err := src.ReadAt(p, off)
+			if n < 0 || n > len(p) {
+				return fmt.Errorf("无效的镜像读取长度 %d", n)
+			}
+			if n == len(p) {
+				if err == nil || err == io.EOF {
+					break
+				}
+				// A full buffer with a media error has no trustworthy short-read boundary.
+				n = 0
+			}
+			n = n / int(sector) * int(sector)
+			if n > 0 {
+				if _, e := dst.WriteAt(p[:n], off); e != nil {
+					return fmt.Errorf("写入镜像失败 (offset=%d): %w", off, e)
+				}
+				off += int64(n)
+				bytesRead.Add(int64(n))
+				bytesOK.Add(int64(n))
+				emitProgress(off, false)
+				p = p[n:]
+			}
+			if IsReaderUnavailable(err) {
+				return fmt.Errorf("镜像源不可用: %w", err)
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if n == 0 {
+				bad = true
+				break
+			}
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		bad := err != nil || n != len(p)
 		if bad && int64(len(p)) > sector {
 			split := (int64(len(p)) / 2 / sector) * sector
 			if int64(len(p)) > opts.FallbackChunkSize && opts.FallbackChunkSize >= sector && opts.FallbackChunkSize%sector == 0 {

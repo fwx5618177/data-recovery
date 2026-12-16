@@ -630,6 +630,12 @@ func (e *Engine) runCarverScan(
 
 	// 创建 carver.Engine，传入默认配置
 	cfg := carver.DefaultConfig()
+	// Short images otherwise leave most matchers idle until the last large
+	// read. Keep the sequential 8 MiB policy on larger disks.
+	if totalSize <= 256<<20 {
+		cfg.ChunkSize = 2 << 20
+		cfg.Workers = min(cfg.Workers, 8)
+	}
 	carverEngine := carver.NewEngine(reader, e.sigDB, cfg)
 	e.mu.Lock()
 	e.carverEng = carverEngine

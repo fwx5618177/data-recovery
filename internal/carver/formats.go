@@ -74,6 +74,7 @@ func detectJPEGSizeContext(ctx context.Context, reader disk.DiskReader, offset, 
 	pos := offset + 2 // 跳过 FFD8 SOI marker
 	var frame byte
 	hasRestart := false
+	checkedContinuation := false
 
 	for pos < endLimit-1 {
 		// 读取当前字节，寻找 FF 前缀
@@ -156,6 +157,16 @@ func detectJPEGSizeContext(ctx context.Context, reader disk.DiskReader, offset, 
 			if marker == 0xd9 {
 				return foundPos + 2 - offset
 			}
+			// Random bytes may mimic a table or APP marker. A complete
+			// interleaved baseline scan cannot switch tables mid-MCU.
+			if !checkedContinuation && frame == 0xc0 && jpegContinuation(marker) && foundPos-offset <= imagefile.MaxPhotoBytes {
+				checkedContinuation = true
+				if raw, err := readBytesAt(reader, offset, int(foundPos-offset)); err == nil {
+					if _, partial := validator.JPEGExtent(ctx, raw); partial > 0 {
+						return int64(partial)
+					}
+				}
+			}
 			// 找到其他 marker 段，继续解析（pos 指向该 marker 的 FF 字节）
 			pos = foundPos
 			continue
@@ -196,19 +207,19 @@ func missingJPEGEnd(ctx context.Context, reader disk.DiskReader, offset, start, 
 		return int64(validator.ProgressiveJPEGPrefix(ctx, progressivePrefix(raw)))
 	}
 	prefix := progressivePrefix(raw)
-	end, partial := validator.JPEGPrefix(ctx, prefix)
+	end, partial := validator.JPEGExtent(ctx, prefix)
 	if end == 0 && len(prefix) < len(raw) && ctx.Err() == nil {
 		// A byte-aligned JPEG may actually end with 00. Admit one observed
 		// byte only if the coefficient walk reaches that precise endpoint.
-		if partial && raw[len(prefix)] == 0 && validator.JPEGScanEnd(ctx, raw[:len(prefix)+1]) == len(prefix)+1 {
+		if partial == len(prefix) && raw[len(prefix)] == 0 && validator.JPEGScanEnd(ctx, raw[:len(prefix)+1]) == len(prefix)+1 {
 			return int64(len(prefix) + 1)
 		}
 		if physical := continuedJPEG(ctx, reader, offset, limit, raw); physical > 0 {
 			return physical
 		}
 	}
-	if end == 0 && partial {
-		return int64(len(prefix))
+	if end == 0 && partial > 0 {
+		return int64(partial)
 	}
 	// Preserve a DRI-bounded fragment for the separate restart stitcher.
 	if end == 0 && restartFragment && ctx.Err() == nil {

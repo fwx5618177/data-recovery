@@ -448,3 +448,46 @@ func TestJPEGFillInsideCleanScan(t *testing.T) {
 		t.Fatalf("clean optimized jpeg truncated at %d", got)
 	}
 }
+
+func TestJPEGForeignTail(t *testing.T) {
+	im := image.NewGray(image.Rect(0, 0, 256, 256))
+	for i := range im.Pix {
+		im.Pix[i] = byte(i*17 ^ (i >> 4))
+	}
+	var b bytes.Buffer
+	if err := jpeg.Encode(&b, im, nil); err != nil {
+		t.Fatal(err)
+	}
+	raw := b.Bytes()
+	cut := len(raw) / 2
+	disk := append(bytes.Clone(raw[:cut]), bytes.Repeat([]byte{0xff, 0}, 160)...)
+	disk = append(disk, 0xff, 0x32)
+	disk = append(disk, raw...)
+	n := detectJPEGSize(testutil.NewMemReader(disk), 0, int64(len(disk)))
+	if n < int64(cut-512) || n > int64(cut+32) {
+		t.Fatalf("prefix before foreign bytes %d, got %d", cut, n)
+	}
+}
+
+func TestJPEGFalseBoundaryFromFill(t *testing.T) {
+	im := image.NewGray(image.Rect(0, 0, 256, 256))
+	for i := range im.Pix {
+		im.Pix[i] = byte(i*37 ^ (i >> 5))
+	}
+	var b bytes.Buffer
+	if err := jpeg.Encode(&b, im, nil); err != nil {
+		t.Fatal(err)
+	}
+	raw := b.Bytes()
+	for _, code := range []byte{0xd8, 0xd9} {
+		i := bytes.IndexByte(raw[1024:len(raw)-2], code) + 1024
+		if i < 1024 {
+			t.Fatal("fixture")
+		}
+		disk := append(bytes.Clone(raw[:i]), bytes.Repeat([]byte{255}, 4096)...)
+		disk = append(disk, raw[i:]...)
+		if n := detectJPEGSize(testutil.NewMemReader(disk), 0, int64(len(disk))); n != int64(len(disk)) {
+			t.Fatal(n, len(disk))
+		}
+	}
+}

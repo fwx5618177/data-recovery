@@ -141,7 +141,7 @@ func (e *Engine) recoverWithRoot(parent context.Context, fileIDs []string, outpu
 			break
 		}
 		queued := file.Source == "carver" && isPhoto(file) && file.Size > 0 && file.Size <= int64(writer.bufSize)
-		if !queued || len(batch.pending) >= maxPendingPhotos {
+		if !queued || len(batch.pending) >= maxPendingPhotos || batch.pendingBytes+file.Size > maxPendingBytes {
 			batch.drain()
 		}
 		if ctx.Err() != nil {
@@ -222,12 +222,13 @@ func (e *Engine) recoveryTargets(fileIDs []string) ([]*types.RecoveredFile, []st
 const duplicateFile FileRecoveryState = "duplicate"
 
 type recoveryBatch struct {
-	pending   []pendingPhoto
-	writer    *SafeWriter
-	validator *validator.Validator
-	callbacks RecoverCallbacks
-	result    *RecoveryResult
-	written   int64
+	pending      []pendingPhoto
+	pendingBytes int64
+	writer       *SafeWriter
+	validator    *validator.Validator
+	callbacks    RecoverCallbacks
+	result       *RecoveryResult
+	written      int64
 }
 
 func (b *recoveryBatch) progress(name string) {

@@ -514,7 +514,7 @@ func TestCarvedPhotoPipeline(t *testing.T) {
 				e.StopRecovery()
 			}
 		}})
-		if peak < 2 || peak > 8 || count() != 0 {
+		if peak < 2 || (!cancel && peak < 10) || peak > maxPendingPhotos || count() != 0 {
 			t.Fatalf("pending peak %d, left %d", peak, count())
 		}
 		if cancel {
@@ -672,5 +672,63 @@ func TestCancelWhilePublishingPhotoBatch(t *testing.T) {
 	}))
 	if count != 1 {
 		t.Fatal(count)
+	}
+}
+
+func TestBatchRepairedPhotosCancelAndDedup(t *testing.T) {
+	var src []byte
+	for i := 0; i < 36; i++ {
+		b := testPhoto(t, 90+i%34, false)
+		src = append(src, make([]byte, 65536)...)
+		src = append(src, b[:len(b)-2]...)
+	}
+	for _, cancel := range []bool{true, false} {
+		e := NewEngine()
+		defer e.Shutdown()
+		scan, err := e.Scan(reviewImage(t, src), types.ScanDeep, ScanCallbacks{})
+		checkReview(t, err)
+		var ids []string
+		for _, f := range scan.Files {
+			ids = append(ids, f.ID)
+		}
+		if len(ids) != 36 {
+			t.Fatal(len(ids))
+		}
+		root := t.TempDir()
+		result, err := e.Recover(ids, root, RecoverCallbacks{OnProgress: func(p types.RecoveryProgress) {
+			if cancel && p.Current == 1 {
+				e.StopRecovery()
+			}
+		}})
+		var files int
+		checkReview(t, filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+			if strings.HasPrefix(filepath.Base(path), ".recovery-") {
+				t.Error("temp left", path)
+			}
+			if filepath.Ext(path) == ".jpg" {
+				files++
+			}
+			return err
+		}))
+		if cancel {
+			if err == nil || files != 2 {
+				t.Fatalf("cancel %d %v", files, err)
+			}
+			continue
+		}
+		checkReview(t, err)
+		if files != 68 || len(result.Records) != 36 {
+			t.Fatalf("dedup: %d %d", files, len(result.Records))
+		}
+		for i, r := range result.Records[:34] {
+			if r.State != RecoveryStatePartial || r.Image == nil || r.Image.Method != "end-marker" {
+				t.Fatal(r)
+			}
+			got, err := os.ReadFile(r.Image.CopyPath)
+			checkReview(t, err)
+			if !bytes.Equal(got, testPhoto(t, 90+i, false)) || r.Image.CopySHA256 != fmt.Sprintf("%x", sha256.Sum256(got)) {
+				t.Fatal("wrong bytes", i)
+			}
+		}
 	}
 }
