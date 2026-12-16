@@ -170,3 +170,21 @@ func TestMatcherLongPatternAndBinaryFallback(t *testing.T) {
 		t.Fatal("binary suffix missing", len(got))
 	}
 }
+
+func TestRepeatedFillRetainsStateAndEveryOutput(t *testing.T) {
+	for _, b := range []byte{0, 255} {
+		ac := NewAhoCorasick()
+		ac.AddPattern([]byte{b, b, 23}, newSig("boundary"))
+		ac.Build()
+		raw := append(bytes.Repeat([]byte{b}, 8197), 23)
+		if got := ac.Search(raw, 10); len(got) != 1 || got[0].Offset != 8205 {
+			t.Fatal(got)
+		}
+		out := NewAhoCorasick()
+		out.AddPattern([]byte{b, b}, newSig("repeat"))
+		out.Build()
+		if n := len(out.Search(raw, 0)); n != 8196 {
+			t.Fatal(n)
+		}
+	}
+}

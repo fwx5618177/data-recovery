@@ -48,6 +48,24 @@ data-recovery-cli files preview --checkpoint ./state-01 --source ./a.img --id "$
 - `session` 只检查指定的本地断点目录，返回 `savedAt`、`progress`、`completed`、`carverResumeOffset` 等字段。`resumable` 表示未完成且记录了指纹，实际续扫仍要校验来源。检查期间会话变化时请稍后重试。元数据上限 64 MiB，独立基线和日志各 256 MiB。
 - 将 `FILE_ID` 替换为选中记录的 `id`。每次只预览一个 ID，必须提供匹配的本地来源和一份可信报告或断点。重新核对采样指纹和必要的文件系统映射后，返回文件开头的 `base64`、实际字节数 `bytes`、`prefixSHA256` 和 `truncated`，默认 64 KiB，最多 8 MiB。预览无需落盘。输出可能包含文件原文，避免将其写入共享日志或发给外部 AI。
 
+## 历史故障分组
+
+```sh
+data-recovery-cli smart <device> --historical
+```
+
+此选项保留 smart 的退出码。输出的 `smart` 为原有结果，`historicalAvailable` 为真时另含 `historical`。只有明确读到 ATA 5 和 197 两项原始计数才分组，缺失不会按零处理。明确的 NVMe 状态不套用此表。分组依据为两项原始计数是否大于零。此功能使用 [Backblaze Drive Stats](https://www.backblaze.com/cloud-storage/resources/hard-drive-test-data) 2013 年的历史样本，不能外推到当前具体设备。可用性和设备健康分别判断，不改变现有定级。
+
+`observedCohort` 中的 n 和 failures 是已观察到失效或有第 30 天记录的数量与失效数。censored 是未观察到事件且缺少期末记录的数量。wilson95 对完整随访比例给出区间。kaplanMeier 把未失效且退出观察的设备记为右删失，按最后一次观察日期退出风险集。riskSet 为该日开始时的在险数。failureProbability 为自基准日起至对应日期的历史累积故障率。不能据此推算还可用几天。
+
+下载官方 2013 年 ZIP 后可离线重建。需要 Python 3.11 或更高版本。
+
+```sh
+python3 scripts/calibrate-drive-risk.py data_2013.zip
+```
+
+脚本按序列号摘要奇偶划分互不重叠的设备。用 6 月 1 日基准数据估算四组发生率，按全体发生率加入权重为 100 的平滑项。用 11 月 30 日起 30 天做留出验证。内置输出显示留出组实际观测，未将训练概率用于个盘预测。变更日期时要求同一归档内有两个不重叠的完整观察窗口。各型号 SMART 含义可能有差异，退出观察也可能与故障有关。
+
 ## 图片验证与修复
 
 桌面端在文件列表中选择预览。已导出的照片可以在“其他工具”中的“图片验证与修复”单独处理。请先保留原始导出，在另一块物理盘上选择副本目录。若只有原盘且数据重要，先做只读镜像，再对镜像扫描。
@@ -74,6 +92,12 @@ data-recovery-cli local photo-repair --image ./export/PIC.JPG --output ./copies-
 自动化应同时检查记录的 `state` 和 `image.status`。除已解码原图外，上述图片记录都按 `partial` 处理。FAT 已删除文件的多簇链若已释放，只在整段为空闲簇时尝试连续提取。即使解码成功，仍标为 `partial`，进程退出码为 1。发生已知簇占用冲突时，不读取冲突文件。exFAT 按[微软规范第 7.6.5 节](https://learn.microsoft.com/en-us/windows/win32/fileio/exfat-specification#765-validdatalength-field)处理有效长度，存在活动分配位图时检查已删文件的占用冲突。空闲标记无法证明数据从未被覆盖。
 
 JPEG、PNG、GIF、BMP、WebP 和 TIFF 使用 Go 标准库或 `golang.org/x/image` 解码。HEIC/HEIF 静态图使用 `gen2brain/h265`，AVIF 静态图使用 `gen2brain/avif`。正式包和 Makefile 使用 `-tags nodynamic` 内置 AVIF 的 WebAssembly 解码器。Windows 手工编译也请添加这个标签，否则 AVIF 只标为未验证。多帧、多页和动画仅解出首帧时不会判定整份文件通过。
+
+v3.2.0 深度扫描新增严重截断基线 JPEG 候选。至少完成一行且不少于四个最小编码单元、在前缀末端中断时可保留局部结果。重启间隔内解码中断时只允许按正确序号接续。方法 `partial-decode` 以灰色标明缺失区域，副本经过重新编码。方法 `jpeg-fill` 尝试跳过至多八处连续零或全一字节的插入区，经过压缩块数量、末位与完整解码复核。对插入位置和长度的推断可能有误，输出始终需要人工评估。截断处的零字节可能无法与介质填充区区分。普通用户升级后需要重新扫描只读镜像。
+
+批量导出保持顺序、回读校验和防覆盖。macOS 同卷分批同步，先逐文件执行 fsync，再发出设备缓存刷新，完成后才发布。解码可与同步并行，逐个文件回读的 SHA-256 一致后才能使用预检查结论。
+
+图片基准工具需要 Python 3.11+ 和 Pillow。在有足够临时空间的环境运行 `python3 scripts/verify-photo-corpus.py /path/to/data-recovery-cli /path/to/jpeg-directory`。只对本地文件创建临时测试镜像，不修改原照片。四组为完好、缺尾、截半和两处插入零区。使用互不重复的完整 JPEG，单张不超过 16 MiB、3200 万像素。程序报告候选、原始范围、摘要、像素和错误成功数。用户原始目录不会被上传。
 
 自 v3.1.1 起，深度扫描可发现部分缺少结束标记（EOI）的 JPEG。旧报告未列出这些照片时，请针对只读镜像重新运行 `scan --mode deep`。基线图要求能读出完整的压缩块，渐进式图仅在候选边界试解码。连续填充、文件尾或下一张 JPEG 的起点可触发检查。发现候选不会改写源盘。执行 `recover` 后，核对清单里的原始输出和另存的修复副本，`partial` 会使 CLI 返回 1。能解码仍可能缺少画面细节，不能据此认定与原图逐字节一致。
 
@@ -127,7 +151,7 @@ data-recovery-cli files retry --source ./a.img --report ./scan-01.json --manifes
 data-recovery-cli clone ./a.img --output ./copy.img --chunk-kib 4096 --max-bad-percent 10
 ```
 
-`clone` 创建新文件，拒绝覆盖。默认每次读取 4 MiB，失败后按 4 KiB 小块重试。无法读取的部分填零，累计超过指定百分比则停止。百分比范围为大于 0 至 100。核对 `progress.bytesTotal`、`bytesWritten`、`progress.bytesOK`、`progress.bytesBad` 以及退出码。填零、取消和失败均须单独标记。镜像可能预分配到源盘大小，切勿仅凭文件大小认定完成。
+`clone` 创建新文件，拒绝覆盖。默认每次读取 4 MiB，失败后按对齐区间二分，最小读取单位为设备逻辑扇区。无法读取的部分填零，累计超过指定百分比则停止。百分比范围为大于 0 至 100。核对 `progress.bytesTotal`、`bytesWritten`、`progress.bytesOK`、`progress.bytesBad` 以及退出码。填零、取消和失败均须单独标记。输出的 `zeroFilledRanges` 记录补零区间（字节偏移、长度），连续区间合并，超过 4096 段时 `gapsTruncated` 为真。设备掉线或超过坏道预算时停止，机械异常请先停机。镜像可能预分配到源盘大小，切勿仅凭文件大小认定完成。
 
 ## BitLocker 与 NTFS 日志
 

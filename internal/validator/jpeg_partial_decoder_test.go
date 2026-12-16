@@ -185,3 +185,27 @@ func TestZigzag_Bijection(t *testing.T) {
 		seen[v] = true
 	}
 }
+
+func TestPartialRestartsAfterMissingInterval(t *testing.T) {
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewGray(image.Rect(0, 0, 32, 8)), nil); err != nil {
+		t.Fatal(err)
+	}
+	raw := buf.Bytes()
+	sos := bytes.Index(raw, []byte{255, 218})
+	header := append(bytes.Clone(raw[:sos]), 255, 221, 0, 4, 0, 1)
+	header = append(header, raw[sos:sos+10]...)
+	for _, tc := range []struct {
+		markers []byte
+		want    int
+	}{
+		{[]byte{0x2b, 255, 208, 0x2b, 255, 209, 0x2b, 255, 210, 0x2b, 255, 217}, 4},
+		{[]byte{0x2b, 255, 208, 255, 209, 0x2b, 255, 210, 0x2b, 255, 217}, 3},
+		{[]byte{0x2b, 255, 208, 255, 216, 255, 209, 0x2b, 255, 210, 0x2b, 255, 217}, 1},
+	} {
+		p, err := PartialDecode(append(bytes.Clone(header), tc.markers...))
+		if err != nil || p.DecodedMCUs != tc.want {
+			t.Fatalf("want %d blocks, got %+v %v", tc.want, p, err)
+		}
+	}
+}

@@ -26,6 +26,8 @@ docs/reference/UNIMPLEMENTED.md
 scripts/capture-disk-window.ps1
 scripts/test-capture-disk-window.ps1
 scripts/verify-local.py
+scripts/calibrate-drive-risk.py
+scripts/verify-photo-corpus.py
 scripts/verify-filesystems.py
 deploy/update-control/dr-update-control.service
 deploy/update-control/nginx.conf

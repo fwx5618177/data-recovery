@@ -141,10 +141,8 @@ func (e *Engine) recoverWithRoot(parent context.Context, fileIDs []string, outpu
 			break
 		}
 		queued := file.Source == "carver" && isPhoto(file) && file.Size > 0 && file.Size <= int64(writer.bufSize)
-		if !queued {
+		if !queued || len(batch.pending) >= maxPendingPhotos {
 			batch.drain()
-		} else if len(batch.pending) >= maxPendingPhotos {
-			batch.finishFirst()
 		}
 		if ctx.Err() != nil {
 			break

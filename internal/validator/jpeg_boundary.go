@@ -12,18 +12,26 @@ import (
 // the blocks implied by SOF/SOS, without allocating pixels or running IDCT.
 // Zero means that the boundary could not be established.
 func JPEGScanEnd(ctx context.Context, data []byte) int {
+	end, _ := JPEGPrefix(ctx, data)
+	return end
+}
+
+// JPEGPrefix also reports a decodable prefix cut short at its physical end.
+// Require a full row and at least four decoded MCUs. Neither a parsed header
+// nor a failure in the middle of unrelated trailing bytes is sufficient.
+func JPEGPrefix(ctx context.Context, data []byte) (int, bool) {
 	if len(data) > imagefile.MaxPhotoBytes {
-		return 0
+		return 0, false
 	}
 	d := partialDecoder{data: data}
 	if d.parseSegments() != nil || d.sof == nil || d.sos == nil || d.sof.marker != 0xc0 ||
 		d.parseSOF() != nil || d.parseSOS() != nil || d.parseDQTs() != nil || d.parseDHTs() != nil {
-		return 0
+		return 0, false
 	}
 	for cs := 1; cs <= d.componentCount; cs++ {
 		for _, q := range d.qTables[d.components[cs].qSelect] {
 			if q == 0 {
-				return 0
+				return 0, false
 			}
 		}
 	}
@@ -34,12 +42,12 @@ func JPEGScanEnd(ctx context.Context, data []byte) int {
 	var block [64]int32
 	for i := 0; i < nx*ny; i++ {
 		if i%256 == 0 && ctx.Err() != nil {
-			return 0
+			return 0, false
 		}
 		if d.restart > 0 && i > 0 && i%d.restart == 0 {
 			end, ok := br.alignedEnd()
 			if !ok || end+2 > len(br.data) || br.data[end] != 0xff || br.data[end+1] != 0xd0+byte((i/d.restart-1)%8) {
-				return 0
+				return 0, false
 			}
 			br = bitReader{data: br.data, pos: end + 2}
 			dc = [4]int32{}
@@ -48,16 +56,16 @@ func JPEGScanEnd(ctx context.Context, data []byte) int {
 			c := d.components[cs]
 			for j := 0; j < c.blocksPerMCU; j++ {
 				if d.decodeBlock(&br, c, &dc[cs-1], &block) != nil {
-					return 0
+					return 0, i >= max(nx, 4) && len(br.data)-br.pos <= 1 && ctx.Err() == nil
 				}
 			}
 		}
 	}
 	end, ok := br.alignedEnd()
 	if !ok {
-		return 0
+		return 0, false
 	}
-	return d.entropyStart + end
+	return d.entropyStart + end, false
 }
 
 // Huffman lookahead can leave a whole unused byte, including a stuffed FF.

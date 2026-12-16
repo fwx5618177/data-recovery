@@ -19,7 +19,7 @@ const cliUsage = `data-recovery-cli — Open-source data recovery, headless mode
 
 Usage:
   data-recovery-cli drives
-  data-recovery-cli smart <device>
+  data-recovery-cli smart <device> [--historical]
   data-recovery-cli surface --output NEW_DIR [--pdf] [--id HDD] [--serial S] [--block-kib 1024] [--limit-bytes N] [--timeout 10s] [--max-errors 16] <device|image> ...
   data-recovery-cli surface-report --output NEW_DIR [--pdf] <result.json> ...
   data-recovery-cli scan <device|image> [--mode quick|deep|full] [--forensic] [--output NEW_FILE] [--checkpoint NEW_DIR]

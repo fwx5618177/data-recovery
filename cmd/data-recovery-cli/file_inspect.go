@@ -29,11 +29,26 @@ func inspectSource(ctx context.Context, opt fileOptions, out map[string]any) err
 	case "clone":
 		out["output"] = opt.output
 		var progress disk.ImageProgress
+		type gap struct {
+			Offset int64 `json:"offset"`
+			Length int64 `json:"length"`
+		}
+		gaps := make([]gap, 0)
+		opt.image.OnGap = func(off, size int64) {
+			if n := len(gaps); n > 0 && gaps[n-1].Offset+gaps[n-1].Length == off {
+				gaps[n-1].Length += size
+			} else if n < 4096 {
+				gaps = append(gaps, gap{off, size})
+			} else {
+				out["gapsTruncated"] = true
+			}
+		}
 		written, err := disk.DumpDiskToImage(ctx, reader, opt.output, opt.image, func(p disk.ImageProgress) {
 			progress = p
 			fmt.Fprintf(os.Stderr, "\r[clone] %d/%d bytes, bad=%d", p.BytesRead, p.BytesTotal, p.BytesBad)
 		})
 		fmt.Fprintln(os.Stderr)
+		out["zeroFilledRanges"] = gaps
 		out["bytesWritten"], out["progress"] = written, progress
 		if err == nil && progress.BytesBad > 0 {
 			return errPartial

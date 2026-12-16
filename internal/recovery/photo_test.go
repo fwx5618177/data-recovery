@@ -576,3 +576,101 @@ func TestFATRejectsInteriorOwner(t *testing.T) {
 		}
 	}
 }
+
+func TestDeepJPEGSalvage(t *testing.T) {
+	whole := testPhoto(t, 320, false)
+	split := len(whole) / 3
+	gapped := append(bytes.Clone(whole[:split]), make([]byte, 4096)...)
+	gapped = append(gapped, whole[split:2*split]...)
+	gapped = append(gapped, bytes.Repeat([]byte{255}, 2048)...)
+	gapped = append(gapped, whole[2*split:]...)
+	for name, raw := range map[string][]byte{"partial-decode": whole[:len(whole)/2], "jpeg-fill": gapped} {
+		t.Run(name, func(t *testing.T) {
+			disk := append(make([]byte, 65539), raw...)
+			disk = append(disk, make([]byte, 4096)...)
+			disk = append(disk, testPhoto(t, 120, false)...)
+			e := NewEngine()
+			defer e.Shutdown()
+			res, err := e.Scan(reviewImage(t, disk), types.ScanDeep, ScanCallbacks{})
+			checkReview(t, err)
+			var id string
+			for _, f := range res.Files {
+				if f.Offset == 65539 {
+					id = f.ID
+					if f.Size != int64(len(raw)) {
+						t.Fatalf("size %d want %d", f.Size, len(raw))
+					}
+				}
+			}
+			if id == "" {
+				t.Fatal("lost candidate")
+			}
+			pre, err := e.PreviewImage(id)
+			checkReview(t, err)
+			if pre.Method != name {
+				t.Errorf("preview %s", pre.Method)
+			}
+			out, err := e.Recover([]string{id}, t.TempDir(), RecoverCallbacks{})
+			checkReview(t, err)
+			r := out.Records[0]
+			if r.State != RecoveryStatePartial || r.Image == nil || r.Image.Method != name {
+				t.Fatalf("%+v %+v", r, r.Image)
+			}
+			orig, err := os.ReadFile(r.OutputPath)
+			checkReview(t, err)
+			if !bytes.Equal(orig, raw) {
+				t.Fatal("original changed")
+			}
+			cp, err := os.ReadFile(r.Image.CopyPath)
+			checkReview(t, err)
+			if name == "jpeg-fill" && !bytes.Equal(cp, whole) {
+				t.Fatal("mismatched repair")
+			}
+			im, err := jpeg.Decode(bytes.NewReader(cp))
+			checkReview(t, err)
+			if im.Bounds().Dx() != 320 {
+				t.Fatal(im.Bounds())
+			}
+		})
+	}
+}
+
+func TestCancelWhilePublishingPhotoBatch(t *testing.T) {
+	disk := make([]byte, 65536)
+	for i := 0; i < 12; i++ {
+		disk = append(disk, testPhoto(t, 72+i, false)...)
+	}
+	e := NewEngine()
+	defer e.Shutdown()
+	res, err := e.Scan(reviewImage(t, disk), types.ScanDeep, ScanCallbacks{})
+	checkReview(t, err)
+	var ids []string
+	for _, f := range res.Files {
+		ids = append(ids, f.ID)
+	}
+	if len(ids) != 12 {
+		t.Fatal(len(ids))
+	}
+	dir := t.TempDir()
+	_, err = e.Recover(ids, dir, RecoverCallbacks{OnProgress: func(p types.RecoveryProgress) {
+		if p.Current == 1 {
+			e.StopRecovery()
+		}
+	}})
+	if err == nil {
+		t.Fatal("did not cancel")
+	}
+	count := 0
+	checkReview(t, filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
+		if strings.HasPrefix(filepath.Base(p), ".recovery-") {
+			t.Fatal("pending file leaked")
+		}
+		if filepath.Ext(p) == ".jpg" {
+			count++
+		}
+		return err
+	}))
+	if count != 1 {
+		t.Fatal(count)
+	}
+}

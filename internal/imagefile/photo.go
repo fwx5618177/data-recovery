@@ -28,6 +28,7 @@ func ValidPhotoDimensions(w, h int) bool {
 	return w > 0 && h > 0 && w <= 16384 && h <= 16384 && int64(w)*int64(h) <= MaxPhotoPixels
 }
 
+var smallSlots = make(chan struct{}, 4)
 var decodeSlot = make(chan struct{}, 1)
 
 // ErrUnverified means that the codec or the resource budget prevents a
@@ -55,9 +56,15 @@ func Inspect(ctx context.Context, raw []byte, ext string) (image.Image, error) {
 	if len(raw) > MaxPhotoBytes {
 		return nil, fmt.Errorf("%w：文件超过 64 MiB", ErrUnverified)
 	}
+	slot := decodeSlot
+	if name := Format(ext); (name == "jpeg" || name == "png") && len(raw) <= 4<<20 {
+		if cfg, format, err := image.DecodeConfig(bytes.NewReader(raw)); err == nil && format == name && ValidPhotoDimensions(cfg.Width, cfg.Height) && cfg.Width*cfg.Height <= 1<<20 {
+			slot = smallSlots
+		}
+	}
 	select {
-	case decodeSlot <- struct{}{}:
-		defer func() { <-decodeSlot }()
+	case slot <- struct{}{}:
+		defer func() { <-slot }()
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}

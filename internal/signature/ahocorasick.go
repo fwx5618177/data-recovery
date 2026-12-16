@@ -7,12 +7,14 @@
 //   - m: 所有模式的总长度
 //   - z: 匹配总数
 //
-// 相比逐个模式搜索的 O(n*k)，本算法快 k 倍（k 为模式数量）。
+// 实际加速取决于模式集合、介质带宽和命中密度。
 // 对于文件签名扫描场景（27+ 种文件类型、40+ 个 header 变体），
 // 只需一次线性扫描即可同时匹配所有签名模式。
 package signature
 
 import (
+	"bytes"
+
 	"data-recovery/internal/types"
 )
 
@@ -204,16 +206,28 @@ func (ac *AhoCorasick) SearchStream(data []byte, baseOffset int64, callback func
 
 	if ac.next != nil {
 		var state uint16
-		for i, b := range data {
-			state = ac.next[state][b]
-			for _, entry := range ac.outputs[state] {
-				if !callback(Match{
-					Offset:    baseOffset + int64(i-len(entry.Pattern)+1),
-					Signature: entry.Signature, Pattern: entry.Pattern,
-				}) {
-					return
+		for start := 0; start < len(data); {
+			end := min(start+1024, len(data))
+			b := data[start]
+			// Skip only a confirmed run at a non-emitting DFA fixed point.
+			// The state (including a prefix of the next match) must survive.
+			if (b == 0 || b == 255) && ac.next[state][b] == state && len(ac.outputs[state]) == 0 && bytes.Equal(data[start+1:end], data[start:end-1]) {
+				start = end
+				continue
+			}
+			for k, b := range data[start:end] {
+				i := start + k
+				state = ac.next[state][b]
+				for _, entry := range ac.outputs[state] {
+					if !callback(Match{
+						Offset:    baseOffset + int64(i-len(entry.Pattern)+1),
+						Signature: entry.Signature, Pattern: entry.Pattern,
+					}) {
+						return
+					}
 				}
 			}
+			start = end
 		}
 		return
 	}

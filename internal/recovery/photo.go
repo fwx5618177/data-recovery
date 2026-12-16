@@ -53,7 +53,19 @@ func canStitch(raw []byte, ext string) bool {
 	return false
 }
 
+func fillCopy(ctx context.Context, raw []byte, ext string) imageCopy {
+	if imagefile.Format(ext) == "jpeg" {
+		if b := validator.CompactJPEG(ctx, raw); b != nil {
+			return imageCopy{b, "jpg", "jpeg-fill", "按压缩单元核对并跳过连续填充区，已另存候选，请核对画面"}
+		}
+	}
+	return imageCopy{}
+}
+
 func imageCandidate(ctx context.Context, raw []byte, ext string) imageCopy {
+	if c := fillCopy(ctx, raw, ext); c.data != nil {
+		return c
+	}
 	if canStitch(raw, ext) {
 		if c := stitchImage(ctx, bytes.NewReader(raw), 0, int64(len(raw)), ext); c.data != nil {
 			return c
@@ -73,7 +85,14 @@ func (w *SafeWriter) inspectPhoto(f *types.RecoveredFile, raw []byte, path strin
 	if f.Size > imagefile.MaxPhotoBytes {
 		return ImageResult{Status: "unverified", Detail: "原始数据已保留，文件超过 64 MiB 解码上限"}, nil
 	}
+	if w.photoVerified {
+		return ImageResult{Status: "decoded", Detail: "图片已完整解码，原始字节已保留"}, nil
+	}
+	c := fillCopy(ctx, raw, ext)
 	_, err := imagefile.Inspect(ctx, raw, ext)
+	if c.data != nil {
+		err = errors.New("JPEG 包含经压缩块验证的异常间隙")
+	}
 	if err == nil {
 		return ImageResult{Status: "decoded", Detail: "图片已完整解码，原始字节已保留"}, nil
 	}
@@ -84,8 +103,7 @@ func (w *SafeWriter) inspectPhoto(f *types.RecoveredFile, raw []byte, path strin
 	if ctx.Err() != nil {
 		return r, nil
 	}
-	var c imageCopy
-	if r.Status == "damaged" {
+	if r.Status == "damaged" && c.data == nil {
 		if f.Source == "carver" && w.reader != nil && canStitch(raw, ext) {
 			if size, e := w.reader.Size(); e == nil && size > f.Offset {
 				c = stitchImage(ctx, w.reader, f.Offset, size-f.Offset, ext)
@@ -194,6 +212,10 @@ func (e *Engine) PreviewImage(id string) (ImagePreview, error) {
 		return ImagePreview{}, err
 	}
 	ctx := context.Background()
+	if c := fillCopy(ctx, raw, ext); c.data != nil {
+		b, _, err := imagefile.Thumbnail(ctx, c.data, c.ext)
+		return ImagePreview{JPEG: b, Method: c.method}, err
+	}
 	b, embedded, err := imagefile.Thumbnail(ctx, raw, ext)
 	if (err != nil && !errors.Is(err, imagefile.ErrUnverified)) || embedded {
 		if c := imageCandidate(ctx, raw, ext); c.data != nil {

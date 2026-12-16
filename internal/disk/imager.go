@@ -26,10 +26,12 @@ type ImageProgress struct {
 
 // ImageOptions 镜像选项。默认值就已经是行业合理做法。
 type ImageOptions struct {
+	// OnGap reports actual zero replacements in source order.
+	OnGap func(offset, size int64)
 	// ChunkSize 顺利读取时的块大小。默认 4MB，够用且对顺序读友好
 	ChunkSize int64
-	// FallbackChunkSize 踩到读错时退到的"小块"大小。默认 4KB——
-	// 以小块重试能减少"整个大块 4MB 被放弃"的数据损失；行业惯例值
+	// FallbackChunkSize 为二分读取的优先对齐粒度，默认 4 KiB。
+	// 继续失败时细分到逻辑扇区。
 	FallbackChunkSize int64
 	// MaxBadBytesPercent 允许的坏道比例上限（0-1），超过直接放弃整个镜像。
 	// 默认 0.10 = 10%；坏到这程度的盘通常需要 ddrescue 或专业数据恢复服务
@@ -55,9 +57,8 @@ func DefaultImageOptions() ImageOptions {
 //   - 后续任意扫描工具（本项目 / PhotoRec / DMDE 等）都跑在镜像上
 //   - 重试不同参数 / 不同工具不用再折磨源盘，尤其对老 HDD 非常关键
 //
-// 踩到读错（坏道）时：按 FallbackChunkSize 小块重试；再失败则用零填充，
-// 继续往下走。这是保守的 ddrescue 思路（不做复杂的二次/三次扫描），够大多数个人场景用。
-// 更凶残的坏盘建议直接上 ddrescue / HDDSuperClone。
+// 大块读失败时按对齐区间二分，直到逻辑扇区。只替换仍不可读的扇区。
+// 设备断开、用户取消或达到错误预算时停止。严重机械故障请先停止读取。
 func DumpDiskToImage(
 	ctx context.Context,
 	src DiskReader,
@@ -164,9 +165,60 @@ func DumpDiskToImage(
 		lastReportBytes = read
 	}
 
-	// 零填充缓冲：坏道退回零的情况直接复用
-	zero := make([]byte, opts.FallbackChunkSize)
+	// Stop subdivision at the device's logical sector, including 4Kn.
+	sector := int64(src.SectorSize())
+	if sector < 512 || sector > 65536 || sector&(sector-1) != 0 {
+		sector = 512
+	}
 	buf := make([]byte, opts.ChunkSize)
+	// Walk the failed interval in source order. A binary split avoids
+	// rereading every 4 KiB of a large chunk after a single media error.
+	var rescue func(int64, []byte) error
+	rescue = func(off int64, p []byte) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, err := src.ReadAt(p, off)
+		if IsReaderUnavailable(err) {
+			return fmt.Errorf("镜像源不可用: %w", err)
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		bad := err != nil || n != len(p)
+		if bad && int64(len(p)) > sector {
+			split := (int64(len(p)) / 2 / sector) * sector
+			if int64(len(p)) > opts.FallbackChunkSize && opts.FallbackChunkSize >= sector && opts.FallbackChunkSize%sector == 0 {
+				split = max(opts.FallbackChunkSize, split/opts.FallbackChunkSize*opts.FallbackChunkSize)
+			}
+			split = max(split, sector)
+			if err := rescue(off, p[:split]); err != nil {
+				return err
+			}
+			return rescue(off+split, p[split:])
+		}
+		if bad {
+			clear(p)
+		}
+		if _, err := dst.WriteAt(p, off); err != nil {
+			return fmt.Errorf("写入镜像失败 (offset=%d): %w", off, err)
+		}
+		size := int64(len(p))
+		bytesRead.Add(size)
+		if bad {
+			bytesBad.Add(size)
+			if opts.OnGap != nil {
+				opts.OnGap(off, size)
+			}
+			if bytesBad.Load() > badLimit {
+				return fmt.Errorf("坏道累计 %s 超过上限 %s（%.0f%%），建议改用 ddrescue 处理物理损坏盘", formatBytes(bytesBad.Load()), formatBytes(badLimit), opts.MaxBadBytesPercent*100)
+			}
+		} else {
+			bytesOK.Add(size)
+		}
+		emitProgress(off+size, false)
+		return nil
+	}
 
 	offset := int64(0)
 	for offset < total {
@@ -180,65 +232,11 @@ func DumpDiskToImage(
 			chunkSize = total - offset
 		}
 
-		n, rerr := src.ReadAt(buf[:chunkSize], offset)
-		if IsReaderUnavailable(rerr) {
-			emitProgress(offset, true)
-			return offset, fmt.Errorf("镜像源不可用: %w", rerr)
+		if err := rescue(offset, buf[:chunkSize]); err != nil {
+			emitProgress(bytesRead.Load(), true)
+			return bytesRead.Load(), err
 		}
-		if rerr == nil && int64(n) == chunkSize {
-			// 顺利路径
-			if _, werr := dst.WriteAt(buf[:n], offset); werr != nil {
-				return offset, fmt.Errorf("写入镜像失败 (offset=%d): %w", offset, werr)
-			}
-			bytesOK.Add(int64(n))
-			bytesRead.Add(int64(n))
-			offset += int64(n)
-			emitProgress(offset, false)
-			continue
-		}
-
-		// 大块读失败——退到小块精细重试，单块坏就填零继续
-		subTotal := chunkSize
-		subOffset := int64(0)
-		for subOffset < subTotal {
-			if err := ctx.Err(); err != nil {
-				emitProgress(offset+subOffset, true)
-				return offset + subOffset, err
-			}
-			subSize := opts.FallbackChunkSize
-			if subOffset+subSize > subTotal {
-				subSize = subTotal - subOffset
-			}
-			sn, serr := src.ReadAt(buf[subOffset:subOffset+subSize], offset+subOffset)
-			if IsReaderUnavailable(serr) {
-				emitProgress(offset+subOffset, true)
-				return offset + subOffset, fmt.Errorf("镜像源不可用: %w", serr)
-			}
-			if serr == nil && int64(sn) == subSize {
-				if _, werr := dst.WriteAt(buf[subOffset:subOffset+subSize], offset+subOffset); werr != nil {
-					return offset + subOffset, fmt.Errorf("写入镜像失败 (offset=%d): %w", offset+subOffset, werr)
-				}
-				bytesOK.Add(subSize)
-			} else {
-				// 小块也读不出：认定为坏道，用零填充
-				if _, werr := dst.WriteAt(zero[:subSize], offset+subOffset); werr != nil {
-					return offset + subOffset, fmt.Errorf("写入零填充失败 (offset=%d): %w", offset+subOffset, werr)
-				}
-				bytesBad.Add(subSize)
-				// 早退出判断：坏道过多说明盘状态已崩，继续只是浪费时间
-				if bytesBad.Load() > badLimit {
-					emitProgress(offset+subOffset, true)
-					return offset + subOffset, fmt.Errorf(
-						"坏道累计 %s 超过上限 %s（%.0f%%），建议改用 ddrescue 处理物理损坏盘",
-						formatBytes(bytesBad.Load()), formatBytes(badLimit), opts.MaxBadBytesPercent*100,
-					)
-				}
-			}
-			bytesRead.Add(subSize)
-			subOffset += subSize
-			emitProgress(offset+subOffset, false)
-		}
-		offset += subTotal
+		offset += chunkSize
 	}
 
 	emitProgress(offset, true)

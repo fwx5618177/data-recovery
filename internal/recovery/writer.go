@@ -39,16 +39,17 @@ const LowConfidenceThreshold = 0.5
 
 // SafeWriter 安全文件写入器 — 确保恢复的文件正确写入磁盘
 type SafeWriter struct {
-	photoBytes []byte
-	inferred   bool
-	root       *os.Root
-	archive    *android.EntryStream
-	ctx        context.Context
-	preview    io.Writer
-	seenHashes map[string]string
-	reader     disk.DiskReader
-	outputDir  string
-	bufSize    int // 写入缓冲大小，默认 4MB
+	photoBytes    []byte
+	photoVerified bool
+	inferred      bool
+	root          *os.Root
+	archive       *android.EntryStream
+	ctx           context.Context
+	preview       io.Writer
+	seenHashes    map[string]string
+	reader        disk.DiskReader
+	outputDir     string
+	bufSize       int // 写入缓冲大小，默认 4MB
 
 	// sigDB 用于写入前的 magic-bytes 复查，保证扩展名与内容一致
 	sigDB *signature.SignatureDB
@@ -90,10 +91,10 @@ func (w *SafeWriter) WriteFile(file *types.RecoveredFile, path string) error {
 	if file == nil {
 		return fmt.Errorf("雕刻文件无效")
 	}
-	return w.output(file, path, file.Size, w.carvedStream(file))
+	return w.output(file, path, file.Size, w.carvedStream(file, nil))
 }
 
-func (w *SafeWriter) carvedStream(file *types.RecoveredFile) func(io.Writer) error {
+func (w *SafeWriter) carvedStream(file *types.RecoveredFile, capture *[]byte) func(io.Writer) error {
 	return func(out io.Writer) error {
 		if file == nil || file.Size <= 0 || file.Offset < 0 || w.reader == nil {
 			return fmt.Errorf("雕刻文件或读取器无效")
@@ -112,6 +113,9 @@ func (w *SafeWriter) carvedStream(file *types.RecoveredFile) func(io.Writer) err
 		}
 		if _, err := out.Write(buf); err != nil {
 			return err
+		}
+		if capture != nil && int64(n) == file.Size {
+			*capture = buf[:n]
 		}
 		return streamRange(out, w.reader, file.Offset+int64(n), file.Size-int64(n), false, buf)
 	}

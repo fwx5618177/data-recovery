@@ -167,3 +167,47 @@ func TestDumpDiskToImage_ContextCancel(t *testing.T) {
 		t.Error("已取消的 context 应返回错误")
 	}
 }
+
+func TestImageIsolatesOneBadSector(t *testing.T) {
+	data := bytes.Repeat([]byte{0x56}, 1<<20)
+	rd := &flakyReader{data: data, badRanges: []badRange{{512 * 17, 512 * 18}}}
+	dst := filepath.Join(t.TempDir(), "image")
+	var last ImageProgress
+	_, err := DumpDiskToImage(t.Context(), rd, dst, DefaultImageOptions(), func(p ImageProgress) { last = p })
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(data[512*17 : 512*18])
+	if !bytes.Equal(data, got) || last.BytesBad != 512 || last.BytesOK+last.BytesBad != last.BytesTotal {
+		t.Fatalf("damaged healthy neighbors: %+v", last)
+	}
+}
+
+type native4kReader struct {
+	*flakyReader
+	calls   int
+	invalid bool
+}
+
+func (r *native4kReader) SectorSize() int { return 4096 }
+func (r *native4kReader) ReadAt(p []byte, off int64) (int, error) {
+	r.calls++
+	if off%4096 != 0 || len(p)%4096 != 0 {
+		r.invalid = true
+	}
+	return r.flakyReader.ReadAt(p, off)
+}
+func TestCloneBoundsReadsOn4Kn(t *testing.T) {
+	r := &native4kReader{flakyReader: &flakyReader{data: bytes.Repeat([]byte{0xbb}, 4<<20), badRanges: []badRange{{4096, 8192}}}}
+	var gaps []badRange
+	opts := DefaultImageOptions()
+	opts.OnGap = func(off, size int64) { gaps = append(gaps, badRange{off, off + size}) }
+	_, err := DumpDiskToImage(t.Context(), r, filepath.Join(t.TempDir(), "4k.img"), opts, nil)
+	if err != nil || r.invalid || r.calls > 21 || len(gaps) != 1 || gaps[0] != r.badRanges[0] {
+		t.Fatal(err, r.calls, r.invalid, gaps)
+	}
+}

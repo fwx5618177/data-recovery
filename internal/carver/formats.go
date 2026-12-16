@@ -141,7 +141,7 @@ func detectJPEGSizeContext(ctx context.Context, reader disk.DiskReader, offset, 
 				return 0
 			}
 			if marker == 0 || marker == 0xd8 || (frame == 0xc0 && !jpegContinuation(marker) && marker != 0xd9) {
-				end := missingJPEGEnd(ctx, reader, offset, pos, foundPos, frame, hasRestart && marker == 0xd8)
+				end := missingJPEGEnd(ctx, reader, offset, pos, foundPos, endLimit, frame, hasRestart && marker == 0xd8)
 				if end > 0 || marker != 0 || foundPos == endLimit || ctx.Err() != nil {
 					return end
 				}
@@ -184,7 +184,7 @@ func jpegContinuation(m byte) bool {
 	return m == 0xc4 || m == 0xda || m == 0xdb || m == 0xdd || m == 0xfe || (m >= 0xe0 && m <= 0xef)
 }
 
-func missingJPEGEnd(ctx context.Context, reader disk.DiskReader, offset, start, stop int64, frame byte, restartFragment bool) int64 {
+func missingJPEGEnd(ctx context.Context, reader disk.DiskReader, offset, start, stop, limit int64, frame byte, restartFragment bool) int64 {
 	if frame == 0 || stop <= start || stop-offset > imagefile.MaxPhotoBytes || ctx.Err() != nil {
 		return 0
 	}
@@ -195,7 +195,21 @@ func missingJPEGEnd(ctx context.Context, reader disk.DiskReader, offset, start, 
 	if frame == 0xc2 {
 		return int64(validator.ProgressiveJPEGPrefix(ctx, progressivePrefix(raw)))
 	}
-	end := validator.JPEGScanEnd(ctx, raw)
+	prefix := progressivePrefix(raw)
+	end, partial := validator.JPEGPrefix(ctx, prefix)
+	if end == 0 && len(prefix) < len(raw) && ctx.Err() == nil {
+		// A byte-aligned JPEG may actually end with 00. Admit one observed
+		// byte only if the coefficient walk reaches that precise endpoint.
+		if partial && raw[len(prefix)] == 0 && validator.JPEGScanEnd(ctx, raw[:len(prefix)+1]) == len(prefix)+1 {
+			return int64(len(prefix) + 1)
+		}
+		if physical := continuedJPEG(ctx, reader, offset, limit, raw); physical > 0 {
+			return physical
+		}
+	}
+	if end == 0 && partial {
+		return int64(len(prefix))
+	}
 	// Preserve a DRI-bounded fragment for the separate restart stitcher.
 	if end == 0 && restartFragment && ctx.Err() == nil {
 		return stop - offset

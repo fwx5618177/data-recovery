@@ -405,7 +405,12 @@ func TestMissingEOIBounds(t *testing.T) {
 			t.Fatalf("suffix %d got %d want %d", len(suffix), got, len(raw))
 		}
 	}
-	for _, bad := range [][]byte{raw[:len(raw)/2], append(bytes.Clone(raw[:len(raw)/2]), make([]byte, 4096)...), minimalJPEG()[:len(minimalJPEG())-2]} {
+	for _, cut := range [][]byte{raw[:len(raw)/2], append(bytes.Clone(raw[:len(raw)/2]), make([]byte, 4096)...)} {
+		if got := detectJPEGSize(testutil.NewMemReader(cut), 0, int64(len(cut))); got != int64(len(raw)/2) {
+			t.Fatalf("wrong partial size %d", got)
+		}
+	}
+	for _, bad := range [][]byte{raw[:180], minimalJPEG()[:len(minimalJPEG())-2]} {
 		if got := detectJPEGSize(testutil.NewMemReader(bad), 0, int64(len(bad))); got != 0 {
 			t.Fatalf("accepted incomplete stream %d", got)
 		}

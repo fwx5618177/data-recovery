@@ -74,19 +74,76 @@ func (d *partialDecoder) decodeScan() (*PartialImage, error) {
 		CorruptionByte: -1,
 	}
 
-	for my := 0; my < mcusY; my++ {
-		for mx := 0; mx < mcusX; mx++ {
-			err := d.decodeMCU(br, mx, my, &dcPred, img)
-			if err != nil {
-				pi.CorruptionMCU = my*mcusX + mx
-				pi.CorruptionByte = d.entropyStart + br.pos
-				pi.CorruptionError = err
-				return pi, nil
+	for first := 0; first < totalMCUs; {
+		last := totalMCUs
+		if d.restart > 0 {
+			last = min(first+d.restart, totalMCUs)
+		}
+		damaged := false
+		for idx := first; idx < last; idx++ {
+			if err := d.decodeMCU(br, idx%mcusX, idx/mcusX, &dcPred, img); err != nil {
+				if pi.CorruptionMCU < 0 {
+					pi.CorruptionMCU = idx
+					pi.CorruptionByte = d.entropyStart + br.pos
+					pi.CorruptionError = err
+				}
+				damaged = true
+				break
 			}
 			pi.DecodedMCUs++
 		}
+		if last == totalMCUs {
+			break
+		}
+		// Each RST interval has independent DC predictors. Leave missing
+		// positions gray. Never cross a different image or guess the phase.
+		pos, aligned := br.alignedEnd()
+		if damaged {
+			pos = br.pos
+		} else if !aligned {
+			break
+		}
+		next := restartAfter(br.data, pos, byte(0xd0+(first/d.restart)%8), damaged)
+		if next < 0 {
+			if pi.CorruptionMCU < 0 {
+				pi.CorruptionMCU = last
+				pi.CorruptionByte = d.entropyStart + pos
+				pi.CorruptionError = errPartialJPEG("重启序号不连续")
+			}
+			break
+		}
+		*br = bitReader{data: br.data, pos: next}
+		dcPred = [4]int32{}
+		first = last
 	}
 	return pi, nil
+}
+
+func restartAfter(data []byte, pos int, want byte, damaged bool) int {
+	limit := min(len(data), pos+(1<<20))
+	for pos+1 < limit {
+		if data[pos] != 255 {
+			if !damaged {
+				return -1
+			}
+			pos++
+			continue
+		}
+		switch data[pos+1] {
+		case 255:
+			pos++
+		case 0:
+			if !damaged {
+				return -1
+			}
+			pos += 2
+		case want:
+			return pos + 2
+		default:
+			return -1
+		}
+	}
+	return -1
 }
 
 // SOS 段格式：

@@ -1,0 +1,204 @@
+{
+  "schema": "drive-stats-30d/v1",
+  "source": "Backblaze Drive Stats",
+  "archiveSHA256": "7f5a53e79b16e695b4b034955806bb3bb194534b169f6eca460dfd3dc48096fe",
+  "horizonDays": 30,
+  "train": {
+    "start": "2013-06-01",
+    "n": 11237,
+    "failures": 39,
+    "excluded": 1,
+    "groups": {
+      "clear": {
+        "n": 10237,
+        "failures": 15,
+        "censored": 68,
+        "kaplanMeier": {
+          "7": {
+            "riskSet": 10277,
+            "failureProbability": 0.00048520135856378044
+          },
+          "14": {
+            "riskSet": 10276,
+            "failureProbability": 0.000582458807103392
+          },
+          "30": {
+            "riskSet": 10222,
+            "failureProbability": 0.0014584588183375047
+          }
+        },
+        "probability": 0.001484673282645041
+      },
+      "reallocated": {
+        "n": 739,
+        "failures": 20,
+        "censored": 0,
+        "kaplanMeier": {
+          "7": {
+            "riskSet": 732,
+            "failureProbability": 0.009472259810554773
+          },
+          "14": {
+            "riskSet": 730,
+            "failureProbability": 0.012178619756427644
+          },
+          "30": {
+            "riskSet": 719,
+            "failureProbability": 0.02706359945872816
+          }
+        },
+        "probability": 0.024251570587248854
+      },
+      "pending": {
+        "n": 196,
+        "failures": 2,
+        "censored": 4,
+        "kaplanMeier": {
+          "7": {
+            "riskSet": 199,
+            "failureProbability": 0.0050000000000000044
+          },
+          "14": {
+            "riskSet": 199,
+            "failureProbability": 0.0050000000000000044
+          },
+          "30": {
+            "riskSet": 194,
+            "failureProbability": 0.010000000000000009
+          }
+        },
+        "probability": 0.007929282846965502
+      },
+      "both": {
+        "n": 65,
+        "failures": 2,
+        "censored": 0,
+        "kaplanMeier": {
+          "7": {
+            "riskSet": 65,
+            "failureProbability": 0.0
+          },
+          "14": {
+            "riskSet": 65,
+            "failureProbability": 0.0
+          },
+          "30": {
+            "riskSet": 63,
+            "failureProbability": 0.03076923076923066
+          }
+        },
+        "probability": 0.014224652864859326
+      }
+    }
+  },
+  "test": {
+    "start": "2013-11-30",
+    "n": 13115,
+    "failures": 65,
+    "excluded": 0,
+    "groups": {
+      "clear": {
+        "n": 12065,
+        "failures": 22,
+        "censored": 85,
+        "kaplanMeier": {
+          "7": {
+            "riskSet": 12133,
+            "failureProbability": 0.0007412287926206185
+          },
+          "14": {
+            "riskSet": 12128,
+            "failureProbability": 0.0011530225662987892
+          },
+          "30": {
+            "riskSet": 12044,
+            "failureProbability": 0.001812432729403568
+          }
+        },
+        "observed": 0.0018234562784915044,
+        "wilson95": [
+          0.0012045383947237294,
+          0.0027595089402197804
+        ]
+      },
+      "reallocated": {
+        "n": 705,
+        "failures": 13,
+        "censored": 1,
+        "kaplanMeier": {
+          "7": {
+            "riskSet": 704,
+            "failureProbability": 0.0028328611898017497
+          },
+          "14": {
+            "riskSet": 701,
+            "failureProbability": 0.007082152974504319
+          },
+          "30": {
+            "riskSet": 693,
+            "failureProbability": 0.018415641645103564
+          }
+        },
+        "observed": 0.018439716312056736,
+        "wilson95": [
+          0.010807423263795538,
+          0.03129149525931317
+        ]
+      },
+      "pending": {
+        "n": 235,
+        "failures": 14,
+        "censored": 25,
+        "kaplanMeier": {
+          "7": {
+            "riskSet": 242,
+            "failureProbability": 0.016293619726320707
+          },
+          "14": {
+            "riskSet": 237,
+            "failureProbability": 0.03262069657733602
+          },
+          "30": {
+            "riskSet": 221,
+            "failureProbability": 0.05711131185385898
+          }
+        },
+        "observed": 0.059574468085106386,
+        "wilson95": [
+          0.03581541011450723,
+          0.09750088672070152
+        ]
+      },
+      "both": {
+        "n": 110,
+        "failures": 16,
+        "censored": 0,
+        "kaplanMeier": {
+          "7": {
+            "riskSet": 104,
+            "failureProbability": 0.054545454545454564
+          },
+          "14": {
+            "riskSet": 101,
+            "failureProbability": 0.08181818181818179
+          },
+          "30": {
+            "riskSet": 95,
+            "failureProbability": 0.1454545454545454
+          }
+        },
+        "observed": 0.14545454545454545,
+        "wilson95": [
+          0.09155921975527813,
+          0.22327738891069152
+        ]
+      }
+    }
+  },
+  "metrics": {
+    "brier": 0.004887929057583329,
+    "baselineBrier": 0.0049338002295020306,
+    "skill": 0.009297330614322807
+  },
+  "scope": "Historical cohorts only. No per-drive remaining life estimate."
+}

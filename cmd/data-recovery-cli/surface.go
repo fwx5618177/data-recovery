@@ -42,12 +42,27 @@ func diagnosticCommand(command string, args []string) int {
 		}
 		dieIf(enc.Encode(drives), "encode")
 	case "smart":
+		historical := len(args) == 2 && args[1] == "--historical"
+		if historical {
+			args = args[:1]
+		}
 		if len(args) != 1 || !disk.IsDevicePath(args[0]) {
 			_ = enc.Encode(map[string]any{"status": "invalid", "error": "smart 需要一个设备路径"})
 			return 2
 		}
 		h := surface.Smart(ctx, args[0])
-		dieIf(enc.Encode(h), "encode")
+		if historical {
+			ref, ok := cohortFor(h)
+			result := map[string]any{"smart": h, "historicalAvailable": ok}
+			if ok {
+				result["historical"] = ref
+			} else {
+				result["reason"] = "缺少有效 ATA 5、197 属性或设备不适用"
+			}
+			dieIf(enc.Encode(result), "encode")
+		} else {
+			dieIf(enc.Encode(h), "encode")
+		}
 		if ctx.Err() != nil {
 			return 130
 		}
