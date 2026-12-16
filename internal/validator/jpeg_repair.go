@@ -1,26 +1,13 @@
 package validator
 
 import (
-	"bytes"
-	"image/jpeg"
+	"context"
+	"fmt"
+
+	"data-recovery/internal/imagefile"
 )
 
-// ============================================================================
-// JPEG 边界修复
-//
-// 场景：扫描到一张 JPEG，头/尾齐全但中段某处混入了非法数据（碎片化文件把
-// APP/DQT 这类 non-entropy marker 混进了熵流中段），image/jpeg.Decode 会失败。
-// 业界做法（jpegtran -copy none、ImageMagick、JPEGSnoop 修复分支）：
-//
-//   1. 找到最后一个"合法熵流位置"——从 SOS 段末往后扫到第一个非法 marker（含 APP/DQT/DHT/SOF）
-//   2. 把文件截到那里
-//   3. 追加 FF D9（EOI）
-//   4. 再跑 image/jpeg.Decode 确认可打开
-//
-// 预期回收率：根据 libjpeg 的 fuzz 统计，约 20-40% 的 "Decode 失败但 SOI/EOI 齐全"
-// 的文件在截断 + 补 EOI 后可以成功解码（通常是预览可见的缩略图被部分恢复）。
-// ============================================================================
-
+// Boundary trimming produces a candidate only. Verify it before export.
 // JPEG 里那些只能出现在 SOS 之前的 marker（出现在熵流里代表碎片化）
 // RST0-RST7 (D0-D7) 和 FF00/FFFF 属于熵流合法字节，不算非法。
 //
@@ -141,38 +128,12 @@ func RepairAndVerifyJPEG(data []byte) ([]byte, bool) {
 	if repaired == nil {
 		return nil, false
 	}
-	if _, err := jpeg.Decode(bytes.NewReader(repaired)); err != nil {
+	if _, err := imagefile.Inspect(context.Background(), repaired, "jpeg"); err != nil {
 		return nil, false
 	}
 	return repaired, true
 }
 
 func infoString(corruption, cut, saved, newSize int) string {
-	return "JPEG 修复: 非法 marker @ 偏移 " + itoaRepair(corruption) +
-		"，截断到 " + itoaRepair(cut) + "（去掉 " + itoaRepair(saved) + " 字节）" +
-		"，新大小 " + itoaRepair(newSize)
-}
-
-// itoaRepair 避免引入 strconv 增加依赖；小量使用手写够用。
-// （名字加 Repair 后缀避免跟 pdf_mp4_test 里的 itoa 测试辅助冲突。）
-func itoaRepair(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var b [20]byte
-	i := len(b)
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	for n > 0 {
-		i--
-		b[i] = byte('0' + n%10)
-		n /= 10
-	}
-	if neg {
-		i--
-		b[i] = '-'
-	}
-	return string(b[i:])
+	return fmt.Sprintf("JPEG 修复: 非法 marker @ 偏移 %d，截断到 %d（去掉 %d 字节），新大小 %d", corruption, cut, saved, newSize)
 }

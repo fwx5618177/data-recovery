@@ -253,11 +253,14 @@ func (b *recoveryBatch) record(f *types.RecoveredFile, state FileRecoveryState, 
 func (e *Engine) recoverOne(b *recoveryBatch, file *types.RecoveredFile, opts RecoverOptions) {
 	started := time.Now()
 	w := b.writer
-	var repair *validator.RepairOutcome
-	if file.Source == "carver" {
-		repair = validateCarvedFile(b.validator, file)
-		if !file.IsValid {
-			b.record(file, RecoveryStateSkipped, "", "校验失败: "+file.ValidationMsg, started)
+	w.inferred = false
+	w.photoBytes = nil
+	defer func() { w.photoBytes = nil }()
+	photo := isPhoto(file)
+	if file.Source == "carver" && !photo {
+		verify := b.validator.ValidateDeep(file)
+		if !verify.IsValid {
+			b.record(file, RecoveryStateSkipped, "", "校验失败: "+verify.Message, started)
 			return
 		}
 	}
@@ -272,11 +275,7 @@ func (e *Engine) recoverOne(b *recoveryBatch, file *types.RecoveredFile, opts Re
 		b.record(file, RecoveryStateSkipped, "", "生成输出路径失败: "+err.Error(), started)
 		return
 	}
-	if repair != nil {
-		err = w.writeBytes(file, path, repair.RepairedBytes, int64(len(repair.RepairedBytes)))
-	} else {
-		err = e.writeSource(w, file, path)
-	}
+	err = e.writeSource(w, file, path)
 	if err != nil {
 		var partial *PartialWriteError
 		msg := err.Error()
@@ -294,27 +293,32 @@ func (e *Engine) recoverOne(b *recoveryBatch, file *types.RecoveredFile, opts Re
 		return
 	}
 	w.seenHashes[file.SHA256] = path
-	if repair != nil {
-		b.written += int64(len(repair.RepairedBytes))
-		msg := fmt.Sprintf("[JPEG 部分恢复 %.0f%% via %s] %s", repair.Coverage*100, repair.Strategy, repair.HumanReadable)
-		b.record(file, RecoveryStatePartial, path, msg, started)
-		return
+	state, msg := RecoveryStateSuccess, ""
+	var result *ImageResult
+	if photo {
+		im, copyErr := w.inspectPhoto(file, w.photoBytes, path)
+		if copyErr != nil {
+			im.Detail += "；" + copyErr.Error()
+		}
+		result = &im
+		file.IsValid = im.Status == "decoded"
+		file.ValidationMsg = im.Detail
+		if !file.IsValid {
+			file.Confidence = 0
+			state, msg = RecoveryStatePartial, im.Detail
+		}
+		b.written += im.CopyBytes
 	}
-	b.record(file, RecoveryStateSuccess, path, "", started)
-}
-
-// validateCarvedFile performs deep validation on selected files only. Repaired
-// JPEG output is kept separate from complete, validated files.
-func validateCarvedFile(v *validator.Validator, file *types.RecoveredFile) *validator.RepairOutcome {
-	verify := v.ValidateDeep(file)
-	file.IsValid, file.Confidence, file.ValidationMsg = verify.IsValid, verify.Confidence, verify.Message
-	if verify.IsValid || (file.Extension != "jpg" && file.Extension != "jpeg") {
-		return nil
+	if w.inferred {
+		state = RecoveryStatePartial
+		msg = strings.TrimSpace("已删除文件的 FAT 链已释放，仅按连续空闲簇提取候选。 " + msg)
+		file.Confidence = 0
+		file.IsValid = false
+		file.ValidationMsg = msg
 	}
-	repair := v.RepairJPEGFromOffset(file)
-	if !repair.Repaired {
-		return nil
+	if state == RecoveryStatePartial {
+		b.written += file.Size
 	}
-	file.IsValid, file.Confidence, file.ValidationMsg = true, repair.Coverage*0.5, repair.HumanReadable
-	return &repair
+	b.record(file, state, path, msg, started)
+	b.result.Records[len(b.result.Records)-1].Image = result
 }

@@ -125,16 +125,20 @@ func (e *Engine) runFATScan(
 					})
 				}
 				perPart := 0
+				live := &fatLiveIndex{starts: make(map[uint32]bool)}
 				// 节流 progress emit —— 让前端在大目录树场景下也能看到 FilesFound 实时增长
 				const dirWalkProgressInterval = 500 * time.Millisecond
 				lastDirEmit := time.Now()
 
 				err := scanner.ScanDirectory(ctx, p.BootSector, p.Offset, func(ff fat.FoundFile) {
+					if !ff.Entry.IsDeleted {
+						live.starts[ff.Entry.FirstCluster] = true
+					}
 					file := fatEntryToRecoveredFile(ff, p.BootSector)
 					if file == nil {
 						return
 					}
-					emit(file, fatRecoverySource{
+					emit(file, fatRecoverySource{Live: live,
 						Entry:           ff.Entry,
 						Boot:            p.BootSector,
 						PartitionOffset: p.Offset,
@@ -158,6 +162,9 @@ func (e *Engine) runFATScan(
 				if err != nil {
 					logger.Warn("FAT 目录遍历失败", "partition", label, "err", err)
 				} else {
+					e.mu.Lock()
+					live.ready = true
+					e.mu.Unlock()
 					logger.Info("FAT 分区扫描完成", "partition", label, "files", perPart)
 				}
 				mu.Lock()
@@ -219,12 +226,21 @@ func (e *Engine) cacheFATSource(id string, src fatRecoverySource) {
 	e.fatSources[id] = src
 }
 
-// recoverFATFile 恢复 FAT12/16/32 来源的文件。
-// 与 exFAT 路径对称：构造 cluster 列表 → WriteFATFile。
-// 对已删除 FAT 文件，FAT 链经常被清 0，FileClusterList 会退化成连续启发。
+// A FAT value can be a surviving deletion chain. Reject actual conflicts
+// with live file starts, including those later in the directory traversal.
+// Publish the completed immutable index under Engine.mu before reading it.
+type fatLiveIndex struct {
+	starts map[uint32]bool
+	ready  bool
+}
+
 func (e *Engine) recoverFATFile(writer *SafeWriter, file *types.RecoveredFile, outputPath string) error {
 	e.mu.RLock()
 	source, ok := e.fatSources[file.ID]
+	if ok && source.Entry.IsDeleted && (source.Live == nil || !source.Live.ready) {
+		e.mu.RUnlock()
+		return fmt.Errorf("FAT 目录尚未完成簇归属检查")
+	}
 	reader := writer.reader
 	e.mu.RUnlock()
 
@@ -234,9 +250,17 @@ func (e *Engine) recoverFATFile(writer *SafeWriter, file *types.RecoveredFile, o
 	if reader == nil {
 		return fmt.Errorf("磁盘 reader 未初始化")
 	}
-	clusters, err := fat.FileClusterList(reader, source.Boot, source.PartitionOffset, &source.Entry)
+	clusters, inferred, err := fat.PlanClusters(reader, source.Boot, source.PartitionOffset, &source.Entry)
 	if err != nil {
 		return fmt.Errorf("构造 FAT cluster 列表失败: %w", err)
 	}
+	if source.Entry.IsDeleted {
+		for _, c := range clusters {
+			if source.Live.starts[c] {
+				return fmt.Errorf("FAT 簇 %d 已被现存文件占用", c)
+			}
+		}
+	}
+	writer.inferred = inferred
 	return writer.WriteFATFile(file, clusters, source.Boot, source.PartitionOffset, outputPath)
 }

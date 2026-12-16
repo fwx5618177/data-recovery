@@ -53,6 +53,7 @@ type Partition struct {
 
 // FoundFile 是 Scanner 回调给上层的一条文件发现结果
 type FoundFile struct {
+	Bitmap       *AllocationBitmap
 	Entry        DirEntry
 	FullPath     string // 相对于分区根的完整路径（用 "/" 分隔）
 	PartitionOff int64  // 所在分区的起始偏移，recover 时需要
@@ -198,7 +199,7 @@ func (s *Scanner) ScanDirectory(
 ) error {
 	const maxDepth = 32
 	visited := make(map[uint32]bool)
-	return s.walkDir(ctx, boot, partitionOffset, boot.FirstClusterOfRootDirectory, "", 0, maxDepth, visited, onFound)
+	return s.walkDir(ctx, boot, partitionOffset, DirEntry{FirstCluster: boot.FirstClusterOfRootDirectory}, nil, "", 0, maxDepth, visited, onFound)
 }
 
 // walkDir 递归目录实现
@@ -206,7 +207,8 @@ func (s *Scanner) walkDir(
 	ctx context.Context,
 	boot *BootSector,
 	partitionOffset int64,
-	startCluster uint32,
+	dir DirEntry,
+	bitmap *AllocationBitmap,
 	parentPath string,
 	depth, maxDepth int,
 	visited map[uint32]bool,
@@ -215,38 +217,59 @@ func (s *Scanner) walkDir(
 	if depth > maxDepth {
 		return nil
 	}
+	startCluster := dir.FirstCluster
 	if startCluster < 2 || visited[startCluster] {
 		return nil
 	}
-	visited[startCluster] = true
-
-	// 先定义 helper（本文件最末，不污染这里的可读性）。
-	//
-	// 读目录数据：优先走 FAT 链拼连（完整场景），遇到 FAT 读失败退化为"从 startCluster
-	// 连续读 N 簇"的启发（老版本行为）。
-	const maxDirClusters = 512 // 32MB 目录上限
-	startOffset := boot.ClusterToByteOffset(startCluster, partitionOffset)
-	if startOffset < 0 {
-		return nil
+	if boot.ClusterSize < 512 || boot.ClusterSize > 32<<20 {
+		return fmt.Errorf("目录簇大小无效")
 	}
-	buf, err := s.readDirFollowingFAT(boot, partitionOffset, startCluster, maxDirClusters)
-	if err != nil || len(buf) == 0 {
-		dirDataSize := int64(maxDirClusters) * boot.ClusterSize
-		buf = make([]byte, dirDataSize)
-		n, rerr := s.reader.ReadAt(buf, startOffset)
-		if rerr != nil && rerr != io.EOF {
-			return fmt.Errorf("读取目录簇失败 (cluster=%d): %w", startCluster, rerr)
-		}
-		if n == 0 {
-			return nil
-		}
-		buf = buf[:n]
+	// Never sweep neighbouring storage when the FAT is missing. Only the
+	// first cluster and explicitly mapped successors belong to the directory.
+	var buf []byte
+	var offsets []int64
+	limit := int64(32<<20) / boot.ClusterSize
+	if depth > 0 && dir.FileSize > 0 {
+		limit = min(limit, 1+(dir.FileSize-1)/boot.ClusterSize)
 	}
-
+	if dir.NoFatChain && dir.FileSize <= 0 {
+		limit = 1
+	}
+	for c := startCluster; int64(len(offsets)) < limit && c >= 2 && uint64(c) < uint64(boot.ClusterCount)+2 && !visited[c]; {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		visited[c] = true
+		off := boot.ClusterToByteOffset(c, partitionOffset)
+		if off < 0 {
+			break
+		}
+		prev := len(buf)
+		buf = append(buf, make([]byte, boot.ClusterSize)...)
+		n, err := s.reader.ReadAt(buf[prev:], off)
+		if err != nil && err != io.EOF {
+			return fmt.Errorf("读取目录簇失败 (cluster=%d): %w", c, err)
+		}
+		buf = buf[:prev+n]
+		offsets = append(offsets, off)
+		if int64(n) != boot.ClusterSize {
+			break
+		}
+		if dir.NoFatChain {
+			c++
+			continue
+		}
+		next, err := ReadFATEntry(s.reader, boot, partitionOffset, c)
+		if err != nil || next == FatEntryEOC || next == FatEntryBad {
+			break
+		}
+		c = next
+	}
+	if depth == 0 {
+		bitmap = s.allocationMap(ctx, boot, partitionOffset, buf)
+	}
 	pos := 0
-	// 连续空 entry 计数，超过 4 个直接停止（目录边界探测启发）
-	emptyStreak := 0
-	for pos < len(buf) {
+	for pos+32 <= len(buf) && buf[pos] != 0 {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -258,32 +281,12 @@ func (s *Scanner) walkDir(
 			consumed = 32 // 防死循环
 		}
 
-		// 检查是否是全零 entry
-		allZero := true
-		if pos+32 <= len(buf) {
-			for i := 0; i < 32; i++ {
-				if buf[pos+i] != 0 {
-					allZero = false
-					break
-				}
-			}
-		}
-		if allZero {
-			emptyStreak++
-			if emptyStreak > 4 {
-				break // 连续空条目 → 认为已到目录尾部
-			}
-			pos += 32
-			continue
-		}
-		emptyStreak = 0
-
 		if entry == nil {
 			pos += consumed
 			continue
 		}
 
-		entry.DirEntryOffset = startOffset + int64(pos)
+		entry.DirEntryOffset = offsets[int64(pos)/boot.ClusterSize] + int64(pos)%boot.ClusterSize
 
 		if entry.IsDirectory && !entry.IsDeleted {
 			// 递归进入子目录（跳过 "." / ".." —— exFAT 其实没这俩，但容错）
@@ -292,7 +295,7 @@ func (s *Scanner) walkDir(
 				if parentPath == "" {
 					subPath = entry.Name
 				}
-				_ = s.walkDir(ctx, boot, partitionOffset, entry.FirstCluster, subPath, depth+1, maxDepth, visited, onFound)
+				_ = s.walkDir(ctx, boot, partitionOffset, *entry, bitmap, subPath, depth+1, maxDepth, visited, onFound)
 			}
 		} else if !entry.IsDirectory {
 			// 普通文件（含已删除），交给上层
@@ -302,7 +305,7 @@ func (s *Scanner) walkDir(
 			}
 			if onFound != nil {
 				onFound(FoundFile{
-					Entry:        *entry,
+					Entry: *entry, Bitmap: bitmap,
 					FullPath:     fullPath,
 					PartitionOff: partitionOffset,
 				})
@@ -312,32 +315,4 @@ func (s *Scanner) walkDir(
 	}
 
 	return nil
-}
-
-// readDirFollowingFAT 顺着 FAT 链把整个目录数据拼起来。
-// 比 "连续读 N 簇" 的旧启发更准 — 能正确读跨 FAT 链的目录（目录极大 / 文件系统高度碎片化时
-// 的真实布局）。
-//
-// 返回 nil/error 时调用方应 fallback 到老启发。
-func (s *Scanner) readDirFollowingFAT(boot *BootSector, partitionOffset int64, firstCluster uint32, maxClusters int) ([]byte, error) {
-	chain, err := FollowFATChain(s.reader, boot, partitionOffset, firstCluster)
-	if err != nil || len(chain) == 0 {
-		return nil, err
-	}
-	if len(chain) > maxClusters {
-		chain = chain[:maxClusters]
-	}
-	total := int64(len(chain)) * boot.ClusterSize
-	out := make([]byte, total)
-	for i, c := range chain {
-		off := boot.ClusterToByteOffset(c, partitionOffset)
-		if off < 0 {
-			return nil, nil
-		}
-		n, rerr := s.reader.ReadAt(out[int64(i)*boot.ClusterSize:int64(i+1)*boot.ClusterSize], off)
-		if rerr != nil && n == 0 {
-			return nil, rerr
-		}
-	}
-	return out, nil
 }

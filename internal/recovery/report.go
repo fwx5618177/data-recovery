@@ -11,10 +11,32 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"data-recovery/internal/types"
 )
+
+// Shared by desktop and CLI exports. Keep formula protection on every field,
+// including names and paths recovered from untrusted media.
+func ImageCSVColumns() []string {
+	return []string{"image_status", "image_detail", "copy_method", "copy_path", "copy_sha256", "copy_bytes"}
+}
+
+func (im *ImageResult) CSVRow(row []string) []string {
+	if im == nil {
+		row = append(row, make([]string, len(ImageCSVColumns()))...)
+	} else {
+		row = append(row, im.Status, im.Detail, im.Method, im.CopyPath, im.CopySHA256, strconv.FormatInt(im.CopyBytes, 10))
+	}
+	for i, cell := range row {
+		text := strings.TrimSpace(cell)
+		if len(text) > 0 && strings.ContainsAny(text[:1], "=+-@") || len(cell) > 0 && strings.ContainsAny(cell[:1], "\t\r\n") {
+			row[i] = "'" + cell
+		}
+	}
+	return row
+}
 
 // ExportReportCSV 把一次恢复的每文件记录写成 CSV 文件，便于用户事后核对。
 // path 必须是用户可写的目录；真正的文件名由本函数决定，带时间戳避免覆盖。
@@ -52,7 +74,8 @@ func ExportReportCSV(records []*FileRecoveryRecord, dir string) (string, error) 
 	w := csv.NewWriter(f)
 
 	header := []string{"file_id", "file_name", "category", "size_bytes", "size_human",
-		"state", "output_path", "message", "duration_ms", "completed_at"}
+		"state", "output_path", "message", "duration_ms", "completed_at", "sha256"}
+	header = append(header, ImageCSVColumns()...)
 	if err := w.Write(header); err != nil {
 		return "", fmt.Errorf("写入 CSV 头失败: %w", err)
 	}
@@ -68,9 +91,9 @@ func ExportReportCSV(records []*FileRecoveryRecord, dir string) (string, error) 
 			r.OutputPath,
 			r.Message,
 			strconv.FormatInt(r.DurationMs, 10),
-			r.CompletedAt.Format(time.RFC3339),
+			r.CompletedAt.Format(time.RFC3339), r.SHA256,
 		}
-		if err := w.Write(row); err != nil {
+		if err := w.Write(r.Image.CSVRow(row)); err != nil {
 			return "", fmt.Errorf("写入 CSV 行失败: %w", err)
 		}
 	}
@@ -91,6 +114,7 @@ func ExportReportCSV(records []*FileRecoveryRecord, dir string) (string, error) 
 // 字段比 CSV 报告更全，面向机读消费（外部取证脚本 / 回归对比 / 批量重扫）。
 // 对齐 PhotoRec 的 photorec.log 与 R-Studio 的 recovery_report 的覆盖面。
 type ManifestEntry struct {
+	Image         *ImageResult      `json:"image,omitempty"`
 	FileID        string            `json:"fileId"`
 	FileName      string            `json:"fileName"`
 	Extension     string            `json:"extension"`
@@ -171,6 +195,7 @@ func exportManifest(records []*FileRecoveryRecord, files []*types.RecoveredFile,
 		}
 
 		entry := &ManifestEntry{
+			Image:       r.Image,
 			FileID:      r.FileID,
 			FileName:    r.FileName,
 			Category:    r.Category,

@@ -1,3 +1,4 @@
+import { previewImage } from './photo'
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, Shield } from 'lucide-react'
 import Workbench from './components/Workbench'
@@ -923,24 +924,22 @@ export default function App() {
     async (file: RecoveredFile) => {
       if (!file?.id || !wailsApp?.ReadFilePreview) return null
       const ext = (file.extension || '').toLowerCase()
-      const mimeMap: Record<string, string> = {
-        jpg: 'image/jpeg',
-        jpeg: 'image/jpeg',
-        png: 'image/png',
-        gif: 'image/gif',
-        bmp: 'image/bmp',
-        webp: 'image/webp',
-        tiff: 'image/tiff',
-        tif: 'image/tiff',
-        ico: 'image/x-icon',
-        heic: 'image/heic',
-        heif: 'image/heic',
-        avif: 'image/avif',
+      if (previewImage(file)) {
+        const thumb = await wailsApp.PreviewImage(file.id)
+        if (!thumb?.jpeg) return null
+        return {
+          url: `data:image/jpeg;base64,${thumb.jpeg}`,
+          note: thumb.method
+            ? '这是修复预览，原图有损坏，请核对画面。'
+            : thumb.embedded
+              ? '仅展示内嵌缩略图，原图尚未通过验证。'
+              : '按原图生成的预览，恢复后请核对画面。',
+        }
       }
-      const mime = mimeMap[ext] || 'application/octet-stream'
       const b64 = await wailsApp.ReadFilePreview(file.id, 2 * 1024 * 1024)
       if (!b64) return null
-      return `data:${mime};base64,${b64}`
+      const mime = ext === 'pdf' ? 'application/pdf' : 'application/octet-stream'
+      return { url: `data:${mime};base64,${b64}` }
     },
     [wailsApp],
   )

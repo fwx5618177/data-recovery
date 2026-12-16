@@ -35,9 +35,9 @@ jobs:
         env:
           DR_SURFACE_STRESS: '1'
         run: |
-          go test -count=1 -timeout=5m ./internal/surface... ./internal/imagefile ./internal/windowcapture ./internal/wish ./internal/cloudpublish ./internal/storageplan ./internal/targetrecovery ./internal/volumeload ./cmd/data-recovery-cli
+          go test -tags nodynamic -count=1 -timeout=5m ./internal/surface... ./internal/imagefile ./internal/windowcapture ./internal/wish ./internal/cloudpublish ./internal/storageplan ./internal/targetrecovery ./internal/volumeload ./cmd/data-recovery-cli
           cli="build/bin/data-recovery-cli$(go env GOEXE)"
-          go build -trimpath -o "$cli" ./cmd/data-recovery-cli
+          go build -tags nodynamic -trimpath -o "$cli" ./cmd/data-recovery-cli
           python scripts/verify-surface.py "$cli"
           python scripts/verify-wish.py "$cli"
           python scripts/verify-local.py "$cli"
@@ -62,7 +62,7 @@ jobs:
           ./scripts/test-windows-native.ps1 -Check Capture -Cli "$PWD/build/bin/data-recovery-cli.exe"
           New-Item -ItemType Directory -Path frontend/dist -Force | Out-Null
           if (-not (Test-Path frontend/dist/.gitkeep)) { New-Item -ItemType File -Path frontend/dist/.gitkeep | Out-Null }
-          go build -trimpath -ldflags="-H windowsgui" -o build/bin/capture-host.exe .
+          go build -tags nodynamic -trimpath -ldflags="-H windowsgui" -o build/bin/capture-host.exe .
           if ($LASTEXITCODE -ne 0) { throw "Desktop capture host build failed" }
           ./scripts/test-capture-disk-window.ps1 -Cli "$PWD/build/bin/capture-host.exe" -RequirePDF
 
@@ -244,7 +244,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Wails build
-        run: wails build -platform ${{ matrix.platform }}
+        run: wails build -tags nodynamic -platform ${{ matrix.platform }}
 
       - name: Verify desktop artifact
         shell: bash

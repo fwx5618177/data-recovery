@@ -102,12 +102,15 @@ func (d *partialDecoder) parseSOS() error {
 		return errPartialJPEG("SOS 太短")
 	}
 	ns := int(p[0])
-	if 1+ns*2+3 > len(p) {
+	if ns != d.componentCount || 1+ns*2+3 != len(p) || p[len(p)-3] != 0 || p[len(p)-2] != 63 || p[len(p)-1] != 0 {
 		return errPartialJPEG("SOS component table 截断")
 	}
 	for i := 0; i < ns; i++ {
 		cs := p[1+i*2]
 		tdta := p[2+i*2]
+		if int(cs) != i+1 || tdta>>4 > 3 || tdta&15 > 3 {
+			return errPartialJPEG("SOS 表索引无效")
+		}
 		if cs >= 1 && cs <= 3 {
 			c := d.components[cs]
 			c.hDCSel = tdta >> 4
@@ -172,6 +175,9 @@ func (d *partialDecoder) decodeBlock(br *bitReader, c component, dcPred *int32, 
 	if err != nil {
 		return err
 	}
+	if t > 11 {
+		return errPartialJPEG("DC 系数越界")
+	}
 	diff, err := br.recv(t)
 	if err != nil {
 		return err
@@ -204,6 +210,9 @@ func (d *partialDecoder) decodeBlock(br *bitReader, c component, dcPred *int32, 
 		k += int(r)
 		if k >= 64 {
 			return errPartialJPEG("AC zigzag 越界")
+		}
+		if s > 10 {
+			return errPartialJPEG("AC 系数越界")
 		}
 		v, err := br.recv(s)
 		if err != nil {

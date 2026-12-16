@@ -3,6 +3,7 @@ package fat
 import (
 	"encoding/binary"
 	"fmt"
+	"io"
 
 	"data-recovery/internal/disk"
 )
@@ -21,25 +22,48 @@ func ReadFATEntry(
 	partitionOffset int64,
 	cluster uint32,
 ) (uint32, error) {
-	if cluster < 2 {
+	if bs == nil || cluster < 2 || uint64(cluster) >= uint64(bs.ClusterCount)+2 {
 		return 0, fmt.Errorf("cluster %d 无效（保留）", cluster)
 	}
 
 	fatStart := partitionOffset + int64(bs.FirstFATSector)*int64(bs.BytesPerSector)
 
+	if bs.FATSize > 0 {
+		var end int64
+		switch bs.FSType {
+		case TypeFAT12:
+			end = int64(cluster)*3/2 + 2
+		case TypeFAT16:
+			end = (int64(cluster) + 1) * 2
+		case TypeFAT32:
+			end = (int64(cluster) + 1) * 4
+		}
+		if end > int64(bs.FATSize)*int64(bs.BytesPerSector) {
+			return 0, fmt.Errorf("簇 %d 的条目超出 FAT 表", cluster)
+		}
+	}
 	switch bs.FSType {
 	case TypeFAT32:
 		buf := make([]byte, 4)
-		_, err := reader.ReadAt(buf, fatStart+int64(cluster)*4)
+		n, err := reader.ReadAt(buf, fatStart+int64(cluster)*4)
+		if n != len(buf) {
+			return 0, io.ErrUnexpectedEOF
+		}
 		if err != nil {
 			return 0, err
 		}
 		raw := binary.LittleEndian.Uint32(buf) & 0x0FFFFFFF // 低 28 位
+		if raw >= 0x0ffffff8 {
+			return FatEntryEOC, nil
+		}
 		return raw, nil
 
 	case TypeFAT16:
 		buf := make([]byte, 2)
-		_, err := reader.ReadAt(buf, fatStart+int64(cluster)*2)
+		n, err := reader.ReadAt(buf, fatStart+int64(cluster)*2)
+		if n != len(buf) {
+			return 0, io.ErrUnexpectedEOF
+		}
 		if err != nil {
 			return 0, err
 		}
@@ -57,7 +81,10 @@ func ReadFATEntry(
 		// 1.5 字节每条目：byte offset = cluster * 3 / 2
 		off := int64(cluster) * 3 / 2
 		buf := make([]byte, 2)
-		_, err := reader.ReadAt(buf, fatStart+off)
+		n, err := reader.ReadAt(buf, fatStart+off)
+		if n != len(buf) {
+			return 0, io.ErrUnexpectedEOF
+		}
 		if err != nil {
 			return 0, err
 		}
@@ -138,40 +165,74 @@ func FileClusterList(
 	partitionOffset int64,
 	entry *DirEntry,
 ) ([]uint32, error) {
-	if entry == nil || entry.FirstCluster < 2 {
-		return nil, fmt.Errorf("firstCluster 无效: %d", entry.FirstCluster)
-	}
-	if entry.FileSize <= 0 {
-		return nil, fmt.Errorf("FileSize=0 的文件无法恢复")
-	}
-	needed := (entry.FileSize + int64(bs.ClusterSize) - 1) / int64(bs.ClusterSize)
+	chain, _, err := PlanClusters(reader, bs, partitionOffset, entry)
+	return chain, err
+}
 
-	// 已删除文件的 FAT 链基本会被清零 —— 这是 FAT 家族比 exFAT 更残酷的地方，
-	// 因为 FAT 对"删除"动作比 exFAT 更彻底（把 FAT 条目链路整个清 0）。
-	// 策略：先尝试走 FAT 链；如果第一步就拿到 0（free），退化成"连续假设"：
-	// 按 firstCluster 往后数 needed 个 cluster，赌文件是连续写入。
-	//
-	// 这与 R-Studio / DMDE 的启发相似：对已删 FAT 文件，连续恢复 + 签名验证是主力路径。
-	chain, err := FollowFATChain(reader, bs, partitionOffset, entry.FirstCluster)
-	if err != nil && len(chain) == 0 {
-		// 完全走不下去，退化成连续假设
-		chain = []uint32{entry.FirstCluster}
+// PlanClusters returns an inferred extent only if every cluster of a deleted
+// file is marked free. An allocated prefix, loop, bad cluster or short read
+// must never be extended with unrelated bytes.
+func PlanClusters(reader disk.DiskReader, bs *BootSector, base int64, entry *DirEntry) ([]uint32, bool, error) {
+	if bs == nil || entry == nil || entry.FileSize <= 0 || bs.ClusterSize == 0 || entry.FirstCluster < 2 {
+		return nil, false, fmt.Errorf("无效的 FAT 文件范围")
 	}
-	if int64(len(chain)) < needed {
-		// 链太短：补齐连续 cluster（典型"已删"情况）
-		for i := int64(len(chain)); i < needed; i++ {
-			c := entry.FirstCluster + uint32(i)
-			if uint64(c) >= uint64(bs.ClusterCount)+2 {
-				break
-			}
-			chain = append(chain, c)
+	n := 1 + (entry.FileSize-1)/int64(bs.ClusterSize)
+	if n > int64(bs.ClusterCount) || n > 8_000_000 {
+		return nil, false, fmt.Errorf("文件簇数超限")
+	}
+	first, err := ReadFATEntry(reader, bs, base, entry.FirstCluster)
+	if err != nil {
+		return nil, false, err
+	}
+	if first != 0 {
+		chain, err := FollowFATChain(reader, bs, base, entry.FirstCluster)
+		if err != nil {
+			return nil, false, err
 		}
+		if int64(len(chain)) < n {
+			return nil, false, fmt.Errorf("FAT 链过短，未读取链外数据")
+		}
+		return chain[:n], false, nil
 	}
-	if int64(len(chain)) > needed {
-		chain = chain[:needed]
+	if !entry.IsDeleted || int64(entry.FirstCluster)+n > int64(bs.ClusterCount)+2 {
+		return nil, false, fmt.Errorf("FAT 链缺失或范围越界")
 	}
-	if len(chain) == 0 {
-		return nil, fmt.Errorf("构造 cluster 列表失败")
+	clusters := make([]uint32, n)
+	cache := &fatWindow{DiskReader: reader, start: -1, buf: make([]byte, 64<<10)}
+	for i := range clusters {
+		c := entry.FirstCluster + uint32(i)
+		val, err := ReadFATEntry(cache, bs, base, c)
+		if err != nil {
+			return nil, false, err
+		}
+		if val != 0 {
+			return nil, false, fmt.Errorf("簇 %d 已分配或损坏，停止推断已删除文件", c)
+		}
+		clusters[i] = c
 	}
-	return chain, nil
+	return clusters, n > 1, nil
+}
+
+// Coalesce consecutive FAT lookups on USB media, including FAT12 entries
+// that straddle a window. An incomplete lookup still fails closed.
+type fatWindow struct {
+	disk.DiskReader
+	start int64
+	buf   []byte
+	n     int
+}
+
+func (w *fatWindow) ReadAt(p []byte, off int64) (int, error) {
+	if w.start < 0 || off < w.start || off-w.start > int64(w.n-len(p)) {
+		w.start = off
+		n, err := w.DiskReader.ReadAt(w.buf, off)
+		if err != nil && err != io.EOF {
+			return 0, err
+		}
+		w.n = n
+	}
+	if w.n < len(p) {
+		return 0, io.ErrUnexpectedEOF
+	}
+	return copy(p, w.buf[off-w.start:]), nil
 }

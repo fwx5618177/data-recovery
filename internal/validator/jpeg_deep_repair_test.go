@@ -47,12 +47,26 @@ func TestInjectStandardDHT_RecoversBaselineJPEG(t *testing.T) {
 	if !HasDHT(patched) {
 		t.Errorf("修复后应被检测为含 DHT")
 	}
-	// 注：Go std encoder 用 *优化过* 的 Huffman 表写 entropy；用我们的 Annex K 标准表
-	// 解码会得到"语法合法但内容乱码"——这是真实的 trade-off，不是 bug。
-	// 真实"baseline JPEG"（手机相机、screenshot、Photoshop "Save for Web"）大多用
-	// 标准表，注入后能成功 Decode 出原图。
-	_ = jpeg.Decode // 引用避免 unused 警告
-	_ = bytes.NewReader
+	// Go 的 JPEG 编码器使用 Annex K 示例表。比较所有像素以发现静默损坏。
+	want, err := jpeg.Decode(bytes.NewReader(valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := jpeg.Decode(bytes.NewReader(patched))
+	if err != nil {
+		t.Fatalf("补回 DHT 后无法解码: %v", err)
+	}
+	if got.Bounds() != want.Bounds() {
+		t.Fatal("图像尺寸改变")
+	}
+	bounds := want.Bounds()
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			if got.At(x, y) != want.At(x, y) {
+				t.Fatalf("像素 (%d, %d) 不匹配", x, y)
+			}
+		}
+	}
 }
 
 func TestInjectStandardDHT_RefusesWhenAlreadyHasDHT(t *testing.T) {

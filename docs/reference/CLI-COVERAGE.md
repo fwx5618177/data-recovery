@@ -78,7 +78,8 @@ data-recovery-cli local backup-plan --source /data/recovered --output /mnt/backu
 |---|---|---|
 | scan | StartScan StartScanWithOptions StopScan GetBadSectors | Ctrl+C 取消，报告附诊断计数和坏区 |
 | files report | GetScanResults | 离线分页查看 |
-| files preview | ReadFilePreview | 按来源和 ID 限量预览 |
+| files preview | ReadFilePreview PreviewImage | 按来源和 ID 限量预览，支持生成缩略图 |
+| local photo-repair | RepairImage | 验证已导出的图片并另存可解码的修复副本 |
 | files session | LoadLastSession RestoreLastSession | 显式选择断点，供 CLI 查看和预览，不更改桌面内存 |
 | scan-resume | ResumeLastScan | 新输出和检查点目录，沿用已有进度 |
 | 本机管理 | DiscardSession | 删除桌面上次会话 |

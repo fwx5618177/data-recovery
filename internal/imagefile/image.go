@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
@@ -90,6 +89,12 @@ func Walk(ctx context.Context, dir string, strict bool, visit func(path string) 
 // Snapshot through a no-follow, non-blocking handle. Consumers receive only
 // these verified bytes; no decoder or subprocess reopens the original path.
 func Read(ctx context.Context, path string) ([]byte, error) {
+	return readSnapshot(ctx, path, MaxBytes)
+}
+func ReadPhoto(ctx context.Context, path string) ([]byte, error) {
+	return readSnapshot(ctx, path, MaxPhotoBytes)
+}
+func readSnapshot(ctx context.Context, path string, limit int64) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -100,8 +105,8 @@ func Read(ctx context.Context, path string) ([]byte, error) {
 	if err != nil || !before.Mode().IsRegular() {
 		return nil, errUnsafe
 	}
-	if before.Size() <= 0 || before.Size() > MaxBytes {
-		return nil, errors.New("图片为空或超过 32 MiB")
+	if before.Size() <= 0 || before.Size() > limit {
+		return nil, fmt.Errorf("图片为空或超过 %d MiB", limit>>20)
 	}
 	f, err := safefile.OpenNoFollow(path)
 	if err != nil {

@@ -1113,7 +1113,7 @@ func (e *Engine) classifyFTYP(reader disk.DiskReader, offset int64) (string, typ
 	// Brand 4 字节按 ASCII 比较即可；部分规范要求末位空格
 	switch string(brand) {
 	// HEIC / HEIF：iPhone 自 iOS 11 起默认，Android 近几年也在用
-	case "heic", "heix", "heim", "heis", "hevc", "hevx":
+	case "heic", "heix", "heim", "heis", "hevc", "hevx", "hevm", "hevs":
 		return "heic", types.CategoryImage
 	case "mif1", "msf1", "mif2":
 		return "heif", types.CategoryImage

@@ -30,3 +30,4 @@ scripts/verify-filesystems.py
 deploy/update-control/dr-update-control.service
 deploy/update-control/nginx.conf
 deploy/update-control/smoke.py
+frontend/public/IMAGE-CODECS.txt

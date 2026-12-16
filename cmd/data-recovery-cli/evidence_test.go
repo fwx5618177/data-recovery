@@ -32,6 +32,13 @@ func TestEvidenceCommandsRequireUnchangedOutputsAndScope(t *testing.T) {
 		}
 		return path
 	}
+	copyPath := filepath.Join(dir, "restored.repaired.jpg")
+	copyBytes := []byte("copy")
+	if err := os.WriteFile(copyPath, copyBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	rec.Image = &recovery.ImageResult{Status: "repaired", CopyPath: copyPath, CopyBytes: int64(len(copyBytes)), CopySHA256: fmt.Sprintf("%x", sha256.Sum256(copyBytes))}
+	rec.State = recovery.RecoveryStatePartial
 	path := manifest()
 	built, err := evidenceCommand("evidence", []string{path})
 	if err != nil {
@@ -41,6 +48,18 @@ func TestEvidenceCommandsRequireUnchangedOutputsAndScope(t *testing.T) {
 	checked, err := evidenceCommand("evidence-verify", []string{out})
 	if err != nil || checked.(map[string]any)["signatureVerified"] != true {
 		t.Fatal(checked, err)
+	}
+	if err := os.WriteFile(copyPath, []byte("fake"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := evidenceCommand("evidence-verify", []string{out}); err == nil {
+		t.Fatal("accepted altered image derivative")
+	}
+	if _, err := evidenceCommand("evidence", []string{path}); err == nil {
+		t.Fatal("signed altered image derivative")
+	}
+	if err := os.WriteFile(copyPath, copyBytes, 0600); err != nil {
+		t.Fatal(err)
 	}
 	rec.OutputPath = filepath.Join(t.TempDir(), "external")
 	if err := os.WriteFile(rec.OutputPath, buf, 0600); err != nil {

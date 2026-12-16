@@ -1,62 +1,33 @@
 package carver
 
-// PNG chunk stitcher —— 对被碎片化的 PNG 尝试"按 chunk 重组"。
-//
-// PNG 文件结构（RFC 2083）:
-//   signature (8 bytes: 89 50 4E 47 0D 0A 1A 0A)
-//   chunk {length:4 BE, type:4 ASCII, data:length, crc32:4}
-//   ... repeat ...
-//   IEND chunk (terminator)
-//
-// 每个 chunk 有**独立 CRC32**（覆盖 type + data），这让"拼接正确性"可被数学验证 ——
-// 随机拼错两个片段 CRC 匹配概率 1/2^32 ≈ 0.
-//
-// 碎片化场景：
-//   文件系统把 PNG 的 data run 拆成多段不连续的 disk extent，标准 carver 从 IHDR
-//   往后顺序读会在断点处读到垃圾字节（其他文件内容或空闲区）。
-//
-// 重组策略：
-//   1. 从 IHDR（必为第一个 chunk）开始解析 chunk 链
-//   2. 每读一个 chunk header，用其 length 预计算下一个 chunk 的 CRC offset
-//   3. 验算 CRC：匹配 → 合法 chunk，继续；不匹配 → 断点
-//   4. 断点后在"后续合理范围"（默认 64MB）里扫所有 PNG chunk type magic：
-//      IDAT / PLTE / tRNS / zTXt / tEXt / iTXt / pHYs / IEND
-//   5. 对每个候选位置倒推其 chunk header，验 CRC → 确认是合法 chunk 中段
-//   6. 把断点前的"已验证"和断点后的"匹配上的"拼起来，继续第 3 步
-//   7. 命中 IEND 结束；CRC 全通过 = 高置信度重组
-//
-// 覆盖范围：
-//   ✅ 单次断点 + 合理 scatter（常见文件系统碎片）
-//   ✅ 全部 critical chunk（IHDR/PLTE/IDAT/IEND）按 CRC 验证
-//   ❌ 每 IDAT 内部的 zlib stream 的碎片化（需要 zlib decompress 验证，可能后续版本）
-//   ❌ 超过 MaxSearchWindow 的极端分散（工作目录外）
-
+// Verify each chunk independently. A CRC says nothing about which image
+// a valid chunk came from. Require decoding and keep the result separate.
 import (
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
-
-	"data-recovery/internal/disk"
+	"io"
 )
+
+const maxImageGaps = 8
 
 // PNGStitchResult 重组输出
 type PNGStitchResult struct {
-	Data          []byte  // 重组后的 PNG 字节流（含 signature + all chunks + IEND）
-	CRCsVerified  int     // 通过 CRC 校验的 chunk 数
-	FragmentsHit  int     // 经历多少次断点跳转（0 = 完整连续）
-	ConfidenceHex float32 // 0..1
-	Notes         string
+	Data         []byte // 重组后的 PNG 字节流（含 signature + all chunks + IEND）
+	CRCsVerified int    // 通过 CRC 校验的 chunk 数
+	FragmentsHit int    // 经历多少次断点跳转（0 = 完整连续）
+	Notes        string
 }
 
 // PNGStitcher 配置 + reader
 type PNGStitcher struct {
-	Reader          disk.DiskReader
+	Reader          io.ReaderAt
 	MaxSearchWindow int64 // 断点后搜索的最大窗口（字节），默认 64MB
 	MaxOutputBytes  int64 // 重组 PNG 最大大小（防意外爆内存），默认 64MB
 }
 
 // NewPNGStitcher 默认配置的 stitcher
-func NewPNGStitcher(r disk.DiskReader) *PNGStitcher {
+func NewPNGStitcher(r io.ReaderAt) *PNGStitcher {
 	return &PNGStitcher{
 		Reader:          r,
 		MaxSearchWindow: 64 * 1024 * 1024,
@@ -78,6 +49,9 @@ var pngValidTypes = map[string]bool{
 
 // Stitch 从 pngStart 开始尝试重组 PNG。pngStart 必须是 PNG signature 的字节位置。
 func (s *PNGStitcher) Stitch(pngStart int64) (*PNGStitchResult, error) {
+	if s.Reader == nil || pngStart < 0 || s.MaxSearchWindow < 0 || s.MaxSearchWindow > 64<<20 || s.MaxOutputBytes < 8 || s.MaxOutputBytes > 64<<20 {
+		return nil, fmt.Errorf("PNG 重组参数越界")
+	}
 	// 验签名
 	sig := make([]byte, 8)
 	n, err := s.Reader.ReadAt(sig, pngStart)
@@ -90,7 +64,7 @@ func (s *PNGStitcher) Stitch(pngStart int64) (*PNGStitchResult, error) {
 		}
 	}
 
-	out := make([]byte, 0, 1024*1024)
+	out := make([]byte, 0, min(1<<20, s.MaxOutputBytes))
 	out = append(out, pngSignature...)
 
 	pos := pngStart + 8 // 下一个 chunk header 起点
@@ -98,7 +72,7 @@ func (s *PNGStitcher) Stitch(pngStart int64) (*PNGStitchResult, error) {
 
 	// 主循环：读 chunk → 验 CRC → 追加 → 继续
 	for {
-		if int64(len(out)) > s.MaxOutputBytes {
+		if int64(len(out))+12 > s.MaxOutputBytes || result.CRCsVerified >= 65536 {
 			return nil, fmt.Errorf("PNG 重组超过 %d 字节上限", s.MaxOutputBytes)
 		}
 
@@ -111,11 +85,14 @@ func (s *PNGStitcher) Stitch(pngStart int64) (*PNGStitchResult, error) {
 		ctype := string(header[4:8])
 
 		// 先验 type 合法性 —— 命中断点
-		if !pngValidTypes[ctype] {
-			if s.MaxSearchWindow <= 0 {
+		if ctype == "IHDR" && result.CRCsVerified > 0 {
+			return nil, fmt.Errorf("遇到另一张 PNG")
+		}
+		if !pngChunkName(header[4:]) || int64(length)+12+int64(len(out)) > s.MaxOutputBytes {
+			if s.MaxSearchWindow <= 0 || result.FragmentsHit >= maxImageGaps || result.CRCsVerified == 0 {
 				return nil, fmt.Errorf("chunk type %q 不合法 @%d（断点）", ctype, pos)
 			}
-			nextPos, nextHeader, nextLen, nextType, found := s.searchNextChunk(pos, s.MaxSearchWindow)
+			nextPos, nextHeader, nextLen, nextType, found := s.searchNextChunk(pos, s.MaxSearchWindow-(pos-pngStart-int64(len(out))))
 			if !found {
 				return nil, fmt.Errorf("断点后 %d 字节内未找到合法 chunk", s.MaxSearchWindow)
 			}
@@ -127,7 +104,7 @@ func (s *PNGStitcher) Stitch(pngStart int64) (*PNGStitchResult, error) {
 		}
 
 		// length 上限防御（单 chunk 最大 2^31 按规范；> 128MB 现实中几乎不可能）
-		if length > 128*1024*1024 {
+		if int64(length)+12+int64(len(out)) > s.MaxOutputBytes {
 			return nil, fmt.Errorf("chunk %s length %d 异常大", ctype, length)
 		}
 
@@ -147,10 +124,10 @@ func (s *PNGStitcher) Stitch(pngStart int64) (*PNGStitchResult, error) {
 		calc.Write(data)
 		if calc.Sum32() != storedCRC {
 			// 尝试在合理窗口内搜索下一个合法 chunk（chunk data 的一部分也被打断了）
-			if s.MaxSearchWindow <= 0 {
+			if s.MaxSearchWindow <= 0 || result.FragmentsHit >= maxImageGaps || result.CRCsVerified == 0 {
 				return nil, fmt.Errorf("chunk %s CRC 不匹配 @%d", ctype, pos)
 			}
-			nextPos, _, _, _, found := s.searchNextChunk(pos+8, s.MaxSearchWindow)
+			nextPos, _, _, _, found := s.searchNextChunk(pos+8, s.MaxSearchWindow-(pos-pngStart-int64(len(out)))-8)
 			if !found {
 				return nil, fmt.Errorf("CRC 失败后搜不到下一个合法 chunk")
 			}
@@ -172,10 +149,8 @@ func (s *PNGStitcher) Stitch(pngStart int64) (*PNGStitchResult, error) {
 
 	result.Data = out
 	if result.FragmentsHit == 0 {
-		result.ConfidenceHex = 1.0
 		result.Notes = "连续无碎片，所有 CRC 通过"
 	} else {
-		result.ConfidenceHex = 0.9 // 即使有跳转，CRC 全过已是高置信
 		result.Notes = fmt.Sprintf("经历 %d 次 chunk 跳转，所有 %d 个 chunk CRC 通过", result.FragmentsHit, result.CRCsVerified)
 	}
 	return result, nil
@@ -188,27 +163,38 @@ func (s *PNGStitcher) searchNextChunk(start, window int64) (int64, []byte, uint3
 	if window > s.MaxSearchWindow {
 		window = s.MaxSearchWindow
 	}
-	// 以 512 字节步长扫（PNG chunk 没强制对齐，但文件系统 block 多数 512/4K；
+	// 以 64 KiB 步长扫（PNG chunk 没强制对齐，但文件系统 block 多数 512/4K；
 	// 更细步长代价过高）
-	const step int64 = 512
+	const step int64 = 64 << 10
+	budget := s.MaxOutputBytes
 	buf := make([]byte, step+8)
 	for probe := start; probe < start+window; probe += step {
-		n, _ := s.Reader.ReadAt(buf, probe)
-		if n < 8 {
-			continue
+		n, err := s.Reader.ReadAt(buf[:min(step+7, start+window-probe)], probe)
+		if n < 8 || err != nil && err != io.EOF {
+			break
 		}
-		// 在这 512+8 字节里逐字节找候选 type
+		// 在当前缓冲区里逐字节找候选 type
 		for i := 0; i+8 <= n; i++ {
+			if buf[i+4] < 'A' || buf[i+4] > 'z' {
+				continue
+			}
 			ctype := string(buf[i+4 : i+8])
+			if ctype == "IHDR" {
+				return 0, nil, 0, "", false
+			}
 			if !pngValidTypes[ctype] {
 				continue
 			}
 			length := binary.BigEndian.Uint32(buf[i : i+4])
-			if length > 128*1024*1024 {
+			if int64(length)+12 > s.MaxOutputBytes {
 				continue
 			}
 			// 读该 chunk 的 data + crc 验证 CRC
 			candidatePos := probe + int64(i)
+			if int64(length)+4 > budget {
+				return 0, nil, 0, "", false
+			}
+			budget -= int64(length) + 4
 			body := make([]byte, int(length)+4)
 			m, _ := s.Reader.ReadAt(body, candidatePos+8)
 			if m < int(length)+4 {

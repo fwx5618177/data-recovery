@@ -22,7 +22,7 @@ import (
 const filesUsage = `
   files report --report FILE [--offset N] [--limit N]
   files session --checkpoint DIR [--offset N] [--limit N]
-  files preview (--report FILE | --checkpoint DIR) --source SOURCE --id ID [--max-bytes N]
+  files preview (--report FILE | --checkpoint DIR) --source SOURCE --id ID [--max-bytes N | --thumbnail]
   files timeline --report FILE --output NEW_FILE [--format json|mactime]
   files dfxml --report FILE --output NEW_FILE
   files recovery-report --manifest FILE [--offset N] [--limit N] [--report FILE --output NEW_CSV]
@@ -71,6 +71,7 @@ func runFiles(ctx context.Context, args []string) (any, error) {
 		values = "checkpoint offset limit"
 	case "preview":
 		values = "source report checkpoint id max-bytes"
+		switches = "thumbnail"
 	case "timeline":
 		values = "report output format"
 	case "dfxml":
@@ -167,6 +168,20 @@ func readFilePrefix(ctx context.Context, p map[string]string, s *session.Snapsho
 	defer engine.Shutdown()
 	if err = engine.RestoreSelection(ctx, s); err != nil {
 		return nil, err
+	}
+	if p["thumbnail"] != "" {
+		if p["max-bytes"] != "" {
+			return nil, errors.New("缩略图与原始字节预览不能同时指定")
+		}
+		thumb, err := engine.PreviewImage(selected.ID)
+		if err != nil {
+			return nil, err
+		}
+		if thumb.Method != "" {
+			out["method"] = thumb.Method
+		}
+		out["id"], out["mime"], out["base64"], out["embedded"] = selected.ID, "image/jpeg", base64.StdEncoding.EncodeToString(thumb.JPEG), thumb.Embedded
+		return out, ctx.Err()
 	}
 	b, err := engine.ReadFilePreview(selected.ID, limit)
 	if err != nil {

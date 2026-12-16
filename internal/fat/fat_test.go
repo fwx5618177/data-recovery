@@ -210,3 +210,30 @@ func TestParseDirEntries_DeletedFile(t *testing.T) {
 		t.Errorf("FirstCluster 错: %d", entries[0].FirstCluster)
 	}
 }
+
+func TestRefuseUnprovenClusterChains(t *testing.T) {
+	img := make([]byte, 2048)
+	copy(img, buildFAT16Boot())
+	r := testutil.NewMemReader(img)
+	boot, err := ParseBootSector(r, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := DirEntry{FirstCluster: 2, FileSize: 1024, IsDeleted: true}
+	if c, inferred, err := PlanClusters(r, boot, 0, &entry); err != nil || !inferred || len(c) != 2 {
+		t.Fatal(c, inferred, err)
+	}
+	for _, tc := range []struct {
+		first, next uint16
+		del         bool
+	}{
+		{0, 0, false}, {0, 0xffff, true}, {0xfff7, 0, true}, {0xffff, 0, true}, {3, 2, true}, {2, 0, true},
+	} {
+		entry.IsDeleted = tc.del
+		binary.LittleEndian.PutUint16(img[516:], tc.first)
+		binary.LittleEndian.PutUint16(img[518:], tc.next)
+		if c, err := FileClusterList(testutil.NewMemReader(img), boot, 0, &entry); err == nil {
+			t.Fatalf("accepted %+v: %v", tc, c)
+		}
+	}
+}

@@ -1,3 +1,4 @@
+import type { FilePreview } from '../photo'
 import type { ScanProgress } from '../types/wails'
 import React, { useEffect, useMemo, useState } from 'react'
 import FileTable from './FileTable'
@@ -57,7 +58,7 @@ interface WorkbenchProps {
   onStartRecovery: (fileIds: string[], opts?: any) => void
   onSelectOutputDir: () => void
   onBackToWelcome: () => void
-  onRequestPreview?: (file: any) => Promise<string | null>
+  onRequestPreview?: (file: any) => Promise<FilePreview | null>
 }
 
 export default function Workbench({

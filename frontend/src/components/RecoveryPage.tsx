@@ -1,5 +1,6 @@
+import { imageLabel } from '../photo'
 import type { RecoveryTask, FileRecoveryRecord, RecoveryProgress } from '../types/wails'
-import React, { useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   IconAlertTriangle,
   IconArrowLeft,
@@ -78,7 +79,7 @@ export default function RecoveryPage({
       else if (r.state === 'failed') c.failed++
       else if (r.state === 'skipped') c.skipped++
     })
-    // 高可靠 = success 总数 - 走 low confidence 的数量
+    // 已写入 = success 总数 - 走 low confidence 的数量
     c.highConfidence = c.success - c.lowConfidence
     return c
   }, [records])
@@ -219,7 +220,7 @@ export default function RecoveryPage({
                 ? '文件已保留，报告未完整生成'
                 : '恢复失败'
               : hasFailures
-                ? '恢复完成（有失败项）'
+                ? '恢复完成（有待核对项）'
                 : '恢复完成'}
         </div>
         <div className="page__subtitle">
@@ -232,31 +233,31 @@ export default function RecoveryPage({
         <div className="report-summary">
           <div className="stat-card stat-card--success">
             <div className="stat-card__label">
-              <IconCheck size={14} /> 高可靠
+              <IconCheck size={14} /> 已写入
             </div>
             <div className="stat-card__value">{counts.highConfidence.toLocaleString()}</div>
             <div className="stat-card__hint">已成功写入，请抽查文件内容</div>
           </div>
           <div className={`stat-card ${counts.lowConfidence > 0 ? 'stat-card--warning' : ''}`}>
             <div className="stat-card__label">
-              <IconAlertTriangle size={14} /> 低可靠
+              <IconAlertTriangle size={14} /> 低置信度
             </div>
             <div className="stat-card__value">{counts.lowConfidence.toLocaleString()}</div>
             <div className="stat-card__hint">已归到 _low_confidence/，可能打不开</div>
           </div>
           <div className={`stat-card ${counts.partial > 0 ? 'stat-card--warning' : ''}`}>
             <div className="stat-card__label">
-              <IconAlertTriangle size={14} /> 部分恢复
+              <IconAlertTriangle size={14} /> 需核对
             </div>
             <div className="stat-card__value">{counts.partial.toLocaleString()}</div>
-            <div className="stat-card__hint">大小不完整</div>
+            <div className="stat-card__hint">包含损坏、未验证及另存的修复副本</div>
           </div>
           <div className={`stat-card ${counts.skipped > 0 ? 'stat-card--muted' : ''}`}>
             <div className="stat-card__label">
               <IconX size={14} /> 已拒绝
             </div>
             <div className="stat-card__value">{counts.skipped.toLocaleString()}</div>
-            <div className="stat-card__hint">validator 判废，未写盘</div>
+            <div className="stat-card__hint">未通过验证或重复，未另存</div>
           </div>
           <div className={`stat-card ${counts.failed > 0 ? 'stat-card--danger' : ''}`}>
             <div className="stat-card__label">
@@ -272,11 +273,10 @@ export default function RecoveryPage({
             <IconAlertTriangle size={18} className="banner__icon" />
             <div className="banner__content">
               <div className="banner__title">
-                有 {(counts.failed + counts.partial + counts.skipped).toLocaleString()}{' '}
-                个文件没能恢复成功
+                有 {(counts.failed + counts.partial + counts.skipped).toLocaleString()} 个文件需核对
               </div>
               <div className="banner__text">
-                常见原因：源盘扇区已被覆写、文件碎片跨越已用簇、权限不足。
+                请查看每项的验证结果。修复版和缩略图单独保存，不能证明原图完整。
                 你可以只重试失败的文件，或者导出 CSV 报告后人工核对。
               </div>
             </div>
@@ -322,7 +322,7 @@ export default function RecoveryPage({
                     { v: 'all', label: `全部 (${records.length})` },
                     { v: 'success', label: `成功 (${counts.success})` },
                     ...(counts.partial > 0
-                      ? [{ v: 'partial', label: `部分恢复 (${counts.partial})` }]
+                      ? [{ v: 'partial', label: `需核对 (${counts.partial})` }]
                       : []),
                     { v: 'failed', label: `未成功 (${counts.failed + counts.skipped})` },
                   ].map((opt) => (
@@ -354,7 +354,19 @@ export default function RecoveryPage({
                   {filteredRecords.map((r) => (
                     <tr key={r.fileId}>
                       <td>
-                        <StateBadge state={r.state} message={r.message} />
+                        {r.image ? (
+                          <span
+                            className={
+                              r.state === 'success'
+                                ? 'badge badge--success'
+                                : 'badge badge--warning'
+                            }
+                          >
+                            {imageLabel(r)}
+                          </span>
+                        ) : (
+                          <StateBadge state={r.state} message={r.message} />
+                        )}
                       </td>
                       <td className="file-name" title={r.fileName} style={{ maxWidth: 260 }}>
                         {r.fileName}
@@ -367,7 +379,11 @@ export default function RecoveryPage({
                         style={{ fontSize: 11.5 }}
                         title={r.state === 'success' ? r.outputPath : r.message}
                       >
-                        {r.state === 'success' ? r.outputPath : r.message || '无错误消息'}
+                        {r.outputPath && <div>{r.outputPath}</div>}
+                        {r.image?.copyPath && <div>副本 · {r.image.copyPath}</div>}
+                        {(r.message || r.image?.detail) && (
+                          <div>{r.message || r.image?.detail}</div>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -381,23 +397,6 @@ export default function RecoveryPage({
   )
 }
 
-// extractPartialPct 从 backend 写的 message 里抽"X%"恢复率。
-//
-// 格式来自 internal/recovery/engine.go 的 jpegRepair 路径：
-//   "[JPEG 部分恢复 31% via partial-decode] 部分恢复：5/16 MCUs (31%)，损坏点 @byte offset 725"
-//
-// 抽到 "31%" 显示在 badge 里 → 用户一眼看到"这个文件救回了多少"。
-// 抽不到 → 退化到只显示"部分"。
-function extractPartialPct(message: unknown): number | null {
-  if (typeof message !== 'string') return null
-  if (!message) return null
-  const m = message.match(/部分恢复\s+(\d+)%/) || message.match(/(\d+)%/)
-  if (!m) return null
-  const pct = parseInt(m[1], 10)
-  if (isNaN(pct) || pct < 0 || pct > 100) return null
-  return pct
-}
-
 function StateBadge({ state, message }: { state: string; message?: string }) {
   switch (state) {
     case 'success':
@@ -406,22 +405,12 @@ function StateBadge({ state, message }: { state: string; message?: string }) {
           <IconCheckCircle size={12} /> 成功
         </span>
       )
-    case 'partial': {
-      const pct = extractPartialPct(message)
-      // 颜色随恢复率渐变：>70% 偏黄绿，30-70% 标准 warning，<30% 偏红
-      let style: React.CSSProperties | undefined = undefined
-      if (pct !== null) {
-        if (pct >= 70) style = { background: '#fef3c7', color: '#854d0e', borderColor: '#fde68a' }
-        else if (pct < 30)
-          style = { background: '#fee2e2', color: '#991b1b', borderColor: '#fecaca' }
-      }
+    case 'partial':
       return (
-        <span className="badge badge--warning" style={style} title={message || '部分恢复'}>
-          <IconAlertTriangle size={12} />
-          {pct !== null ? ` 部分 ${pct}%` : ' 部分'}
+        <span className="badge badge--warning" title={message || '需核对'}>
+          <IconAlertTriangle size={12} /> 需核对
         </span>
       )
-    }
     case 'skipped':
       return (
         <span className="badge">

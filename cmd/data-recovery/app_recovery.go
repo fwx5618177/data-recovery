@@ -71,6 +71,9 @@ func (a *App) runForensicsPostProcess(outputDir string, result *recovery.Recover
 				return "", fmt.Errorf("恢复记录缺少文件路径 %s", r.FileID)
 			}
 			files = append(files, forensics.CustodyFile{Path: r.OutputPath, SHA256: r.SHA256})
+			if im := r.Image; im != nil && im.CopyPath != "" {
+				files = append(files, forensics.CustodyFile{Path: im.CopyPath, SHA256: im.CopySHA256})
+			}
 		}
 	}
 	if len(files) == 0 {
@@ -244,4 +247,11 @@ func (a *App) CancelDiskDump() error {
 	c()
 	appLogger.Info("用户取消整盘镜像 dump")
 	return nil
+}
+
+func (a *App) PreviewImage(id string) (recovery.ImagePreview, error) {
+	return a.engine.PreviewImage(id)
+}
+func (a *App) RepairImage(path, dir string) (recovery.ImageResult, error) {
+	return recovery.RepairImage(a.ctx, path, dir)
 }

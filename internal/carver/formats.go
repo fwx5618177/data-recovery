@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"math"
 
@@ -61,6 +62,7 @@ func readUint32LE(reader disk.DiskReader, offset int64) (uint32, error) {
 func detectJPEGSize(reader disk.DiskReader, offset int64, maxSize int64) int64 {
 	endLimit := offset + maxSize
 	pos := offset + 2 // 跳过 FFD8 SOI marker
+	hasFrame := false
 
 	for pos < endLimit-1 {
 		// 读取当前字节，寻找 FF 前缀
@@ -69,10 +71,8 @@ func detectJPEGSize(reader disk.DiskReader, offset int64, maxSize int64) int64 {
 			return 0
 		}
 
-		// 如果当前字节不是 FF，向前搜索（容错）
-		if b[0] != 0xFF {
-			pos++
-			continue
+		if b[0] != 255 {
+			return 0
 		}
 
 		// 跳过连续的填充 FF 字节
@@ -92,6 +92,9 @@ func detectJPEGSize(reader disk.DiskReader, offset int64, maxSize int64) int64 {
 		}
 
 		marker := b[0]
+		if marker == 0xc0 || marker == 0xc2 {
+			hasFrame = true
+		}
 		pos = markerPos + 1 // pos 现在指向 marker 类型字节之后
 
 		// --- EOI (End of Image) ---
@@ -124,6 +127,10 @@ func detectJPEGSize(reader disk.DiskReader, offset int64, maxSize int64) int64 {
 			foundPos, foundMarker := scanJPEGEntropy(reader, pos, endLimit)
 			if foundPos < 0 {
 				return 0 // 未找到结束标记
+			}
+			// A second SOI bounds the verified prefix. Never absorb a neighbouring image.
+			if foundMarker == 0xd8 && hasFrame && foundPos > pos {
+				return foundPos - offset
 			}
 			if foundMarker == 0xD9 {
 				// FFD9 = EOI, 文件在 FF D9 之后结束
@@ -214,42 +221,50 @@ func scanJPEGEntropy(reader disk.DiskReader, start, limit int64) (int64, byte) {
 
 // detectPNGSize 解析 PNG chunk 链来确定文件大小
 func detectPNGSize(reader disk.DiskReader, offset int64, maxSize int64) int64 {
-	endLimit := offset + maxSize
-	pos := offset + 8 // 跳过 8 字节 PNG 签名
-
-	for pos < endLimit {
-		// 读取 chunk header: 4字节 length + 4字节 type
-		hdr, err := readBytesAt(reader, pos, 8)
-		if err != nil || len(hdr) < 8 {
+	pos := int64(8)
+	hasData := false
+	for chunks := 0; pos+12 <= maxSize && chunks < 65536; chunks++ {
+		hdr, err := readBytesAt(reader, offset+pos, 8)
+		if err != nil || len(hdr) != 8 {
 			return 0
 		}
-
-		chunkLen := binary.BigEndian.Uint32(hdr[0:4])
-		chunkType := string(hdr[4:8])
-
-		// 合理性检查：单个 chunk 不应超过 2GB
-		if chunkLen > 0x7FFFFFFF {
+		n := int64(binary.BigEndian.Uint32(hdr))
+		kind := string(hdr[4:])
+		if chunks == 0 && (kind != "IHDR" || n != 13) {
 			return 0
 		}
-
-		// chunk 总大小 = 4(length) + 4(type) + data + 4(CRC) = 12 + chunkLen
-		chunkTotalSize := int64(12) + int64(chunkLen)
-
-		// 检查是否超出搜索范围
-		if pos+chunkTotalSize > endLimit {
+		if !pngChunkName(hdr[4:]) || n > 0x7fffffff || n > maxSize-pos-12 || (chunks > 0 && kind == "IHDR") {
+			// Return only the physical prefix of a plausible fragmented image.
+			if hasData {
+				ihdr, err := readBytesAt(reader, offset+12, 21)
+				if err == nil && len(ihdr) == 21 && crc32.ChecksumIEEE(ihdr[:17]) == binary.BigEndian.Uint32(ihdr[17:]) {
+					return pos
+				}
+			}
 			return 0
 		}
-
-		// 移动到下一个 chunk
-		pos += chunkTotalSize
-
-		// IEND 标记 PNG 文件结束
-		if chunkType == "IEND" {
-			return pos - offset
+		pos += 12 + n
+		if kind == "IDAT" && n > 0 {
+			hasData = true
+		}
+		if kind == "IEND" {
+			if n != 0 {
+				return 0
+			}
+			return pos
 		}
 	}
-
 	return 0
+}
+
+func pngChunkName(kind []byte) bool {
+	for _, b := range kind {
+		if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z') {
+			return false
+		}
+	}
+	return len(kind) == 4 && kind[2] >= 'A' && kind[2] <= 'Z'
+
 }
 
 // =========================================================================

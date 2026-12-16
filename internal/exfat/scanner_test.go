@@ -401,3 +401,36 @@ func TestBuildFileEntrySet_SanityCheck(t *testing.T) {
 		t.Errorf("UTF-16 'f' 错: got %v", data[66:68])
 	}
 }
+
+func TestDirectoryUsesOnlyMappedClusters(t *testing.T) {
+	img := make([]byte, 512<<10)
+	copy(img, buildBootSector(5, 0))
+	le := binary.LittleEndian
+	for pos := 35 * 512; pos < 36*512; pos += 32 {
+		img[pos] = 0x83
+	}
+	copy(img[36*512:], buildFileEntrySet("UNRELATED.JPG", 400, 32, true, true))
+	copy(img[39*512:], buildFileEntrySet("REAL.JPG", 500, 34, true, true))
+	for _, linked := range []bool{false, true} {
+		if linked {
+			le.PutUint32(img[8*512+5*4:], 9)
+			le.PutUint32(img[8*512+9*4:], FatEntryEOC)
+		}
+		r := testutil.NewMemReader(img)
+		boot, err := ParseBootSector(r, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var files []FoundFile
+		err = NewScanner(r).ScanDirectory(t.Context(), boot, 0, func(f FoundFile) { files = append(files, f) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !linked && len(files) != 0 {
+			t.Fatal("walked into unrelated cluster")
+		}
+		if linked && (len(files) != 1 || files[0].Entry.DirEntryOffset != 39*512) {
+			t.Fatal("wrong fragmented directory offset", files)
+		}
+	}
+}

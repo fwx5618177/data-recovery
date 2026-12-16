@@ -114,14 +114,15 @@ func TestRepairJPEGFromOffset_TooLarge(t *testing.T) {
 }
 
 // 健康文件：应识别成 "original" 策略
-func TestClassifyRepair_OriginalEqual(t *testing.T) {
+func TestSalvageJPEG_OriginalEqual(t *testing.T) {
 	src := image.NewRGBA(image.Rect(0, 0, 32, 32))
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, src, &jpeg.Options{Quality: 90}); err != nil {
 		t.Fatal(err)
 	}
 	data := buf.Bytes()
-	strategy, coverage, _ := classifyRepair(data, data)
+	r := SalvageJPEG(data)
+	strategy, coverage := r.Strategy, r.Coverage
 	if strategy != "original" {
 		t.Errorf("equal bytes 应是 original, got %s", strategy)
 	}

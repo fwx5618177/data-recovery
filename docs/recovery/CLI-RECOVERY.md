@@ -48,6 +48,50 @@ data-recovery-cli files preview --checkpoint ./state-01 --source ./a.img --id "$
 - `session` 只检查指定的本地断点目录，返回 `savedAt`、`progress`、`completed`、`carverResumeOffset` 等字段。`resumable` 表示未完成且记录了指纹，实际续扫仍要校验来源。检查期间会话变化时请稍后重试。元数据上限 64 MiB，独立基线和日志各 256 MiB。
 - 将 `FILE_ID` 替换为选中记录的 `id`。每次只预览一个 ID，必须提供匹配的本地来源和一份可信报告或断点。重新核对采样指纹和必要的文件系统映射后，返回文件开头的 `base64`、实际字节数 `bytes`、`prefixSHA256` 和 `truncated`，默认 64 KiB，最多 8 MiB。预览无需落盘。输出可能包含文件原文，避免将其写入共享日志或发给外部 AI。
 
+## 图片验证与修复
+
+桌面端在文件列表中选择预览。已导出的照片可以在“其他工具”中的“图片验证与修复”单独处理。请先保留原始导出，在另一块物理盘上选择副本目录。若只有原盘且数据重要，先做只读镜像，再对镜像扫描。
+
+```sh
+data-recovery-cli files preview --report ./scan-01.json --source ./a.img --id "$FILE_ID" --thumbnail
+data-recovery-cli local photo-repair --image ./export/PIC.JPG --output ./copies-01
+# 核对预览计划、sourceSha256 和新目录，把 approval 值赋给 APPROVAL 后执行
+data-recovery-cli local photo-repair --image ./export/PIC.JPG --output ./copies-01 --approve "$APPROVAL"
+```
+
+- `--thumbnail` 与 `--max-bytes` 互斥。返回 JPEG 缩略图的 Base64，最长边 1280 像素。`embedded=true` 表示只看到了内嵌缩略图，`method` 表示用了修复候选。仅首帧可见的多帧文件仍需复核。预览失败不代表原始字节无法导出。
+- `local photo-repair` 操作已有文件，要求新目录。审核绑定输入摘要，输入变化后需要重新预览。原图能解码时不另存。结果在 `result` 中，仅得到缩略图、损坏或未验证时命令返回 `partial` 和退出码 1。
+- `recover` 按文件系统映射导出，原始文件使用 `outputPath` 和 `sha256`。扫描阶段的快速检查仅供筛选。导出时用写入后回读的完整字节解码。修复副本与缩略图单独保存，路径、摘要、长度和方法分别记录在 `image.copyPath`、`image.copySha256`、`image.copyBytes` 和 `image.method`。核验清单时也要核验这些副本。
+
+| `image.status` | 含义 |
+| --- | --- |
+| `decoded` | 原始导出通过解码。文件内容、拍摄身份和覆盖情况仍需核对 |
+| `repaired` | 已另存可解码副本。可能补过表或结束标记、重组碎片，或将缺失区域填灰 |
+| `thumbnail` | 仅提取出可解码的 EXIF 缩略图 |
+| `unverified` | 格式、帧数或资源上限阻止了完整验证 |
+| `damaged` | 文件结构或解码未通过，没有可交付的修复副本 |
+
+自动化应同时检查记录的 `state` 和 `image.status`。除已解码原图外，上述图片记录都按 `partial` 处理。FAT 已删除文件的多簇链若已释放，只在整段为空闲簇时尝试连续提取。即使解码成功，仍标为 `partial`，进程退出码为 1。发生已知簇占用冲突时，不读取冲突文件。exFAT 按[微软规范第 7.6.5 节](https://learn.microsoft.com/en-us/windows/win32/fileio/exfat-specification#765-validdatalength-field)处理有效长度，存在活动分配位图时检查已删文件的占用冲突。空闲标记无法证明数据从未被覆盖。
+
+JPEG、PNG、GIF、BMP、WebP 和 TIFF 使用 Go 标准库或 `golang.org/x/image` 解码。HEIC/HEIF 静态图使用 `gen2brain/h265`，AVIF 静态图使用 `gen2brain/avif`。正式包和 Makefile 使用 `-tags nodynamic` 内置 AVIF 的 WebAssembly 解码器。Windows 手工编译也请添加这个标签，否则 AVIF 只标为未验证。多帧、多页和动画仅解出首帧时不会判定整份文件通过。
+
+照片解码输入上限为 64 MiB、单边 16384 像素、总计 6400 万像素。OCR、查重和 JPEG 局部解码使用较小的资源预算。超过解码上限的文件仍可尝试原始导出。JPEG 重启标记和 PNG 块边界支持最多 8 个断点，累计前向搜索间隙不超过 16 MiB。文件系统来源只使用该文件的逻辑字节，仅深度扫描的签名候选可向后搜索。重组通过解码也要核对画面，已覆盖的像素无法从覆盖后的字节还原。
+
+### 可选 RAW 解码
+
+默认只做可用的 RAW 容器检查与 EXIF 缩略图提取。有本地 LibRaw 时，可在启动桌面端或 CLI 前设置环境变量 `DATA_RECOVERY_LIBRAW=1`，同时设置 `DATA_RECOVERY_RAW_TEMP` 为已存在的私有工作目录绝对路径。请将该目录放在另一块物理盘，避免覆盖待恢复数据。使用该功能时，预览和验证会在此写入只供解码的副本，调用结束后删除。中断进程后请检查残留。未指定工作目录时禁止调用外部解码器。
+
+程序只使用系统安装位置。Linux 使用 `/usr/bin/dcraw_emu`，macOS 使用 `/opt/homebrew/bin/dcraw_emu` 或 `/usr/local/bin/dcraw_emu`，Windows 使用 `C:\Program Files\LibRaw\bin\dcraw_emu.exe`。请使用可信且及时更新的 LibRaw。单次限时 30 秒，输出的全尺寸 TIFF 需再次通过独立解码。未支持的相机、超时、解码警告都保留为未验证。
+
+### 复测
+
+```sh
+go test -count=1 ./internal/{carver,imagefile,validator,recovery,fat,exfat}
+go test -run '^$' -bench '^BenchmarkPhotoRecovery$' -benchtime=1x -benchmem ./internal/recovery
+```
+
+基准按删除、目录丢失、缺少 JPEG 结束标记和全覆盖四种固定场景分别报告发现率、输入字节保留率、原图 SHA-256 一致率、原图或副本可解码率、误报成功率、耗时和分配量。每组只代表该固定样本。Linux 集成测试 `scripts/verify-filesystems.py` 另用 mkfs.fat 和 mtools 写入并删除大于 2 MiB 的 PNG，检查预览、恢复状态、原始摘要和镜像未改动。
+
 ## 导出时间线、DFXML 和恢复清单
 
 ```sh

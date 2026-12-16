@@ -2,14 +2,15 @@ package validator
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
-	"image/jpeg"
-	"image/png"
+	"io"
 	"math"
 
 	"data-recovery/internal/disk"
+	"data-recovery/internal/imagefile"
 	"data-recovery/internal/types"
 	"data-recovery/internal/zipstructure"
 )
@@ -85,27 +86,31 @@ func (v *Validator) ValidateWithMode(file *types.RecoveredFile, mode Mode) Resul
 
 	var result Result
 
-	switch file.Extension {
-	case "jpg", "jpeg":
-		result = v.validateJPEGMode(file.Offset, file.Size, mode)
-	case "png":
-		result = v.validatePNG(file.Offset, file.Size)
-	case "pdf":
-		result = v.validatePDF(file.Offset, file.Size)
-	case "zip", "docx", "xlsx", "pptx", "jar", "apk", "odt", "ods", "odp", "epub":
-		result = v.validateZIP(file.Offset, file.Size)
-	case "mp4", "m4v", "m4a", "mov":
-		result = v.validateMP4(file.Offset, file.Size)
-	case "mp3":
-		result = v.validateMP3(file.Offset, file.Size)
-	case "exe":
-		result = v.validateEXE(file.Offset, file.Size)
-	case "bmp":
-		result = v.validateBMP(file.Offset, file.Size)
-	default:
-		result = v.validateGeneric(file.Offset, file.Size)
-	}
+	if mode == ModeDeep && (file.Category == types.CategoryImage || imagefile.Format(file.Extension) != "") {
+		result = v.decodeImage(file.Offset, file.Size, file.Extension)
+	} else {
+		switch file.Extension {
+		case "jpg", "jpeg":
+			result = v.validateJPEGMode(file.Offset, file.Size, mode)
+		case "png":
+			result = v.validatePNGMode(file.Offset, file.Size, mode)
+		case "pdf":
+			result = v.validatePDF(file.Offset, file.Size)
+		case "zip", "docx", "xlsx", "pptx", "jar", "apk", "odt", "ods", "odp", "epub":
+			result = v.validateZIP(file.Offset, file.Size)
+		case "mp4", "m4v", "m4a", "mov":
+			result = v.validateMP4(file.Offset, file.Size)
+		case "mp3":
+			result = v.validateMP3(file.Offset, file.Size)
+		case "exe":
+			result = v.validateEXE(file.Offset, file.Size)
+		case "bmp":
+			result = v.validateBMP(file.Offset, file.Size)
+		default:
+			result = v.validateGeneric(file.Offset, file.Size)
+		}
 
+	}
 	// 将验证结果写回文件结构
 	file.IsValid = result.IsValid
 	file.Confidence = result.Confidence
@@ -116,19 +121,26 @@ func (v *Validator) ValidateWithMode(file *types.RecoveredFile, mode Mode) Resul
 
 // ---------- JPEG 验证器 ----------
 
-// validateJPEGMode 按 Mode 分支做 JPEG 校验。
-//
-// Fast 路径（扫描阶段批量跑）：SOI + EOI + 首 marker + size 合理性 + 熵流健康度。
-//
-//	典型一张 2-5MB 的 JPEG 耗时 200-600us。5 万张 <= 30s。
-//	拒掉"碎片化/中段跑飞/尾部截断"的废文件；真能 Decode 的文件都能通过。
-//
-// Deep 路径（Recover 阶段跑）：Fast 的全部 + image/jpeg.Decode 真解码。
-//
-//	10-50ms / 张。Decode 成功 = 用户能打开；失败时再给"尾部截断可挽救"档次。
-//
-// 两档都允许调用方后续触发 RepairJPEG 尝试边界修复。
+// Decode only during deep verification. A resource limit is never a pass.
+func (v *Validator) decodeImage(offset, size int64, ext string) Result {
+	if size <= 0 || size > imagefile.MaxPhotoBytes {
+		return Result{Message: "图片大小超出解码范围"}
+	}
+	raw, err := v.readAt(offset, int(size))
+	if err != nil || int64(len(raw)) != size {
+		return Result{Message: "未完整读取图片"}
+	}
+	if _, err = imagefile.Inspect(context.Background(), raw, ext); err != nil {
+		return Result{Message: err.Error()}
+	}
+	return Result{IsValid: true, Confidence: 1, Message: ext + " 解码成功"}
+}
+
 func (v *Validator) validateJPEGMode(offset, size int64, mode Mode) Result {
+	if mode != ModeFast {
+		return v.decodeImage(offset, size, "jpeg")
+	}
+
 	confidence := 0.0
 	messages := make([]string, 0, 6)
 
@@ -193,70 +205,33 @@ func (v *Validator) validateJPEGMode(offset, size int64, mode Mode) Result {
 	}
 
 	// Fast 路径到此为止，再用一次熵流健康度打分（不拖慢一个数量级，只多读一次字节流）
-	if mode == ModeFast {
-		if size > 100 && size <= 32*1024*1024 {
-			full, err := v.readAt(offset, int(size))
-			if err == nil {
-				health := computeJPEGHealth(full)
-				switch {
-				case health >= 0.92:
-					confidence += 0.3 // 熵流干净 + 头尾齐全 → 大概率能 Decode
-					messages = append(messages, fmt.Sprintf("熵流健康 %.0f%%（fast path）", health*100))
-				case health >= 0.7:
-					confidence += 0.1
-					messages = append(messages, fmt.Sprintf("熵流中等 %.0f%%", health*100))
-				default:
-					confidence = 0
-					messages = append(messages, fmt.Sprintf("熵流破损 %.0f%%（fast path 判废）", health*100))
-				}
-			}
-		}
-		if confidence > 1.0 {
-			confidence = 1.0
-		}
-		return Result{
-			// fast 路径阈值 0.55：SOI(0.2)+EOI(0.2)+marker(0.15)+size(0.15)+health≥0.92(0.3)=1.0 通过
-			//                   任一结构项缺失 + health 不 >=0.92 → 跳过
-			IsValid:    confidence >= 0.55,
-			Confidence: confidence,
-			Message:    fmt.Sprintf("JPEG fast 验证: %s", joinMessages(messages)),
-		}
-	}
 
-	// Deep 路径：跑真解码（image/jpeg.Decode 会完整走 Huffman + IDCT + color conversion）
-	if size > 100 && size <= 16*1024*1024 {
+	if size > 100 && size <= 32*1024*1024 {
 		full, err := v.readAt(offset, int(size))
 		if err == nil {
-			if _, decErr := jpeg.Decode(bytes.NewReader(full)); decErr == nil {
-				confidence += 0.4
-				messages = append(messages, "标准库 JPEG 解码成功（能正常打开）")
-			} else {
-				// Decode 失败 = 基本打不开；再看 health 区分"部分可挽救" vs "废文件"
-				health := computeJPEGHealth(full)
-				if health >= 0.85 {
-					if confidence > 0.45 {
-						confidence = 0.45
-					}
-					messages = append(messages, fmt.Sprintf("解码失败但熵流健康 %.0f%% — 可能尾部截断，低置信保留", health*100))
-				} else {
-					confidence = 0
-					messages = append(messages, fmt.Sprintf("解码失败 + 熵流 %.0f%% — 碎片化或损坏，拒绝交付", health*100))
-				}
+			health := computeJPEGHealth(full)
+			switch {
+			case health >= 0.92:
+				confidence += 0.3 // 熵流干净 + 头尾齐全 → 大概率能 Decode
+				messages = append(messages, fmt.Sprintf("熵流健康 %.0f%%（fast path）", health*100))
+			case health >= 0.7:
+				confidence += 0.1
+				messages = append(messages, fmt.Sprintf("熵流中等 %.0f%%", health*100))
+			default:
+				confidence = 0
+				messages = append(messages, fmt.Sprintf("熵流破损 %.0f%%（fast path 判废）", health*100))
 			}
 		}
 	}
-
 	if confidence > 1.0 {
 		confidence = 1.0
 	}
-	if confidence < 0 {
-		confidence = 0
-	}
-
 	return Result{
-		IsValid:    confidence >= 0.7,
+		// fast 路径阈值 0.55：SOI(0.2)+EOI(0.2)+marker(0.15)+size(0.15)+health≥0.92(0.3)=1.0 通过
+		//                   任一结构项缺失 + health 不 >=0.92 → 跳过
+		IsValid:    confidence >= 0.55,
 		Confidence: confidence,
-		Message:    fmt.Sprintf("JPEG 验证: %s", joinMessages(messages)),
+		Message:    fmt.Sprintf("JPEG fast 验证: %s", joinMessages(messages)),
 	}
 }
 
@@ -344,19 +319,38 @@ func computeJPEGHealth(data []byte) float32 {
 	return ratio
 }
 
-// findSOS 找第一个 0xFF 0xDA 位置；-1 = 未找到
+// Skip whole segments, including JPEG previews nested in APP1.
 func findSOS(data []byte) int {
-	for i := 0; i < len(data)-1; i++ {
-		if data[i] == 0xFF && data[i+1] == 0xDA {
-			return i
+	if !bytes.HasPrefix(data, []byte{255, 216}) {
+		return -1
+	}
+	for pos := 2; pos+3 < len(data) && data[pos] == 255; {
+		switch data[pos+1] {
+		case 255:
+			pos++
+			continue
+		case 0xda:
+			return pos
+		case 0xd9, 0xd8, 0:
+			return -1
 		}
+		n := int(binary.BigEndian.Uint16(data[pos+2:]))
+		if n < 2 {
+			return -1
+		}
+		pos += 2 + n
 	}
 	return -1
 }
 
-// ---------- PNG 验证器 ----------
-
 func (v *Validator) validatePNG(offset, size int64) Result {
+	return v.validatePNGMode(offset, size, ModeDeep)
+}
+
+func (v *Validator) validatePNGMode(offset, size int64, mode Mode) Result {
+	if mode != ModeFast {
+		return v.decodeImage(offset, size, "png")
+	}
 	confidence := 0.0
 	messages := make([]string, 0, 4)
 
@@ -401,52 +395,12 @@ func (v *Validator) validatePNG(offset, size int64) Result {
 
 	// 检查文件末尾是否有 IEND chunk
 	// IEND chunk: [00 00 00 00][49 45 4E 44][AE 42 60 82]
-	iendFound := false
-	if size >= 12 {
-		tail, err := v.readAt(offset+size-12, 12)
-		if err == nil {
-			iendType := []byte("IEND")
-			if bytes.Contains(tail, iendType) {
-				iendFound = true
-				confidence += 0.2
-				messages = append(messages, "IEND chunk 存在")
-			}
-		}
+	tail, err := v.readAt(offset+size-12, 12)
+	if err != nil || !bytes.Equal(tail, []byte{0, 0, 0, 0, 'I', 'E', 'N', 'D', 174, 66, 96, 130}) {
+		return Result{Confidence: 0.4, Message: "PNG 缺少有效 IEND，需核对碎片"}
 	}
-	if !iendFound {
-		messages = append(messages, "未找到 IEND chunk")
-	}
-
-	// 真解码验证（与 JPEG 同策略）：Decode 成功 = 用户能打开
-	if size > 100 && size <= 16*1024*1024 {
-		full, err := v.readAt(offset, int(size))
-		if err == nil {
-			if _, decErr := png.Decode(bytes.NewReader(full)); decErr == nil {
-				confidence += 0.3
-				messages = append(messages, "标准库 PNG 解码成功（能正常打开）")
-			} else {
-				// 解码失败 —— CRC 都通过但 Decode 失败少见；真失败就拒
-				confidence = 0
-				messages = append(messages, fmt.Sprintf("PNG 解码失败: %v", decErr))
-			}
-		}
-	}
-
-	if confidence > 1.0 {
-		confidence = 1.0
-	}
-	if confidence < 0 {
-		confidence = 0
-	}
-
-	return Result{
-		IsValid:    confidence >= 0.6, // 比 JPEG 低（PNG header 更严格本身就可靠）
-		Confidence: confidence,
-		Message:    fmt.Sprintf("PNG 验证: %s", joinMessages(messages)),
-	}
+	return Result{IsValid: true, Confidence: confidence, Message: joinMessages(messages) + "，尾标记正确，未解码"}
 }
-
-// ---------- PDF 验证器 ----------
 
 func (v *Validator) validatePDF(offset, size int64) Result {
 	confidence := 0.0
@@ -1445,7 +1399,10 @@ func (v *Validator) readAt(offset int64, size int) ([]byte, error) {
 		return nil, fmt.Errorf("在偏移 %d 处读取 %d 字节失败: %v", offset, size, err)
 	}
 
-	return buf[:n], nil
+	if n != size {
+		return nil, io.ErrUnexpectedEOF
+	}
+	return buf, nil
 }
 
 // joinMessages 将消息列表拼接为分号分隔的字符串

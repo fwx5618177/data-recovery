@@ -37,7 +37,7 @@ func ReadFATEntry(
 	if boot == nil {
 		return 0, fmt.Errorf("boot sector 为空")
 	}
-	if cluster < 2 {
+	if cluster < 2 || (boot.FatLength > 0 && (int64(cluster)+1)*fatEntrySize > int64(boot.FatLength)*boot.BytesPerSector) {
 		return 0, fmt.Errorf("cluster %d 无效（保留号）", cluster)
 	}
 	fatByteOff := boot.FatByteOffset(partitionOffset) + int64(cluster)*fatEntrySize
@@ -59,7 +59,7 @@ func ReadFATEntry(
 //  1. 环检测：遇到已访问过的 cluster 立即停止，避免死循环
 //  2. 长度上限：超过 maxChainLen 认为 FAT 已腐化，停止
 //  3. cluster 号范围校验：2 <= c < 2 + ClusterCount
-//  4. 遇到 BAD cluster (0xFFFFFFF7) 视为链终止（数据不完整但能拿到前半段）
+//  4. 遇到 BAD cluster (0xFFFFFFF7) 返回错误
 func FollowFATChain(
 	reader disk.DiskReader,
 	boot *BootSector,
@@ -71,7 +71,7 @@ func FollowFATChain(
 	}
 	maxChainLen := int(boot.ClusterCount) + 2
 	if maxChainLen <= 0 || maxChainLen > 8_000_000 {
-		// 上限 8M cluster ≈ 32TB @ 4KB cluster，防 uint32 拿到病态值
+		// 上限 8M cluster ≈ 32GB @ 4KB cluster，防 uint32 拿到病态值
 		maxChainLen = 8_000_000
 	}
 
@@ -81,7 +81,7 @@ func FollowFATChain(
 	current := firstCluster
 	for i := 0; i < maxChainLen; i++ {
 		// cluster 号合法性
-		if current < 2 || current >= 2+boot.ClusterCount {
+		if current < 2 || uint64(current) >= 2+uint64(boot.ClusterCount) {
 			return chain, fmt.Errorf("FAT 链出现越界 cluster=%d (i=%d)", current, i)
 		}
 		// 环检测
@@ -125,11 +125,14 @@ func FileClusterList(
 	if entry.FirstCluster < 2 {
 		return nil, fmt.Errorf("起始 cluster 无效: %d", entry.FirstCluster)
 	}
-	if entry.FileSize < 0 {
+	if entry.FileSize < 0 || boot.ClusterSize <= 0 {
 		return nil, fmt.Errorf("文件大小无效: %d", entry.FileSize)
 	}
 
-	needed := (entry.FileSize + boot.ClusterSize - 1) / boot.ClusterSize
+	needed := 1 + (entry.FileSize-1)/boot.ClusterSize
+	if needed > int64(boot.ClusterCount) || needed > 8_000_000 {
+		return nil, fmt.Errorf("exFAT 文件簇数超限")
+	}
 	if needed <= 0 {
 		needed = 1
 	}
@@ -144,7 +147,7 @@ func FileClusterList(
 			}
 			out = append(out, c)
 		}
-		if len(out) == 0 {
+		if int64(len(out)) != needed {
 			return nil, fmt.Errorf("连续存储 cluster 范围越界")
 		}
 		return out, nil
@@ -152,8 +155,11 @@ func FileClusterList(
 
 	// 碎片化：走 FAT 链
 	chain, err := FollowFATChain(reader, boot, partitionOffset, entry.FirstCluster)
-	if err != nil && len(chain) == 0 {
+	if err != nil {
 		return nil, err
+	}
+	if int64(len(chain)) < needed {
+		return nil, fmt.Errorf("exFAT 簇链过短")
 	}
 	// FAT 链有可能比实际 needed 长（文件末尾的空 cluster 被分配），截断
 	if int64(len(chain)) > needed {

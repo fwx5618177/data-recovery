@@ -34,7 +34,7 @@ if [[ -n "$version${RELEASE_PUBKEY_B64:-}${UPDATE_CONTROL_URL:-}${UPDATE_CONTROL
     flags="$flags -X data-recovery/internal/updater.ControlURL=$UPDATE_CONTROL_URL -X data-recovery/internal/updater.ControlPublicKey=${UPDATE_CONTROL_PUBKEY_B64:?}"
   fi
 fi
-GOOS="$platform" GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -ldflags "$flags" -o "$stage/$name" ./cmd/data-recovery-cli
+GOOS="$platform" GOARCH="$arch" CGO_ENABLED=0 go build -tags nodynamic -trimpath -ldflags "$flags" -o "$stage/$name" ./cmd/data-recovery-cli
 # Share the release allowlist and relative paths, including offline links.
 assets=()
 while IFS= read -r file || [[ -n "$file" ]]; do

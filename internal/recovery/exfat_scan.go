@@ -3,6 +3,7 @@ package recovery
 import (
 	"context"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 	"time"
@@ -103,7 +104,7 @@ func (e *Engine) runEXFATScan(
 			}
 			files = append(files, file)
 			e.cacheEXFATSource(file.ID, exfatRecoverySource{
-				Entry:           ff.Entry,
+				Entry: ff.Entry, Bitmap: ff.Bitmap,
 				Boot:            p.BootSector,
 				PartitionOffset: p.Offset,
 			})
@@ -191,15 +192,7 @@ func (e *Engine) cacheEXFATSource(id string, src exfatRecoverySource) {
 	e.exfatSources[id] = src
 }
 
-// recoverEXFATFile 恢复 exFAT 来源的文件。
-//
-// 两种路径：
-//  1. 连续存储（NoFatChain=1）：cluster 号直接递增 → WriteEXFATFile
-//  2. 碎片化（NoFatChain=0）：走 FAT 链拼 cluster 列表 → WriteEXFATFile
-//
-// 两条路径都走 cluster 级恢复（不走 byte offset 的 WriteFile），因为：
-//   - 连续存储如果 FileSize 恰好 ≤ ClusterSize 的边界情况处理复杂
-//   - 统一用 cluster 列表逻辑更简单，性能损失可忽略（磁盘 page cache 兜底）
+// NoFatChain files are a single checked range. Walk only explicit FAT chains.
 func (e *Engine) recoverEXFATFile(writer *SafeWriter, file *types.RecoveredFile, outputPath string) error {
 	e.mu.RLock()
 	source, ok := e.exfatSources[file.ID]
@@ -213,9 +206,32 @@ func (e *Engine) recoverEXFATFile(writer *SafeWriter, file *types.RecoveredFile,
 		return fmt.Errorf("磁盘 reader 未初始化")
 	}
 
-	clusters, err := exfat.FileClusterList(reader, source.Boot, source.PartitionOffset, &source.Entry)
+	entry, boot, base := source.Entry, source.Boot, source.PartitionOffset
+	if file.Size <= 0 || file.Size != entry.FileSize || entry.ValidSize < 0 || entry.ValidSize > file.Size || boot.ClusterSize <= 0 {
+		return fmt.Errorf("exFAT 文件长度或有效数据长度无效")
+	}
+	if entry.NoFatChain {
+		if entry.FirstCluster < 2 || int64(entry.FirstCluster-2)+1+(file.Size-1)/boot.ClusterSize > int64(boot.ClusterCount) {
+			return fmt.Errorf("exFAT 连续文件越过簇堆")
+		}
+		if err := source.Bitmap.CheckDeleted(writer.ctx, reader, boot, base, entry, nil); err != nil {
+			return err
+		}
+		return writer.output(file, outputPath, file.Size, func(out io.Writer) error {
+			buf := make([]byte, min(file.Size, int64(writer.bufSize)))
+			if err := streamRange(out, reader, boot.ClusterToByteOffset(entry.FirstCluster, base), entry.ValidSize, false, buf); err != nil {
+				return err
+			}
+			// exFAT §7.6.5: never expose stale storage beyond ValidDataLength.
+			return streamRange(out, nil, 0, file.Size-entry.ValidSize, true, buf)
+		})
+	}
+	clusters, err := exfat.FileClusterList(reader, boot, base, &entry)
 	if err != nil {
 		return fmt.Errorf("构造 cluster 列表失败: %w", err)
 	}
-	return writer.WriteEXFATFile(file, clusters, source.Boot, source.PartitionOffset, outputPath)
+	if err := source.Bitmap.CheckDeleted(writer.ctx, reader, boot, base, entry, clusters); err != nil {
+		return err
+	}
+	return writer.writeClusters(file, outputPath, clusters, boot.ClusterSize, base, entry.ValidSize, boot.ClusterToByteOffset)
 }

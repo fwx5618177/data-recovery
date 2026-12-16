@@ -9,6 +9,7 @@ import os
 import struct
 import subprocess
 import tempfile
+import zlib
 from pathlib import Path
 
 
@@ -17,10 +18,10 @@ def check(condition, message):
         raise RuntimeError(message)
 
 
-def run(directory, *args):
+def run(directory, *args, expected=0):
     proc = subprocess.run(args, cwd=directory, stdin=subprocess.DEVNULL,
                           capture_output=True, timeout=120, env=dict(os.environ, LC_ALL="C"))
-    check(proc.returncode == 0,
+    check(proc.returncode == expected,
           f"{args[0]} failed ({proc.returncode}): {proc.stderr[-1200:]!r} {proc.stdout[-300:]!r}")
     return proc.stdout
 
@@ -47,6 +48,47 @@ def mark_ntfs_deleted(image):
         f.write(b"\0")
 
 
+def photo_payload():
+    # Lossless RGB noise larger than the former two-MiB preview prefix.
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    header = struct.pack(">IIBBBBB", 1024, 1024, 8, 2, 0, 0, 0)
+    rows = b"".join(b"\0" + hashlib.shake_256(struct.pack(">I", i)).digest(3072) for i in range(1024))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def verify_photo(cli, d, image, payload):
+    before = sha(image.read_bytes())
+    report, output = d / "scan.json", d / "recovered"
+    try:
+        run(d, cli, "scan", image, "--mode", "quick", "--output", report)
+        view = json.loads(run(d, cli, "files", "report", "--report", report))
+        photos = [f for f in view["files"] if f["source"] == "fat" and f.get("isDeleted")
+                  and f["extension"].lower() == "png"]
+        check(len(photos) == 1, "expected a single deleted FAT photo")
+        preview = json.loads(run(d, cli, "files", "preview", "--report", report, "--source", image,
+                                 "--id", photos[0]["id"], "--thumbnail"))
+        jpg = base64.b64decode(preview["base64"], validate=True)
+        check(jpg.startswith(b"\xff\xd8") and jpg.endswith(b"\xff\xd9") and not preview["embedded"],
+              "missing full-image preview")
+        # The deleted chain was released. Even a fully decodable candidate
+        # must retain the provenance warning and return partial status.
+        result = json.loads(run(d, cli, "recover", report, "--output", output, expected=1))
+        check(result["status"] == "partial" and result["summary"]["partial"] == 1, "lost FAT warning")
+        records = json.loads((output / "manifest.json").read_bytes())["files"]
+        check(len(records) == 1 and records[0]["image"]["status"] == "decoded", "wrong decode status")
+        rec = records[0]
+        dest = Path(rec["outputPath"]).resolve()
+        check(dest.is_relative_to(output) and dest.read_bytes() == payload
+              and rec["sha256"] == sha(payload), "photo did not match original")
+    finally:
+        check(sha(image.read_bytes()) == before, "photo recovery modified source")
+    return {"imageSHA256": before, "sourceUnchanged": True, "payloadSHA256": sha(payload),
+            "bytes": len(payload), "previewBytes": len(jpg), "state": rec["state"]}
+
+
 def verify(cli, root, fs):
     d = root / fs
     d.mkdir()
@@ -56,6 +98,13 @@ def verify(cli, root, fs):
     with image.open("xb") as f:
         f.truncate(32 << 20)
     check(image.is_file() and not image.is_symlink(), "expected a disposable regular image")
+    if fs == "fat-photo":
+        photo = photo_payload()
+        (d / "PHOTO.PNG").write_bytes(photo)
+        run(d, "mkfs.fat", "-F", "16", image)
+        run(d, "mcopy", "-i", image, "PHOTO.PNG", "::PHOTO.PNG")
+        run(d, "mdel", "-i", image, "::PHOTO.PNG")
+        return verify_photo(cli, d, image, photo)
     if fs == "fat":
         run(d, "mkfs.fat", "-F", "16", image)
         run(d, "mcopy", "-i", image, "REPORT.CSV", "::REPORT.CSV")
@@ -87,12 +136,14 @@ def verify(cli, root, fs):
                           "--id", item["id"], "--max-bytes", "4096")
         check(base64.b64decode(preview["base64"], validate=True) == payload[:4096],
               f"{scenario}: preview mismatch")
-        result = command("recover", report, "--output", output, "--filter", "*.[Cc][Ss][Vv]")
+        state = "partial" if fs == "fat" else "success"
+        result = json.loads(run(d, cli, "recover", report, "--output", output, "--filter", "*.[Cc][Ss][Vv]",
+                                expected=1 if fs == "fat" else 0))
         records = json.loads((output / "manifest.json").read_bytes())["files"]
-        check(result["summary"]["success"] == 1 and len(records) == 1, "wrong recovery total")
+        check(result["summary"][state] == 1 and len(records) == 1, "wrong recovery total")
         rec = records[0]
         check(rec["fileId"] == item["id"] and rec["sha256"] == sha(payload)
-              and rec["state"] == "success", "wrong recovery record")
+              and rec["state"] == state, "wrong recovery record")
         dest = Path(rec["outputPath"]).resolve()
         check(dest.is_relative_to(output) and dest.read_bytes() == payload, "wrong recovered bytes")
     finally:
@@ -109,7 +160,7 @@ def main():
     cli = args.cli.resolve(strict=True)
     tests = {}
     with tempfile.TemporaryDirectory(prefix="dr-fs-") as tmp:
-        for fs in ("fat", "ntfs", "ext"):
+        for fs in ("fat", "fat-photo", "ntfs", "ext"):
             try:
                 tests[fs] = {"status": "passed", **verify(cli, Path(tmp).resolve(), fs)}
             except (RuntimeError, OSError, subprocess.TimeoutExpired, KeyError, ValueError) as err:

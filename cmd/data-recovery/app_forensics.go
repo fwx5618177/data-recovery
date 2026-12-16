@@ -247,6 +247,9 @@ func (a *App) BuildCustody(outputDir, sourceDevice, operator string) (string, er
 			}
 			if r.State == recovery.RecoveryStateSuccess || r.State == recovery.RecoveryStatePartial {
 				paths = append(paths, r.OutputPath)
+				if im := r.Image; im != nil && im.CopyPath != "" {
+					paths = append(paths, im.CopyPath)
+				}
 			}
 		}
 		if len(paths) > 0 {

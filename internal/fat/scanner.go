@@ -222,13 +222,16 @@ func (s *Scanner) readClusterChain(
 	var out []byte
 	clusterBuf := make([]byte, bs.ClusterSize)
 	for _, c := range chain {
+		if int64(len(out))+int64(bs.ClusterSize) > 32<<20 {
+			return nil, fmt.Errorf("FAT 目录过大")
+		}
 		visited[c] = true
 		off := bs.ClusterToByteOffset(c, partitionOffset)
 		if off < 0 {
 			break
 		}
 		n, rerr := s.reader.ReadAt(clusterBuf, off)
-		if rerr != nil && n == 0 {
+		if rerr != nil || n != len(clusterBuf) {
 			break
 		}
 		out = append(out, clusterBuf[:n]...)

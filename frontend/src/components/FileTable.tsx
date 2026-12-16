@@ -1,3 +1,4 @@
+import { previewImage, type FilePreview } from '../photo'
 import React, { useEffect, useMemo, useState } from 'react'
 import { formatSize, formatPath } from '../formatters'
 import { getCategoryMeta, getSourceMeta, isHighPriorityRecovery } from '../recovery-helpers'
@@ -36,7 +37,7 @@ interface FileTableProps {
   showSearch?: boolean
   headerRight?: React.ReactNode
   pageSize?: number
-  onRequestPreview?: (file: any) => Promise<string | null>
+  onRequestPreview?: (file: any) => Promise<FilePreview | null>
 }
 
 export default function FileTable({
@@ -49,7 +50,7 @@ export default function FileTable({
   showSearch = true,
   headerRight = null,
   pageSize = 200,
-  onRequestPreview, // 新增：(file) => Promise<string | null>  返回 data URL；父组件注入
+  onRequestPreview, // 新增：(file) => Promise<FilePreview | null>  返回 data URL；父组件注入
 }: FileTableProps) {
   const [sortKey, setSortKey] = useState('size')
   const [sortDir, setSortDir] = useState('desc') // asc | desc
@@ -362,27 +363,28 @@ function PreviewModal({
 }: {
   file: any
   onClose: () => void
-  onRequestPreview?: (f: any) => Promise<string | null>
+  onRequestPreview?: (f: any) => Promise<FilePreview | null>
 }) {
-  const [state, setState] = useState({ loading: true, url: '', error: '' })
+  const [state, setState] = useState({ loading: true, url: '', note: '', error: '' })
 
   useEffect(() => {
     let cancelled = false
-    setState({ loading: true, url: '', error: '' })
+    setState({ loading: true, url: '', note: '', error: '' })
     ;(async () => {
       try {
         const url = onRequestPreview ? await onRequestPreview(file) : null
         if (cancelled) return
         if (!url) {
-          setState({ loading: false, url: '', error: '无法获取预览数据' })
+          setState({ loading: false, url: '', note: '', error: '无法获取预览数据' })
           return
         }
-        setState({ loading: false, url, error: '' })
+        setState({ loading: false, url: url.url, note: url.note || '', error: '' })
       } catch (err) {
         if (cancelled) return
         setState({
           loading: false,
           url: '',
+          note: '',
           error: err instanceof Error ? err.message : String(err),
         })
       }
@@ -417,7 +419,7 @@ function PreviewModal({
           </button>
         </div>
         <div className="preview-modal__body">
-          {state.loading && <div className="muted">正在从源盘读取首批字节…</div>}
+          {state.loading && <div className="muted">正在读取并生成预览…</div>}
           {state.error && (
             <div className="banner banner--danger" style={{ margin: 0 }}>
               <div className="banner__content">
@@ -426,11 +428,22 @@ function PreviewModal({
               </div>
             </div>
           )}
-          {state.url && renderPreviewByCategory(file, state.url)}
+          {state.url &&
+            renderPreviewByCategory(file, state.url, () =>
+              setState({
+                loading: false,
+                url: '',
+                note: '',
+                error: '无法显示预览，请尝试导出后核对。',
+              }),
+            )}
         </div>
         <div className="preview-modal__footer muted" style={{ fontSize: 11 }}>
           {formatSize(file.size)} · 偏移 0x{Number(file.offset || 0).toString(16)} ·{' '}
-          只预览前若干字节，不代表完整解码；完整恢复后用系统图片程序打开更可靠。
+          {state.note ||
+            (state.error
+              ? '无法预览时仍可尝试恢复，并查看解码结果。'
+              : '这里只展示文件开头的内容。')}
         </div>
       </div>
     </div>
@@ -491,7 +504,7 @@ function valueOf(file: any, key: string) {
  */
 function previewableCategory(file: any): boolean {
   const cat = String(file.category || '').toLowerCase()
-  if (cat === 'image') return true
+  if (previewImage(file)) return true
   const ext = String(file.extension || '').toLowerCase()
   if (
     cat === 'document' &&
@@ -515,17 +528,19 @@ function previewableCategory(file: any): boolean {
 
 /**
  * renderPreviewByCategory 按文件类型选择正确的 HTML5 元素。
- * 后端 ReadFilePreview 返回的是 data URL（前 N 字节 + 对应 mime）。
+ * 图片使用后端解码的缩略图，其他类型使用限长预览。
  *   - image → <img>
  *   - PDF / 视频 / 音频 → 浏览器原生 viewer
  *   - 文本 → 解码后 <pre>
  */
-function renderPreviewByCategory(file: any, dataURL: string) {
+function renderPreviewByCategory(file: any, dataURL: string, onError: () => void) {
   const cat = String(file.category || '').toLowerCase()
   const ext = String(file.extension || '').toLowerCase()
 
-  if (cat === 'image') {
-    return <img src={dataURL} alt={file.fileName} className="preview-modal__image" />
+  if (previewImage(file)) {
+    return (
+      <img onError={onError} src={dataURL} alt={file.fileName} className="preview-modal__image" />
+    )
   }
   if (ext === 'pdf') {
     // 浏览器内置 PDF.js（Chromium / Firefox / WebView2 都支持）
@@ -578,7 +593,9 @@ function renderPreviewByCategory(file: any, dataURL: string) {
     }
   }
   // 未知类型：兜底当图片试一次
-  return <img src={dataURL} alt={file.fileName} className="preview-modal__image" />
+  return (
+    <img onError={onError} src={dataURL} alt={file.fileName} className="preview-modal__image" />
+  )
 }
 
 // b64ToText UTF-8 base64 → string

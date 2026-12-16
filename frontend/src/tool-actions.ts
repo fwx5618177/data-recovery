@@ -191,13 +191,32 @@ export async function executeDirectAction(
       openExportDiagnosticsDialog(wailsApp, onToolDialog)
       return
 
+    case 'repair-image':
+      try {
+        const image = await wailsApp?.SelectFile('选择已导出的图片', '', '')
+        if (!image) return
+        const dir = await wailsApp.SelectDirectory('选择副本输出目录，请避开待恢复的源盘')
+        if (!dir) return
+        const result: import('./types/wails').ImageResult = await wailsApp.RepairImage(image, dir)
+        if (result.copyPath) {
+          toast.success({
+            title: result.status === 'thumbnail' ? '已提取缩略图' : '已另存修复副本',
+            description: result.detail + '\n' + result.copyPath,
+            duration: 15000,
+          })
+        } else if (result.status === 'decoded') toast.success('图片可完整解码，无需修复')
+        else toast.warning({ title: '未生成修复副本', description: result.detail })
+      } catch (err) {
+        toast.error('图片处理失败：' + getErrText(err))
+      }
+      return
     case 'find-duplicates':
       try {
         const dir = await wailsApp?.SelectDirectory?.('选择要查重的目录')
         if (!dir) return
         toast.info({
           title: '正在扫描重复图片',
-          description: `目录：${dir}\n\n正在计算感知哈希 (pHash) 并比对，大目录可能需要 1-3 分钟。\n提示：关闭此通知可随时取消后台查重。`,
+          description: `目录：${dir}\n\n正在计算感知哈希 (aHash) 并比对，大目录可能需要 1-3 分钟。\n提示：关闭此通知可随时取消后台查重。`,
           duration: 60000,
           dedupeKey: 'dup-scan-running',
           onDismiss: () => {
@@ -209,7 +228,7 @@ export async function executeDirectAction(
         if (!groups || groups.length === 0) {
           toast.info({
             title: '扫描完成 · 未找到重复图片',
-            description: '目录中没有相似度超过阈值的图片组（pHash 汉明距离 ≤ 5）。',
+            description: '目录中没有相似度超过阈值的图片组（aHash 汉明距离 ≤ 5）。',
           })
           return
         }

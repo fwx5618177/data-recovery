@@ -61,7 +61,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends dosfstools mtools ntfs-3g e2fsprogs
 
       - name: Build the CLI
-        run: go build -o "$RUNNER_TEMP/data-recovery-cli" ./cmd/data-recovery-cli
+        run: go build -tags nodynamic -o "$RUNNER_TEMP/data-recovery-cli" ./cmd/data-recovery-cli
 
       - name: Test recovery from unmounted image files
         run: |

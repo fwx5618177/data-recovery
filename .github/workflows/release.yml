@@ -122,10 +122,10 @@ jobs:
           if [[ -n "$UPDATE_CONTROL_URL" ]]; then
             flags="$flags -X data-recovery/internal/updater.ControlURL=$UPDATE_CONTROL_URL -X data-recovery/internal/updater.ControlPublicKey=$UPDATE_CONTROL_PUBKEY_B64"
           fi
-          wails build -platform "$PLATFORM" -ldflags "$flags" 2>&1 | sed '/Not found: time\.Time/d'
+          wails build -tags nodynamic -platform "$PLATFORM" -ldflags "$flags" 2>&1 | sed '/Not found: time\.Time/d'
           export GOOS="${PLATFORM%/*}" GOARCH="${PLATFORM#*/}"
           CLI="data-recovery-cli$(go env GOEXE)"
-          go build -trimpath -ldflags "$flags" -o "$CLI" ./cmd/data-recovery-cli
+          go build -tags nodynamic -trimpath -ldflags "$flags" -o "$CLI" ./cmd/data-recovery-cli
           case "$GOOS" in
             windows) KIND=pc ;;
             darwin) KIND=mac ;;

@@ -125,18 +125,12 @@ func recoveryReport(ctx context.Context, p map[string]string, offset, limit int,
 			return err
 		}
 		c := csv.NewWriter(w)
-		if err := c.Write([]string{"file_id", "file_name", "category", "size_bytes", "size_human", "state", "output_path", "sha256", "message", "completed_at"}); err != nil {
+		if err := c.Write(append([]string{"file_id", "file_name", "category", "size_bytes", "size_human", "state", "output_path", "sha256", "message", "completed_at"}, recovery.ImageCSVColumns()...)); err != nil {
 			return err
 		}
 		for _, r := range m.Files {
 			row := []string{r.FileID, r.FileName, r.Category, strconv.FormatInt(r.Size, 10), r.SizeHuman, string(r.State), r.OutputPath, r.SHA256, r.Message, r.CompletedAt.Format(time.RFC3339Nano)}
-			for i, cell := range row {
-				text := strings.TrimSpace(cell)
-				if len(text) > 0 && strings.ContainsAny(text[:1], "=+-@") || len(cell) > 0 && strings.ContainsAny(cell[:1], "\t\r\n") {
-					row[i] = "'" + cell
-				}
-			}
-			if err := c.Write(row); err != nil {
+			if err := c.Write(r.Image.CSVRow(row)); err != nil {
 				return err
 			}
 		}

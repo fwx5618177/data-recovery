@@ -16,8 +16,7 @@ package validator
 //   - DHT (Huffman tables) + DQT (quantization)
 //   - **不**支持：progressive (SOF2) / 12-bit / arithmetic coding / lossless
 //
-// 这覆盖 Photoshop / Lightroom / iPhone / 安卓相机 / 截图工具的 99%+ 输出。
-// Progressive 走 stdlib + 我们的 fallback。
+// 渐进式 JPEG 仅由标准库解码。
 //
 // 代码组织：
 //   - 本文件：framework + 入口 PartialDecode + entropy 解码主循环
@@ -29,6 +28,8 @@ import (
 	"fmt"
 	"image"
 	"io"
+
+	"data-recovery/internal/imagefile"
 )
 
 // PartialImage 是 PartialDecode 的输出
@@ -134,7 +135,10 @@ func (d *partialDecoder) parseSegments() error {
 		return errors.New("非 JPEG（缺 SOI）")
 	}
 	pos := 2
-	for pos+1 < len(d.data) {
+	for segments := 0; pos+1 < len(d.data); segments++ {
+		if segments >= 4096 {
+			return errors.New("JPEG 段数超限")
+		}
 		// 找 0xFF marker
 		if d.data[pos] != 0xFF {
 			pos++
@@ -176,8 +180,14 @@ func (d *partialDecoder) parseSegments() error {
 			// 其他 SOF 类型（progressive / arithmetic）—— 仍记录但 decode 时拒绝
 			d.sof = seg
 		case marker == 0xDB: // DQT
+			if len(d.dqt) >= 64 {
+				return fmt.Errorf("DQT 段过多")
+			}
 			d.dqt = append(d.dqt, seg)
 		case marker == 0xC4: // DHT
+			if len(d.dht) >= 64 {
+				return fmt.Errorf("DHT 段过多")
+			}
 			d.dht = append(d.dht, seg)
 		case marker == 0xDA: // SOS
 			d.sos = seg
@@ -205,6 +215,9 @@ func (d *partialDecoder) parseSOF() error {
 	}
 	d.height = int(binary.BigEndian.Uint16(p[1:3]))
 	d.width = int(binary.BigEndian.Uint16(p[3:5]))
+	if !imagefile.ValidDimensions(d.width, d.height) {
+		return errors.New("JPEG 尺寸超限")
+	}
 	d.componentCount = int(p[5])
 	if d.componentCount != 1 && d.componentCount != 3 {
 		return fmt.Errorf("仅支持 1/3 component，本文件 %d", d.componentCount)
@@ -222,6 +235,9 @@ func (d *partialDecoder) parseSOF() error {
 		}
 		if c.hSamp == 0 || c.vSamp == 0 || c.hSamp > 4 || c.vSamp > 4 {
 			return fmt.Errorf("component %d sampling 异常 (h=%d v=%d)", i, c.hSamp, c.vSamp)
+		}
+		if int(c.id) != i+1 || c.qSelect >= 4 || c.hSamp > 2 || c.vSamp > 2 || ((i > 0 || d.componentCount == 1) && c.hSamp*c.vSamp != 1) {
+			return errors.New("不支持的 JPEG 分量或采样参数")
 		}
 		c.blocksPerMCU = c.hSamp * c.vSamp
 		if c.hSamp > d.maxHSamp {
@@ -245,7 +261,7 @@ func (d *partialDecoder) parseDQTs() error {
 		for pos < len(p) {
 			pq := int(p[pos] >> 4)   // 0=8-bit, 1=16-bit
 			tq := int(p[pos] & 0x0F) // table id 0..3
-			if tq > 3 {
+			if tq > 3 || pq > 1 {
 				return fmt.Errorf("quant table id %d 越界", tq)
 			}
 			pos++
@@ -291,7 +307,7 @@ func (d *partialDecoder) parseDHTs() error {
 				totalVals += bits[i]
 			}
 			pos += 16
-			if pos+totalVals > len(p) {
+			if totalVals == 0 || totalVals > 256 || pos+totalVals > len(p) {
 				return errors.New("huffman HUFFVAL 截断")
 			}
 			vals := make([]uint8, totalVals)
@@ -347,6 +363,9 @@ func buildHuffTable(bits [16]int, vals []uint8) (*huffTable, error) {
 			for huffsize[i] != size {
 				code <<= 1
 				size++
+			}
+			if code >= (1<<size)-1 {
+				return nil, errors.New("无效的 JPEG Huffman 码长")
 			}
 			huffcode[i] = code
 			code++

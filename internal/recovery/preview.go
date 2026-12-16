@@ -45,7 +45,10 @@ func (e *Engine) ReadFilePreview(id string, limit int) ([]byte, error) {
 	if limit <= 0 {
 		limit = 1 << 20
 	}
-	limit = min(limit, 8<<20)
+	return e.readPreview(id, min(limit, 8<<20))
+}
+
+func (e *Engine) readPreview(id string, limit int) ([]byte, error) {
 	e.mu.Lock()
 	if e.closed {
 		e.mu.Unlock()

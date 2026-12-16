@@ -55,6 +55,7 @@ const (
 // FileRecoveryRecord 记录一次恢复操作中单个文件的落地情况，
 // 用于前端展示失败清单和"只重试失败文件"功能。
 type FileRecoveryRecord struct {
+	Image       *ImageResult      `json:"image,omitempty"`
 	FileID      string            `json:"fileId"`
 	FileName    string            `json:"fileName"`
 	Category    string            `json:"category"`
@@ -75,7 +76,7 @@ type RecoveryResult struct {
 	ManifestPath   string                `json:"manifestPath,omitempty"`
 	Succeeded      int                   `json:"success"`       // 完整恢复 + validator 判 valid
 	LowConfidence  int                   `json:"lowConfidence"` // 走 _low_confidence/ 子目录（validator 判不完全可靠）
-	Partial        int                   `json:"partial"`       // 大小不完整恢复
+	Partial        int                   `json:"partial"`       // 已导出，内容或来源需核对
 	Failed         int                   `json:"failed"`        // 写盘失败 / 读源盘出错
 	Skipped        int                   `json:"skipped"`       // validator 判 invalid → 拒绝交付
 	Duplicates     int                   `json:"duplicates"`    // 跨源 SHA-256 去重数量
@@ -92,6 +93,7 @@ type ntfsRecoverySource struct {
 // exfatRecoverySource 保存 exFAT 文件恢复所需的一切：
 // 起始簇 / 分区偏移 / boot sector（算 cluster→byte 要）。
 type exfatRecoverySource struct {
+	Bitmap          *exfat.AllocationBitmap
 	Entry           exfat.DirEntry
 	Boot            *exfat.BootSector
 	PartitionOffset int64
@@ -99,6 +101,7 @@ type exfatRecoverySource struct {
 
 // fatRecoverySource 保存 FAT12/16/32 文件恢复所需
 type fatRecoverySource struct {
+	Live            *fatLiveIndex
 	Entry           fat.DirEntry
 	Boot            *fat.BootSector
 	PartitionOffset int64
@@ -113,7 +116,8 @@ type extRecoverySource struct {
 
 // Engine 恢复引擎 — 整个系统的顶层协调器
 type Engine struct {
-	mu sync.RWMutex
+	imagePreview sync.Mutex
+	mu           sync.RWMutex
 
 	sigDB        *signature.SignatureDB
 	reader       disk.DiskReader

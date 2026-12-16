@@ -11,8 +11,8 @@
 //	✅ 读 boot sector、根目录、子目录（含已删除条目）
 //	✅ 按 UTF-16 拼接多段 FileName 条目得到完整文件名
 //	✅ 连续存储文件（NoFatChain=1）的恢复
-//	⚠️ 碎片文件（NoFatChain=0，需要走 FAT 链）仅识别，不恢复 —— 建议用 R-Studio
-//	⚠️ Allocation Bitmap 没做；已删除簇是否被覆写靠"从 cluster 读到什么就是什么"
+//	✅ 碎片文件使用活动 FAT 链，输出前检查链长与有效数据长度
+//	读取已删除文件时检查可用的活动分配位图。已释放的簇仍可能曾被覆盖。
 //	⚠️ UP-case table 没做；文件名大小写匹配不区分（但显示原样保留）
 //	❌ 文件系统检查 / 修复 / VBR 备份回滚（非本项目范围）
 package exfat
@@ -43,7 +43,8 @@ type BootSector struct {
 	FirstClusterOfRootDirectory uint32 // 根目录起始簇号（通常 ≥ 2）
 	BytesPerSectorShift         uint8  // 2^N 字节/扇区，N 在 [9, 12]（512-4096）
 	SectorsPerClusterShift      uint8  // 2^N 扇区/簇
-	NumberOfFats                uint8  // FAT 数（1 或 2）
+	ActiveFat                   uint8
+	NumberOfFats                uint8 // FAT 数（1 或 2）
 
 	// 计算字段
 	BytesPerSector    int64 // = 1 << BytesPerSectorShift
@@ -84,19 +85,23 @@ func ParseBootSector(reader disk.DiskReader, offset int64) (*BootSector, error) 
 		BytesPerSectorShift:         buf[108],
 		SectorsPerClusterShift:      buf[109],
 		NumberOfFats:                buf[110],
+		ActiveFat:                   buf[106] & 1,
 	}
 
 	// 合理性校验
 	if bs.BytesPerSectorShift < 9 || bs.BytesPerSectorShift > 12 {
 		return nil, fmt.Errorf("异常的 BytesPerSectorShift: %d", bs.BytesPerSectorShift)
 	}
-	if bs.SectorsPerClusterShift > 25 { // cluster size 上限 32MB（2^25 * 512）
+	if int(bs.SectorsPerClusterShift)+int(bs.BytesPerSectorShift) > 25 { // up to 32 MiB
 		return nil, fmt.Errorf("异常的 SectorsPerClusterShift: %d", bs.SectorsPerClusterShift)
 	}
 	if bs.NumberOfFats != 1 && bs.NumberOfFats != 2 {
 		return nil, fmt.Errorf("异常的 NumberOfFats: %d", bs.NumberOfFats)
 	}
-	if bs.FirstClusterOfRootDirectory < 2 {
+	if bs.ActiveFat >= bs.NumberOfFats {
+		return nil, fmt.Errorf("无效的活动 FAT")
+	}
+	if bs.FirstClusterOfRootDirectory < 2 || uint64(bs.FirstClusterOfRootDirectory) >= uint64(bs.ClusterCount)+2 {
 		return nil, fmt.Errorf("根目录起始簇号无效: %d", bs.FirstClusterOfRootDirectory)
 	}
 
@@ -120,7 +125,7 @@ func (bs *BootSector) ClusterToByteOffset(cluster uint32, partitionOffset int64)
 		clusterInHeap*bs.ClusterSize
 }
 
-// FatByteOffset 返回第一个 FAT 的绝对字节偏移（FAT 链解析时用到）。
+// FatByteOffset 返回活动 FAT 的绝对字节偏移（FAT 链解析时用到）。
 func (bs *BootSector) FatByteOffset(partitionOffset int64) int64 {
-	return partitionOffset + int64(bs.FatOffset)*bs.BytesPerSector
+	return partitionOffset + (int64(bs.FatOffset)+int64(bs.ActiveFat)*int64(bs.FatLength))*bs.BytesPerSector
 }

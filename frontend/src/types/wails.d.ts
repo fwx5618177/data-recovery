@@ -118,7 +118,17 @@ export interface RecoveryProgress {
   [key: string]: unknown
 }
 
+export interface ImageResult {
+  status: 'decoded' | 'damaged' | 'unverified' | 'repaired' | 'thumbnail'
+  detail: string
+  method?: string
+  copyPath?: string
+  copySha256?: string
+  copyBytes?: number
+}
+
 export interface FileRecoveryRecord {
+  image?: ImageResult
   fileId: string
   fileName: string
   category?: string
@@ -426,6 +436,8 @@ export interface WailsApp {
     mode: string,
   ): Promise<void>
   GetBadSectors(): Promise<BadSector[]>
+  PreviewImage(fileID: string): Promise<{ jpeg: string; embedded: boolean; method?: string }>
+  RepairImage(path: string, dir: string): Promise<ImageResult>
   ReadFilePreview(fileID: string, maxBytes: number): Promise<Uint8Array | string>
 
   // ---- 加密卷 & RAID ----

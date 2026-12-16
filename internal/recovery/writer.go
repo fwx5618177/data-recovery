@@ -19,7 +19,7 @@ import (
 	"data-recovery/internal/android"
 	"data-recovery/internal/btrfs"
 	"data-recovery/internal/disk"
-	"data-recovery/internal/exfat"
+
 	"data-recovery/internal/ext4"
 	"data-recovery/internal/fat"
 	"data-recovery/internal/ntfs"
@@ -39,6 +39,8 @@ const LowConfidenceThreshold = 0.5
 
 // SafeWriter 安全文件写入器 — 确保恢复的文件正确写入磁盘
 type SafeWriter struct {
+	photoBytes []byte
+	inferred   bool
 	root       *os.Root
 	archive    *android.EntryStream
 	ctx        context.Context
@@ -246,28 +248,20 @@ func (w *SafeWriter) nextBatchNo(confBucket, cat string) int {
 	return batchNo
 }
 
-// WriteEXFATFile 按簇列表写出文件，最后一个簇裁剪到原文件长度。
-func (w *SafeWriter) WriteEXFATFile(file *types.RecoveredFile, clusters []uint32, boot *exfat.BootSector, base int64, path string) error {
-	if boot == nil {
-		return fmt.Errorf("缺少 exFAT 启动扇区")
-	}
-	return w.writeClusters(file, path, clusters, boot.ClusterSize, base, boot.ClusterToByteOffset)
-}
-
 func (w *SafeWriter) WriteFATFile(file *types.RecoveredFile, clusters []uint32, boot *fat.BootSector, base int64, path string) error {
-	if boot == nil {
-		return fmt.Errorf("缺少 FAT 启动扇区")
+	if boot == nil || file == nil {
+		return fmt.Errorf("缺少 FAT 启动扇区或文件")
 	}
-	return w.writeClusters(file, path, clusters, int64(boot.ClusterSize), base, boot.ClusterToByteOffset)
+	return w.writeClusters(file, path, clusters, int64(boot.ClusterSize), base, file.Size, boot.ClusterToByteOffset)
 }
 
-func (w *SafeWriter) writeClusters(file *types.RecoveredFile, path string, clusters []uint32, clusterSize, base int64, offset func(uint32, int64) int64) error {
+func (w *SafeWriter) writeClusters(file *types.RecoveredFile, path string, clusters []uint32, clusterSize, base, valid int64, offset func(uint32, int64) int64) error {
 	if file == nil || file.Size <= 0 || clusterSize <= 0 || len(clusters) == 0 {
 		return fmt.Errorf("文件或簇列表无效")
 	}
 	return w.output(file, path, file.Size, func(out io.Writer) error {
 		buf := make([]byte, min(file.Size, clusterSize, int64(w.bufSize)))
-		remaining := file.Size
+		remaining := valid
 		for _, c := range clusters {
 			if remaining == 0 {
 				break
@@ -278,7 +272,10 @@ func (w *SafeWriter) writeClusters(file *types.RecoveredFile, path string, clust
 			}
 			remaining -= n
 		}
-		return nil
+		if remaining != 0 {
+			return io.ErrUnexpectedEOF
+		}
+		return streamRange(out, nil, 0, file.Size-valid, true, buf)
 	})
 }
 

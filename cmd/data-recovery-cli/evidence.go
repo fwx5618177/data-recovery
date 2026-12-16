@@ -132,6 +132,13 @@ func readRecoveryManifest(root *os.Root, name string) ([]forensics.CustodyFile, 
 			return nil, fmt.Errorf("恢复文件路径不在清单所在目录: %s", entry.OutputPath)
 		}
 		files = append(files, forensics.CustodyFile{Path: p, SHA256: entry.SHA256})
+		if im := entry.Image; im != nil && im.CopyPath != "" {
+			copyPath, err := filepath.Abs(im.CopyPath)
+			if err != nil || disk.IsDevicePath(im.CopyPath) || filepath.Dir(copyPath) != filepath.Dir(p) || len(im.CopySHA256) != 64 || im.CopyBytes <= 0 {
+				return nil, errors.New("图片副本路径或摘要无效")
+			}
+			files = append(files, forensics.CustodyFile{Path: copyPath, SHA256: im.CopySHA256})
+		}
 	}
 	if len(files) == 0 || counts.Success != m.Summary.Success || counts.Partial != m.Summary.Partial || counts.Failed != m.Summary.Failed || counts.Skipped != m.Summary.Skipped {
 		return nil, errors.New("恢复清单没有可校验的文件或汇总与记录不符")

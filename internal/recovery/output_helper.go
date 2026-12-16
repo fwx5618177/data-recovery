@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"data-recovery/internal/imagefile"
 	"data-recovery/internal/types"
 )
 
@@ -55,7 +56,7 @@ func (w *SafeWriter) output(file *types.RecoveredFile, path string, expected int
 		return fmt.Errorf("创建输出目录失败: %w", err)
 	}
 	tmpName := filepath.Join(dir, ".recovery-"+rand.Text())
-	tmp, err := root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	tmp, err := root.OpenFile(tmpName, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return fmt.Errorf("创建临时文件失败: %w", err)
 	}
@@ -85,7 +86,25 @@ func (w *SafeWriter) output(file *types.RecoveredFile, path string, expected int
 	}
 
 	digest := h.Sum(nil)
-	if err := verifyOutput(root, tmpName, digest); err != nil {
+	// Verify once after closing the writer. Keep the same bytes used for
+	// verification so the decoder sees exactly the logical file exported.
+	if isPhoto(file) && stat.Size() <= imagefile.MaxPhotoBytes {
+		in, err := root.Open(tmpName)
+		if err != nil {
+			return err
+		}
+		w.photoBytes = make([]byte, stat.Size())
+		_, readErr := io.ReadFull(in, w.photoBytes)
+		size, statErr := in.Stat()
+		closeErr := in.Close()
+		if err := errors.Join(readErr, statErr, closeErr); err != nil {
+			return err
+		}
+		got := sha256.Sum256(w.photoBytes)
+		if size.Size() != stat.Size() || !os.SameFile(stat, size) || !sha256Equal(got[:], digest) {
+			return errors.New("图片读取校验失败")
+		}
+	} else if err := verifyOutput(root, tmpName, digest); err != nil {
 		return err
 	}
 	if w.ctx != nil && w.ctx.Err() != nil {

@@ -48,36 +48,36 @@ check-perms:
 
 # 本地构建（自动识别平台）
 build: check-wails
-	$(WAILS) build
+	$(WAILS) build -tags nodynamic
 
 # ===== 交叉编译目标 =====
 # 原始系统被盗并被重置到 Windows 时，用户可能在 macOS 或 Linux 上构建并回挂源盘扫描。
 # 以下提供三平台的交叉编译目标。
 
 build-windows: check-wails
-	$(WAILS) build -platform windows/amd64
+	$(WAILS) build -tags nodynamic -platform windows/amd64
 
 build-windows-arm64: check-wails
-	$(WAILS) build -platform windows/arm64
+	$(WAILS) build -tags nodynamic -platform windows/arm64
 
 build-darwin: check-wails
-	$(WAILS) build -platform darwin/arm64
+	$(WAILS) build -tags nodynamic -platform darwin/arm64
 
 build-darwin-universal: check-wails
-	$(WAILS) build -platform darwin/universal
+	$(WAILS) build -tags nodynamic -platform darwin/universal
 
 build-linux: check-wails
-	$(WAILS) build -platform linux/amd64
+	$(WAILS) build -tags nodynamic -platform linux/amd64
 
 build-linux-arm64: check-wails
-	$(WAILS) build -platform linux/arm64
+	$(WAILS) build -tags nodynamic -platform linux/arm64
 
 # 一键构建三平台（amd64）
 build-all: build-darwin build-linux build-windows
 
 # ===== 质量 =====
 cli:
-	go build -trimpath -o build/bin/data-recovery-cli$(shell go env GOEXE) ./cmd/data-recovery-cli
+	go build -tags nodynamic -trimpath -o build/bin/data-recovery-cli$(shell go env GOEXE) ./cmd/data-recovery-cli
 
 cli-package:
 	bash scripts/package-disk-cli.sh $(or $(TARGET_OS),$(shell go env GOOS)) $(or $(TARGET_ARCH),$(shell go env GOARCH))

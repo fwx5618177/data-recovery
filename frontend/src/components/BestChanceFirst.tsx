@@ -1,3 +1,4 @@
+import type { FilePreview } from '../photo'
 import React, { useEffect, useMemo, useState } from 'react'
 import { bucketFiles, BUCKETS, confidenceTier } from '../recovery-helpers'
 import { formatSize } from '../formatters'
@@ -22,7 +23,7 @@ interface BestChanceFirstProps {
   onBulkSelect?: (fileIds: string[]) => void
   onDrillBucket?: (bucketKey: string) => void
   onSwitchToAdvanced?: () => void
-  onRequestPreview?: (file: any) => Promise<string | null>
+  onRequestPreview?: (file: any) => Promise<FilePreview | null>
 }
 
 export default function BestChanceFirst({
@@ -103,7 +104,7 @@ function BucketCard({
   files: any[]
   onRecover: () => void
   onDrillIn: () => void
-  onRequestPreview?: (file: any) => Promise<string | null>
+  onRequestPreview?: (file: any) => Promise<FilePreview | null>
 }) {
   const count = files.length
   const empty = count === 0
@@ -162,16 +163,16 @@ function BucketCard({
 
 /**
  * PhotoThumbStrip —— 照片桶的缩略图条。
- * 懒加载最多 4 张 —— 直接从源盘读取前若干字节组 data URL；失败静默不影响卡片。
+ * 懒加载最多 4 张 —— 后端按恢复时的文件映射解码并缩放；失败静默不影响卡片。
  */
 function PhotoThumbStrip({
   files,
   onRequestPreview,
 }: {
   files: any[]
-  onRequestPreview?: (file: any) => Promise<string | null>
+  onRequestPreview?: (file: any) => Promise<FilePreview | null>
 }) {
-  const [thumbs, setThumbs] = useState<Record<string, string>>({}) // { [fileId]: dataURL }
+  const [thumbs, setThumbs] = useState<Record<string, FilePreview | null>>({})
 
   useEffect(() => {
     if (!onRequestPreview) return
@@ -179,13 +180,13 @@ function PhotoThumbStrip({
     ;(async () => {
       for (const f of files) {
         if (cancelled) return
-        if (thumbs[f.id]) continue
+        if (Object.hasOwn(thumbs, f.id)) continue
         try {
           const url = await onRequestPreview(f)
           if (cancelled) return
-          if (url) setThumbs((prev) => ({ ...prev, [f.id]: url }))
+          setThumbs((prev) => ({ ...prev, [f.id]: url }))
         } catch {
-          // 忽略预览失败（bad sector / 已解压覆盖等）—— 卡片仍能正常操作
+          if (!cancelled) setThumbs((prev) => ({ ...prev, [f.id]: null }))
         }
       }
     })()
@@ -200,9 +201,11 @@ function PhotoThumbStrip({
       {files.map((f) => (
         <div key={f.id} className="bucket-card__thumb" title={f.fileName}>
           {thumbs[f.id] ? (
-            <img src={thumbs[f.id]} alt={f.fileName} />
+            <img src={thumbs[f.id]?.url} title={thumbs[f.id]?.note} alt={f.fileName} />
           ) : (
-            <div className="bucket-card__thumb-placeholder muted">加载中…</div>
+            <div className="bucket-card__thumb-placeholder muted">
+              {thumbs[f.id] === null ? '无预览' : '加载中…'}
+            </div>
           )}
           <div className="bucket-card__thumb-badge">
             <ConfidenceBadge file={f} size="sm" />

@@ -35,6 +35,7 @@ export type DirectActionId =
   | 'verify-custody'
   | 'load-nsrl'
   | 'lookup-vt'
+  | 'repair-image'
   | 'find-duplicates'
   | 'export-diagnostics'
   | 'bad-sectors'
@@ -602,11 +603,22 @@ export const TOOLS: ToolDef[] = [
     target: { kind: 'modal', modalId: 'ocr-search' },
   },
   {
+    id: 'other-image-repair',
+    categoryId: 'other',
+    name: { zh: '图片验证与修复', en: 'Verify and repair an image' },
+    description: {
+      zh: '检查已导出的图片。单独保存可解码的 JPEG、PNG 修复副本或内嵌缩略图。',
+      en: 'Check an exported photo and save a repaired copy or embedded thumbnail separately.',
+    },
+    iconName: 'FileSearch',
+    target: { kind: 'action', actionId: 'repair-image' },
+  },
+  {
     id: 'other-duplicates',
     categoryId: 'other',
     name: { zh: '查找重复 / 相似图片', en: 'Duplicate Image Finder' },
     description: {
-      zh: '基于感知哈希 (pHash) 识别恢复目录中的重复与高度相似照片，一键预览并清理冗余。',
+      zh: '基于感知哈希 (aHash) 识别恢复目录中的重复与高度相似照片，一键预览并清理冗余。',
       en: 'Find exact and near-duplicate photos via perceptual hashing with batch cleanup.',
     },
     iconName: 'GitCompare',

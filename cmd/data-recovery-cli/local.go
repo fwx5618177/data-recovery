@@ -19,7 +19,9 @@ import (
 	appcore "data-recovery/cmd/data-recovery"
 	"data-recovery/internal/backup"
 	"data-recovery/internal/desktoptools"
+	"data-recovery/internal/imagefile"
 	"data-recovery/internal/ocr"
+	"data-recovery/internal/recovery"
 	"data-recovery/internal/storageplan"
 )
 
@@ -41,6 +43,7 @@ var localSpecs = []localSpec{
 	{"update-check", "", true},
 	{"install-tool", "--tool adb|tesseract", true},
 	{"update-pending", "", false},
+	{"photo-repair", "--image FILE --output NEW_DIR", true},
 	{"duplicates", "--dir DIR [--distance 1..64]", false},
 	{"nsrl", "--database FILE --sha256 HEX", false},
 	{"virustotal", "--sha256 HEX", true},
@@ -207,7 +210,7 @@ func runLocalIO(ctx context.Context, spec localSpec, p localArgs, in io.Reader, 
 	result := object{"schema": "data-recovery.local/v1", "action": name}
 	if spec.review {
 		switch name {
-		case "diagnostics", "mtp-pull", "ptp-pull", "ios-backup":
+		case "photo-repair", "diagnostics", "mtp-pull", "ptp-pull", "ios-backup":
 			dir, binding, err := storageplan.PreviewDestination(p["output"])
 			if err != nil {
 				return nil, err
@@ -221,6 +224,15 @@ func runLocalIO(ctx context.Context, spec localSpec, p localArgs, in io.Reader, 
 			return nil, err
 		}
 		plan := object{"action": name, "options": p, "cwd": cwd, "version": a.GetAppVersion(), "schema": "data-recovery.local-plan/v1"}
+		var photo []byte
+		if name == "photo-repair" {
+			photo, err = imagefile.ReadPhoto(ctx, p["image"])
+			if err != nil {
+				return nil, err
+			}
+			defer clear(photo)
+			plan["sourceSha256"] = fmt.Sprintf("%x", sha256.Sum256(photo))
+		}
 		var installation *desktoptools.InstallPlan
 		if name == "install-tool" {
 			installation, err = desktoptools.Plan(p["tool"])
@@ -254,6 +266,22 @@ func runLocalIO(ctx context.Context, spec localSpec, p localArgs, in io.Reader, 
 		}
 		if approval != digest {
 			return nil, errors.New("操作与审核过的参数或工作目录不一致，请重新预览")
+		}
+		if name == "photo-repair" {
+			if err := createLocalDestination(p["output"], p["parentBinding"]); err != nil {
+				return nil, err
+			}
+			im, err := recovery.RepairImageSnapshot(ctx, photo, p["image"], p["output"])
+			if err != nil {
+				return nil, err
+			}
+			result["result"], result["sourceSha256"] = im, plan["sourceSha256"]
+			if im.Status != "decoded" && im.Status != "repaired" {
+				result["status"] = "partial"
+				return result, errPartial
+			}
+			result["status"] = "complete"
+			return result, nil
 		}
 		if installation != nil {
 			if err = desktoptools.InstallChecked(ctx, p["tool"], installation.Digest); err != nil {

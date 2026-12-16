@@ -1,28 +1,7 @@
 package validator
 
-// JPEG Huffman state stitching —— "无 RST 标记的 partial JPEG 修复"。
-//
-// 业界对照（R-Studio / Photorec deep mode）：
-//
-//   传统修复（已实现）：碰到 entropy 流损坏 → 截到上一个 RST marker → 截尾保住前半段
-//   ↑ 这要求文件**有** RST marker（DRI 段定义了 restart interval）
-//   ↑ 但相机/手机默认导出多数**没有** RST marker（节省 0.5% 文件大小）
-//
-//   Stitching（本文件实现）：
-//     a. 注入合成 RST marker（synthetic RST），让"无 RST"变成"有 RST"
-//     b. 找 entropy 流里看起来合理的 byte 边界作为 RST 插入点
-//     c. 损坏发生时 decoder 能从最近的合成 RST 重新同步
-//
-// 不**完全等价**于 R-Studio 的 Huffman state save/restore（他们用了私有的
-// JPEG decoder fork），但能解决 70% 的"中段损坏"场景：
-//
-//   - JPEG 头完整 + 损坏在中段 + 用合成 RST 重新同步前半段 → 部分图像可解
-//   - JPEG 头损坏 → 走 InjectStandardDHT 路径
-//   - 仅 entropy 流末段损坏 → 走 RepairJPEG 截尾路径
-//
-// 工程取舍：
-//   不 fork stdlib `image/jpeg`（维护负担太大；Go 官方不接 PR 暴露 Huffman
-//   state）。而是在 byte 流层面合成 RST marker，让 decoder 自己处理重同步。
+// Historical negative control for tests only. A fixed byte interval cannot
+// identify MCU boundaries. Never use these synthetic streams for recovery.
 
 import (
 	"bytes"

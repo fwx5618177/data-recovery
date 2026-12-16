@@ -1,6 +1,7 @@
 package signature
 
 import (
+	"encoding/binary"
 	hexlib "encoding/hex"
 	"sort"
 
@@ -110,6 +111,20 @@ func (db *SignatureDB) AllHeaders() []HeaderEntry {
 	return entries
 }
 
+// ftyp length varies with the number of compatible brands. The minor
+// version is not part of a format signature.
+func ftypHeaders(brands ...string) [][]byte {
+	var headers [][]byte
+	for length := 16; length <= 128; length += 4 {
+		for _, brand := range brands {
+			h := binary.BigEndian.AppendUint32(nil, uint32(length))
+			h = append(h, "ftyp"...)
+			headers = append(headers, append(h, brand...))
+		}
+	}
+	return headers
+}
+
 // initSignatures 初始化所有内置文件签名
 // 签名数据来源于各文件格式的官方规范，魔术字节均经过验证
 //
@@ -138,7 +153,7 @@ func (db *SignatureDB) initSignatures() {
 		Footers: [][]byte{
 			hex("ffd9"), // EOI (End of Image) 标记
 		},
-		MaxSize: 50 * MB,
+		MaxSize: 64 * MB,
 	})
 
 	// PNG - 无损压缩图片格式，8 字节固定 header
@@ -152,7 +167,7 @@ func (db *SignatureDB) initSignatures() {
 		Footers: [][]byte{
 			hex("49454e44ae426082"), // IEND chunk + CRC
 		},
-		MaxSize: 50 * MB,
+		MaxSize: 64 * MB,
 	})
 
 	// GIF - 动图格式，两个版本：GIF87a 和 GIF89a
@@ -295,47 +310,28 @@ func (db *SignatureDB) initSignatures() {
 		Extension:   "mp4",
 		Description: "MP4/MOV 视频",
 		Category:    types.CategoryVideo,
-		Headers: [][]byte{
-			hex("0000001466747970"), // 20 字节 ftyp atom
-			hex("0000001866747970"), // 24 字节 ftyp atom（最常见）
-			hex("0000001c66747970"), // 28 字节 ftyp atom
-			hex("0000002066747970"), // 32 字节 ftyp atom
-		},
-		MaxSize: 4 * GB,
+		Headers:     ftypHeaders(""),
+		MaxSize:     4 * GB,
 	})
 
 	// HEIC / HEIF - Apple iPhone（iOS 11+ 默认）/ 现代相机用的 HEVC 静态图像。
 	// 同样是 ftyp ISO BMFF 容器，通过 brand 字段区分（"heic" / "heix" / "mif1" / "msf1"）。
 	// brand 在 ftyp atom 内部 offset 8 起 4 字节；签名包括 ftyp_size + "ftyp" + brand 共 12 字节。
-	// 覆盖最常见的 size = 24/32 两种 ftyp 头：
+
 	db.add(&types.FileSignature{
 		Extension:   "heic",
 		Description: "HEIC/HEIF 图像（iPhone 默认）",
 		Category:    types.CategoryImage,
-		Headers: [][]byte{
-			hex("000000186674797068656963"), // size=24 + ftyp + "heic"
-			hex("000000186674797068656978"), // "heix"
-			hex("00000018667479706d696631"), // "mif1"
-			hex("00000018667479706d736631"), // "msf1"
-			hex("000000206674797068656963"), // size=32 + ftyp + "heic"
-			hex("000000206674797068656978"), // size=32 + "heix"
-			hex("00000020667479706d696631"), // size=32 + "mif1"
-			hex("000000186674797068657663"), // "hevc" (HEVC 视频，iOS 录像)
-			hex("000000186674797068657678"), // "hevx"
-		},
-		MaxSize: 256 * MB, // HEIC 单图通常 1-5MB，但带 burst / live photo 可能大
+		Headers:     ftypHeaders("heic", "heix", "heim", "heis", "hevc", "hevx", "hevm", "hevs", "mif1", "msf1"),
+		MaxSize:     256 * MB, // HEIC 单图通常 1-5MB，但带 burst / live photo 可能大
 	})
 	// AVIF - AV1 静态图像，HEIC 的开源对手，Chrome / Firefox 已支持
 	db.add(&types.FileSignature{
 		Extension:   "avif",
 		Description: "AVIF 图像（AV1）",
 		Category:    types.CategoryImage,
-		Headers: [][]byte{
-			hex("00000020667479706176696600000000"), // size=32 + ftyp + "avif"
-			hex("000000186674797061766966"),         // size=24 + ftyp + "avif"
-			hex("0000001c667479706176696600000000"), // size=28 + ftyp + "avif"
-		},
-		MaxSize: 256 * MB,
+		Headers:     ftypHeaders("avif", "avis"),
+		MaxSize:     256 * MB,
 	})
 
 	// MKV - Matroska 视频容器，基于 EBML (Extensible Binary Meta Language)
