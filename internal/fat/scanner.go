@@ -175,6 +175,12 @@ func (s *Scanner) ScanDirectory(
 	partitionOffset int64,
 	onFound func(FoundFile),
 ) error {
+	return s.ScanDirectoryIndexed(ctx, bs, partitionOffset, onFound, nil)
+}
+
+// ScanDirectoryIndexed reports the directory clusters actually visited.
+// A partial listing may still be useful, but must not certify ownership.
+func (s *Scanner) ScanDirectoryIndexed(ctx context.Context, bs *BootSector, partitionOffset int64, onFound func(FoundFile), onDirectoryCluster func(uint32)) error {
 	const maxDepth = 32
 	visited := make(map[uint32]bool)
 
@@ -196,13 +202,24 @@ func (s *Scanner) ScanDirectory(
 		}
 		buf := make([]byte, sizeBytes)
 		n, err := s.reader.ReadAt(buf, offset)
-		if err != nil && n == 0 {
+		if err != nil {
 			return fmt.Errorf("读 FAT12/16 根目录失败: %w", err)
+		}
+		if n != len(buf) {
+			return io.ErrUnexpectedEOF
 		}
 		rootData = buf[:n]
 	}
 
-	return s.walk(ctx, bs, partitionOffset, rootData, "", 0, maxDepth, visited, onFound)
+	if err := s.walk(ctx, bs, partitionOffset, rootData, "", 0, maxDepth, visited, onFound); err != nil {
+		return err
+	}
+	if onDirectoryCluster != nil {
+		for c := range visited {
+			onDirectoryCluster(c)
+		}
+	}
+	return ctx.Err()
 }
 
 // readClusterChain 从 startCluster 开始沿 FAT 链把所有 cluster 的字节拼起来返回
@@ -216,7 +233,7 @@ func (s *Scanner) readClusterChain(
 		return nil, nil
 	}
 	chain, err := FollowFATChain(s.reader, bs, partitionOffset, startCluster)
-	if err != nil && len(chain) == 0 {
+	if err != nil {
 		return nil, err
 	}
 	var out []byte
@@ -228,11 +245,14 @@ func (s *Scanner) readClusterChain(
 		visited[c] = true
 		off := bs.ClusterToByteOffset(c, partitionOffset)
 		if off < 0 {
-			break
+			return nil, fmt.Errorf("目录簇偏移无效")
 		}
 		n, rerr := s.reader.ReadAt(clusterBuf, off)
-		if rerr != nil || n != len(clusterBuf) {
-			break
+		if rerr != nil {
+			return nil, rerr
+		}
+		if n != len(clusterBuf) {
+			return nil, io.ErrUnexpectedEOF
 		}
 		out = append(out, clusterBuf[:n]...)
 	}
@@ -250,8 +270,9 @@ func (s *Scanner) walk(
 	onFound func(FoundFile),
 ) error {
 	if depth > maxDepth {
-		return nil
+		return fmt.Errorf("目录深度超限")
 	}
+	var incomplete error
 	entries := parseDirEntries(dirData)
 	for _, e := range entries {
 		if ctx.Err() != nil {
@@ -269,10 +290,12 @@ func (s *Scanner) walk(
 				continue
 			}
 			sub, err := s.readClusterChain(bs, partitionOffset, e.FirstCluster, visited)
-			if err != nil || len(sub) == 0 {
-				continue
+			if err == nil && len(sub) > 0 {
+				err = s.walk(ctx, bs, partitionOffset, sub, childPath, depth+1, maxDepth, visited, onFound)
 			}
-			_ = s.walk(ctx, bs, partitionOffset, sub, childPath, depth+1, maxDepth, visited, onFound)
+			if err != nil {
+				incomplete = err
+			}
 			continue
 		}
 
@@ -290,5 +313,5 @@ func (s *Scanner) walk(
 			})
 		}
 	}
-	return nil
+	return incomplete
 }

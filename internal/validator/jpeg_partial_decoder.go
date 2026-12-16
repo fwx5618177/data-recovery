@@ -110,6 +110,7 @@ type partialDecoder struct {
 
 	// scan-time entropy stream
 	entropyStart int
+	restart      int
 }
 
 type component struct {
@@ -189,6 +190,11 @@ func (d *partialDecoder) parseSegments() error {
 				return fmt.Errorf("DHT 段过多")
 			}
 			d.dht = append(d.dht, seg)
+		case marker == 0xDD:
+			if len(seg.data) != 2 {
+				return errors.New("DRI 长度异常")
+			}
+			d.restart = int(binary.BigEndian.Uint16(seg.data))
 		case marker == 0xDA: // SOS
 			d.sos = seg
 			d.entropyStart = pos + segLen
@@ -426,6 +432,7 @@ func (br *bitReader) ensure(n uint8) error {
 		if b == 0xFF {
 			// byte stuff: FF 00 → FF
 			if br.pos >= len(br.data) {
+				br.pos--
 				return io.EOF
 			}
 			next := br.data[br.pos]

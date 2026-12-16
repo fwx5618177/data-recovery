@@ -134,18 +134,33 @@ func (e *Engine) recoverWithRoot(parent context.Context, fileIDs []string, outpu
 		result:    &RecoveryResult{Total: len(targetFiles) + len(missing)},
 	}
 	batch.progress("")
+	defer batch.discardPending()
 	// Preserve source order for sequential access (including Android tar streams).
 	for _, file := range targetFiles {
 		if ctx.Err() != nil {
 			break
 		}
+		queued := file.Source == "carver" && isPhoto(file) && file.Size > 0 && file.Size <= int64(writer.bufSize)
+		if !queued {
+			batch.drain()
+		} else if len(batch.pending) >= maxPendingPhotos {
+			batch.finishFirst()
+		}
+		if ctx.Err() != nil {
+			break
+		}
 		batch.progress(file.FileName)
 		if ctx.Err() != nil {
 			break
 		}
-		e.recoverOne(batch, file, opts)
-		batch.progress(file.FileName)
+		if queued {
+			batch.queuePhoto(file, opts)
+		} else {
+			e.recoverOne(batch, file, opts)
+			batch.progress(file.FileName)
+		}
 	}
+	batch.drain()
 	for _, id := range missing {
 		if ctx.Err() != nil {
 			break
@@ -209,6 +224,7 @@ func (e *Engine) recoveryTargets(fileIDs []string) ([]*types.RecoveredFile, []st
 const duplicateFile FileRecoveryState = "duplicate"
 
 type recoveryBatch struct {
+	pending   []pendingPhoto
 	writer    *SafeWriter
 	validator *validator.Validator
 	callbacks RecoverCallbacks
@@ -264,18 +280,27 @@ func (e *Engine) recoverOne(b *recoveryBatch, file *types.RecoveredFile, opts Re
 			return
 		}
 	}
+	path, err := w.recoveryPath(file, opts)
+	if err != nil {
+		b.record(file, RecoveryStateSkipped, "", "生成输出路径失败: "+err.Error(), started)
+		return
+	}
+	err = e.writeSource(w, file, path)
+	b.completeFile(file, path, started, err)
+}
+
+func (w *SafeWriter) recoveryPath(file *types.RecoveredFile, opts RecoverOptions) (string, error) {
 	dir := w.outputDir
 	if opts.ArchiveByExifDate && file.Category == types.CategoryImage {
 		if sub := exifArchiveSubdir(w.reader, file); sub != "" {
 			dir = filepath.Join(dir, sub)
 		}
 	}
-	path, err := w.GenerateOutputPath(file, dir)
-	if err != nil {
-		b.record(file, RecoveryStateSkipped, "", "生成输出路径失败: "+err.Error(), started)
-		return
-	}
-	err = e.writeSource(w, file, path)
+	return w.GenerateOutputPath(file, dir)
+}
+
+func (b *recoveryBatch) completeFile(file *types.RecoveredFile, path string, started time.Time, err error) {
+	w := b.writer
 	if err != nil {
 		var partial *PartialWriteError
 		msg := err.Error()
@@ -295,7 +320,7 @@ func (e *Engine) recoverOne(b *recoveryBatch, file *types.RecoveredFile, opts Re
 	w.seenHashes[file.SHA256] = path
 	state, msg := RecoveryStateSuccess, ""
 	var result *ImageResult
-	if photo {
+	if isPhoto(file) {
 		im, copyErr := w.inspectPhoto(file, w.photoBytes, path)
 		if copyErr != nil {
 			im.Detail += "；" + copyErr.Error()

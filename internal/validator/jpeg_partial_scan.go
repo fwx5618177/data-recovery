@@ -201,10 +201,16 @@ func (d *partialDecoder) decodeBlock(br *bitReader, c component, dcPred *int32, 
 		if s == 0 {
 			if r == 15 {
 				// ZRL: skip 16
+				if k > 48 {
+					return errPartialJPEG("AC 零游程越界")
+				}
 				k += 16
 				continue
 			}
 			// EOB
+			if r != 0 {
+				return errPartialJPEG("无效的 AC 结束码")
+			}
 			break
 		}
 		k += int(r)

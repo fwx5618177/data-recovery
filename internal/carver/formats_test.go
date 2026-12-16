@@ -3,7 +3,11 @@ package carver
 import (
 	"archive/zip"
 	"bytes"
+	"context"
+	"encoding/base64"
 	"encoding/binary"
+	"image"
+	"image/jpeg"
 	"math/rand"
 	"testing"
 
@@ -382,5 +386,60 @@ func TestDetectAAC_OnlyOneFrameRejected(t *testing.T) {
 	size := detectAACSize(reader, 0, int64(len(data)))
 	if size != 0 {
 		t.Errorf("孤立单帧 AAC 应被拒收，实际 size=%d", size)
+	}
+}
+
+func TestMissingEOIBounds(t *testing.T) {
+	var buf bytes.Buffer
+	img := image.NewGray(image.Rect(0, 0, 161, 123))
+	for i := range img.Pix {
+		img.Pix[i] = uint8(i * 37)
+	}
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	raw := buf.Bytes()[:buf.Len()-2]
+	for _, suffix := range [][]byte{nil, {0xff}, bytes.Repeat([]byte{0}, 262144), append(bytes.Repeat([]byte{0}, 200), 0xff, 0xd9), bytes.Repeat([]byte{0x39}, 128), {0xff, 0xd8, 0xff, 0xe0}} {
+		data := append(bytes.Clone(raw), suffix...)
+		if got := detectJPEGSize(testutil.NewMemReader(data), 0, int64(len(data))); got != int64(len(raw)) {
+			t.Fatalf("suffix %d got %d want %d", len(suffix), got, len(raw))
+		}
+	}
+	for _, bad := range [][]byte{raw[:len(raw)/2], append(bytes.Clone(raw[:len(raw)/2]), make([]byte, 4096)...), minimalJPEG()[:len(minimalJPEG())-2]} {
+		if got := detectJPEGSize(testutil.NewMemReader(bad), 0, int64(len(bad))); got != 0 {
+			t.Fatalf("accepted incomplete stream %d", got)
+		}
+	}
+}
+
+func TestProgressiveEntropySuffix(t *testing.T) {
+	for _, ending := range [][]byte{{0x22, 0xdf}, {0x22, 0xff, 0}, {0x23, 0x80, 0x81}} {
+		for _, fill := range []byte{0, 255} {
+			data := append(bytes.Clone(ending), bytes.Repeat([]byte{fill}, 64)...)
+			if got := progressivePrefix(data); !bytes.Equal(got, ending) {
+				t.Fatalf("got %x want %x", got, ending)
+			}
+		}
+	}
+}
+
+// Optimized gray image with one-bit DC/AC codes. All 576 blocks are zeros.
+func TestJPEGFillInsideCleanScan(t *testing.T) {
+	header, err := base64.StdEncoding.DecodeString("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCADAAMABAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := append(append(header, make([]byte, 144)...), 255, 217)
+	if _, err = jpeg.Decode(bytes.NewReader(data)); err != nil {
+		t.Fatal(err)
+	}
+	reader := testutil.NewMemReader(data)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if detectJPEGSizeContext(ctx, reader, 0, int64(len(data))) != 0 {
+		t.Fatal("ignored cancellation")
+	}
+	if got := detectJPEGSize(reader, 0, int64(len(data))); got != int64(len(data)) {
+		t.Fatalf("clean optimized jpeg truncated at %d", got)
 	}
 }

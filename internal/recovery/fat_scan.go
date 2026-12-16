@@ -125,14 +125,14 @@ func (e *Engine) runFATScan(
 					})
 				}
 				perPart := 0
-				live := &fatLiveIndex{starts: make(map[uint32]bool)}
+				live := &fatLiveIndex{dirs: make(fatOccupancy)}
 				// 节流 progress emit —— 让前端在大目录树场景下也能看到 FilesFound 实时增长
 				const dirWalkProgressInterval = 500 * time.Millisecond
 				lastDirEmit := time.Now()
 
-				err := scanner.ScanDirectory(ctx, p.BootSector, p.Offset, func(ff fat.FoundFile) {
+				err := scanner.ScanDirectoryIndexed(ctx, p.BootSector, p.Offset, func(ff fat.FoundFile) {
 					if !ff.Entry.IsDeleted {
-						live.starts[ff.Entry.FirstCluster] = true
+						live.starts = append(live.starts, ff.Entry.FirstCluster)
 					}
 					file := fatEntryToRecoveredFile(ff, p.BootSector)
 					if file == nil {
@@ -158,7 +158,7 @@ func (e *Engine) runFATScan(
 							CurrentFile: fmt.Sprintf("FAT 目录: %s", ff.FullPath),
 						})
 					}
-				})
+				}, live.dirs.mark)
 				if err != nil {
 					logger.Warn("FAT 目录遍历失败", "partition", label, "err", err)
 				} else {
@@ -226,14 +226,6 @@ func (e *Engine) cacheFATSource(id string, src fatRecoverySource) {
 	e.fatSources[id] = src
 }
 
-// A FAT value can be a surviving deletion chain. Reject actual conflicts
-// with live file starts, including those later in the directory traversal.
-// Publish the completed immutable index under Engine.mu before reading it.
-type fatLiveIndex struct {
-	starts map[uint32]bool
-	ready  bool
-}
-
 func (e *Engine) recoverFATFile(writer *SafeWriter, file *types.RecoveredFile, outputPath string) error {
 	e.mu.RLock()
 	source, ok := e.fatSources[file.ID]
@@ -255,9 +247,13 @@ func (e *Engine) recoverFATFile(writer *SafeWriter, file *types.RecoveredFile, o
 		return fmt.Errorf("构造 FAT cluster 列表失败: %w", err)
 	}
 	if source.Entry.IsDeleted {
+		owned, err := source.Live.occupied(writer.ctx, reader, source.Boot, source.PartitionOffset)
+		if err != nil {
+			return fmt.Errorf("FAT 活动簇归属不明: %w", err)
+		}
 		for _, c := range clusters {
-			if source.Live.starts[c] {
-				return fmt.Errorf("FAT 簇 %d 已被现存文件占用", c)
+			if owned.has(c) || source.Live.dirs.has(c) {
+				return fmt.Errorf("FAT 簇 %d 已被现存文件或目录占用", c)
 			}
 		}
 	}

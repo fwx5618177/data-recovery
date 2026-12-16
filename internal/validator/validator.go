@@ -154,7 +154,18 @@ func (v *Validator) validateJPEGMode(offset, size int64, mode Mode) Result {
 	}
 
 	// 检查 SOI (Start Of Image): FF D8
-	header, err := v.readAt(offset, 4)
+	// Reuse the entropy check's read for the header and trailer. On a raw
+	// volume even a two-byte request can trigger a sector read.
+	var full, header, tail []byte
+	var err error
+	if size <= 32<<20 {
+		full, err = v.readAt(offset, int(size))
+		if err == nil {
+			header, tail = full[:4], full[len(full)-2:]
+		}
+	} else {
+		header, err = v.readAt(offset, 4)
+	}
 	if err != nil {
 		return Result{IsValid: false, Confidence: 0, Message: fmt.Sprintf("读取 JPEG 头部失败: %v", err)}
 	}
@@ -167,7 +178,9 @@ func (v *Validator) validateJPEGMode(offset, size int64, mode Mode) Result {
 	}
 
 	// 检查 EOI (End Of Image): FF D9
-	tail, err := v.readAt(offset+size-2, 2)
+	if tail == nil {
+		tail, err = v.readAt(offset+size-2, 2)
+	}
 	hasEOI := err == nil && tail[0] == 0xFF && tail[1] == 0xD9
 	if hasEOI {
 		confidence += 0.2
@@ -206,22 +219,22 @@ func (v *Validator) validateJPEGMode(offset, size int64, mode Mode) Result {
 
 	// Fast 路径到此为止，再用一次熵流健康度打分（不拖慢一个数量级，只多读一次字节流）
 
-	if size > 100 && size <= 32*1024*1024 {
-		full, err := v.readAt(offset, int(size))
-		if err == nil {
-			health := computeJPEGHealth(full)
-			switch {
-			case health >= 0.92:
-				confidence += 0.3 // 熵流干净 + 头尾齐全 → 大概率能 Decode
-				messages = append(messages, fmt.Sprintf("熵流健康 %.0f%%（fast path）", health*100))
-			case health >= 0.7:
-				confidence += 0.1
-				messages = append(messages, fmt.Sprintf("熵流中等 %.0f%%", health*100))
-			default:
-				confidence = 0
-				messages = append(messages, fmt.Sprintf("熵流破损 %.0f%%（fast path 判废）", health*100))
-			}
+	if full != nil {
+		health := computeJPEGHealth(full)
+		switch {
+		case health >= 0.92:
+			confidence += 0.3 // 熵流干净 + 头尾齐全 → 大概率能 Decode
+			messages = append(messages, fmt.Sprintf("熵流健康 %.0f%%（fast path）", health*100))
+		case health >= 0.7:
+			confidence += 0.1
+			messages = append(messages, fmt.Sprintf("熵流中等 %.0f%%", health*100))
+		default:
+			confidence = 0
+			messages = append(messages, fmt.Sprintf("熵流破损 %.0f%%（fast path 判废）", health*100))
 		}
+	}
+	if !hasEOI {
+		confidence = 0
 	}
 	if confidence > 1.0 {
 		confidence = 1.0

@@ -75,6 +75,8 @@ data-recovery-cli local photo-repair --image ./export/PIC.JPG --output ./copies-
 
 JPEG、PNG、GIF、BMP、WebP 和 TIFF 使用 Go 标准库或 `golang.org/x/image` 解码。HEIC/HEIF 静态图使用 `gen2brain/h265`，AVIF 静态图使用 `gen2brain/avif`。正式包和 Makefile 使用 `-tags nodynamic` 内置 AVIF 的 WebAssembly 解码器。Windows 手工编译也请添加这个标签，否则 AVIF 只标为未验证。多帧、多页和动画仅解出首帧时不会判定整份文件通过。
 
+自 v3.1.1 起，深度扫描可发现部分缺少结束标记（EOI）的 JPEG。旧报告未列出这些照片时，请针对只读镜像重新运行 `scan --mode deep`。基线图要求能读出完整的压缩块，渐进式图仅在候选边界试解码。连续填充、文件尾或下一张 JPEG 的起点可触发检查。发现候选不会改写源盘。执行 `recover` 后，核对清单里的原始输出和另存的修复副本，`partial` 会使 CLI 返回 1。能解码仍可能缺少画面细节，不能据此认定与原图逐字节一致。
+
 照片解码输入上限为 64 MiB、单边 16384 像素、总计 6400 万像素。OCR、查重和 JPEG 局部解码使用较小的资源预算。超过解码上限的文件仍可尝试原始导出。JPEG 重启标记和 PNG 块边界支持最多 8 个断点，累计前向搜索间隙不超过 16 MiB。文件系统来源只使用该文件的逻辑字节，仅深度扫描的签名候选可向后搜索。重组通过解码也要核对画面，已覆盖的像素无法从覆盖后的字节还原。
 
 ### 可选 RAW 解码

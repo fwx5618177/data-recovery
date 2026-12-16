@@ -497,7 +497,7 @@ func (e *Engine) Scan(
 
 			// 调用格式解析器确定文件大小
 			if fileSize == 0 {
-				fileSize = e.determineFileSize(bbReader, m.Offset, m.Signature, endOffset-m.Offset)
+				fileSize = e.determineFileSize(ctx, bbReader, m.Offset, m.Signature, endOffset-m.Offset)
 			}
 			if fileSize <= 0 || fileSize > endOffset-m.Offset {
 				return
@@ -944,6 +944,7 @@ func (e *Engine) fragmentationPass(parentCtx context.Context, files []*types.Rec
 //
 // 解析器与分类器共享当前读取块。连续的跨块小读由 probeReader 合并。
 func (e *Engine) determineFileSize(
+	ctx context.Context,
 	reader disk.DiskReader,
 	offset int64,
 	sig *types.FileSignature,
@@ -959,7 +960,7 @@ func (e *Engine) determineFileSize(
 
 	switch sig.Extension {
 	case "jpg", "jpeg":
-		size = detectJPEGSize(reader, offset, maxSize)
+		size = detectJPEGSizeContext(ctx, reader, offset, maxSize)
 	case "png":
 		size = detectPNGSize(reader, offset, maxSize)
 	case "pdf":

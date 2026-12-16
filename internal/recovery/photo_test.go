@@ -425,3 +425,154 @@ func TestMultiGapJPEG(t *testing.T) {
 		t.Fatalf("JPEG three-gap repair failed: %s", c.method)
 	}
 }
+
+func TestDeepMissingJPEGEnd(t *testing.T) {
+	whole := testPhoto(t, 257, false)
+	body := whole[:len(whole)-2]
+	other := testPhoto(t, 129, true)
+	for _, tc := range []struct {
+		name   string
+		suffix []byte
+	}{
+		{"eof", nil},
+		{"padded-neighbour", append(make([]byte, 4096), other...)},
+		{"ff-fill", bytes.Repeat([]byte{255}, 65536)},
+		{"adjacent-png", other},
+		{"adjacent-jpeg", testPhoto(t, 87, false)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			disk := append(make([]byte, 65539), body...)
+			disk = append(disk, tc.suffix...)
+			e := NewEngine()
+			defer e.Shutdown()
+			res, err := e.Scan(reviewImage(t, disk), types.ScanDeep, ScanCallbacks{})
+			checkReview(t, err)
+			var f *types.RecoveredFile
+			for _, v := range res.Files {
+				if v.Offset == 65539 {
+					f = v
+				}
+			}
+			if f == nil || f.Size != int64(len(body)) || f.IsValid {
+				t.Fatalf("expected exact unverified JPEG prefix (%d bytes), got %+v", len(body), f)
+			}
+			preview, err := e.PreviewImage(f.ID)
+			checkReview(t, err)
+			if preview.Method != "end-marker" {
+				t.Fatal(preview.Method)
+			}
+			out, err := e.Recover([]string{f.ID}, t.TempDir(), RecoverCallbacks{})
+			checkReview(t, err)
+			rec := out.Records[0]
+			if rec.State != RecoveryStatePartial || rec.Image == nil || rec.Image.Status != "repaired" || rec.Image.Method != "end-marker" {
+				t.Fatalf("unexpected recovery %+v", rec)
+			}
+			for path, want := range map[string][]byte{rec.OutputPath: body, rec.Image.CopyPath: whole} {
+				got, err := os.ReadFile(path)
+				checkReview(t, err)
+				if !bytes.Equal(want, got) {
+					t.Fatal("unexpected bytes", path, len(got))
+				}
+			}
+		})
+	}
+}
+
+func TestCarvedPhotoPipeline(t *testing.T) {
+	for _, cancel := range []bool{false, true} {
+		img := make([]byte, 65536)
+		for i := 0; i < 12; i++ {
+			img = append(img, testPhoto(t, 96+i%10, false)...)
+			img = append(img, make([]byte, 512)...)
+		}
+		e := NewEngine()
+		defer e.Shutdown()
+		res, err := e.Scan(reviewImage(t, img), types.ScanDeep, ScanCallbacks{})
+		checkReview(t, err)
+		var ids []string
+		for _, f := range res.Files {
+			ids = append(ids, f.ID)
+		}
+		if len(ids) != 12 {
+			t.Fatal(ids)
+		}
+		dir := t.TempDir()
+		var peak int
+		count := func() int {
+			n := 0
+			checkReview(t, filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+				if strings.HasPrefix(filepath.Base(path), ".recovery-") {
+					n++
+				}
+				return err
+			}))
+			return n
+		}
+		out, err := e.Recover(ids, dir, RecoverCallbacks{OnProgress: func(p types.RecoveryProgress) {
+			peak = max(peak, count())
+			if cancel && peak >= 2 {
+				e.StopRecovery()
+			}
+		}})
+		if peak < 2 || peak > 8 || count() != 0 {
+			t.Fatalf("pending peak %d, left %d", peak, count())
+		}
+		if cancel {
+			if err == nil || len(e.GetLastRecoveryResult()) != 0 {
+				t.Fatal("published on cancel", err)
+			}
+			continue
+		}
+		checkReview(t, err)
+		if out.Succeeded != 10 || len(out.Records) != 12 {
+			t.Fatalf("duplicates lost: %+v", out)
+		}
+		for i, r := range out.Records {
+			if r.FileID != ids[i] {
+				t.Fatal("changed order")
+			}
+			if i < 10 {
+				got, err := os.ReadFile(r.OutputPath)
+				checkReview(t, err)
+				if !bytes.Equal(got, testPhoto(t, 96+i, false)) {
+					t.Fatal("wrong photo", i)
+				}
+			}
+		}
+	}
+}
+
+func TestFATRejectsInteriorOwner(t *testing.T) {
+	for _, dir := range []bool{false, true} {
+		img, _ := fragmentedFATImage()
+		root := img[81*512:]
+		copy(root[32:64], root[:32])
+		root[0] = 0xe5
+		binary.LittleEndian.PutUint16(root[26:], 4)
+		binary.LittleEndian.PutUint32(root[28:], 512)
+		if dir {
+			root[32+11] = 0x10
+			clear(img[113*512 : 116*512])
+		}
+		e := NewEngine()
+		defer e.Shutdown()
+		r, err := e.Scan(reviewImage(t, img), types.ScanQuick, ScanCallbacks{})
+		checkReview(t, err)
+		var id string
+		for _, f := range r.Files {
+			if f.IsDeleted {
+				id = f.ID
+			}
+		}
+		if id == "" {
+			t.Fatal("deleted entry missing")
+		}
+		if _, err = e.ReadFilePreview(id, 512); err == nil {
+			t.Errorf("preview exposed live tail, dir=%v", dir)
+		}
+		out, err := e.Recover([]string{id}, t.TempDir(), RecoverCallbacks{})
+		if err == nil && (out.Failed != 1 || out.Succeeded != 0) {
+			t.Errorf("export exposed live tail, dir=%v", dir)
+		}
+	}
+}

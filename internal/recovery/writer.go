@@ -87,10 +87,18 @@ func NewSafeWriter(reader disk.DiskReader, outputDir string) *SafeWriter {
 
 // WriteFile 写出按特征识别的连续文件。首段通过签名检查后才开始写入。
 func (w *SafeWriter) WriteFile(file *types.RecoveredFile, path string) error {
-	if file == nil || file.Size <= 0 || file.Offset < 0 || w.reader == nil {
-		return fmt.Errorf("雕刻文件或读取器无效")
+	if file == nil {
+		return fmt.Errorf("雕刻文件无效")
 	}
-	return w.output(file, path, file.Size, func(out io.Writer) error {
+	return w.output(file, path, file.Size, w.carvedStream(file))
+}
+
+func (w *SafeWriter) carvedStream(file *types.RecoveredFile) func(io.Writer) error {
+	return func(out io.Writer) error {
+		if file == nil || file.Size <= 0 || file.Offset < 0 || w.reader == nil {
+			return fmt.Errorf("雕刻文件或读取器无效")
+		}
+
 		buf := make([]byte, min(file.Size, int64(w.bufSize)))
 		n, err := w.reader.ReadAt(buf, file.Offset)
 		if err != nil && !(err == io.EOF && n == len(buf)) {
@@ -106,7 +114,7 @@ func (w *SafeWriter) WriteFile(file *types.RecoveredFile, path string) error {
 			return err
 		}
 		return streamRange(out, w.reader, file.Offset+int64(n), file.Size-int64(n), false, buf)
-	})
+	}
 }
 
 // WriteNTFSFile 使用 NTFS MFT 条目的 DataRuns 恢复文件

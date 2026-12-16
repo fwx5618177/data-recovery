@@ -2,6 +2,7 @@ package carver
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
@@ -9,6 +10,8 @@ import (
 	"math"
 
 	"data-recovery/internal/disk"
+	"data-recovery/internal/imagefile"
+	"data-recovery/internal/validator"
 	"data-recovery/internal/zipstructure"
 )
 
@@ -60,9 +63,17 @@ func readUint32LE(reader disk.DiskReader, offset int64) (uint32, error) {
 
 // detectJPEGSize 解析 JPEG marker 结构来精确确定文件大小
 func detectJPEGSize(reader disk.DiskReader, offset int64, maxSize int64) int64 {
+	return detectJPEGSizeContext(context.Background(), reader, offset, maxSize)
+}
+
+func detectJPEGSizeContext(ctx context.Context, reader disk.DiskReader, offset, maxSize int64) int64 {
+	if ctx.Err() != nil || offset < 0 || maxSize < 4 || maxSize > math.MaxInt64-offset {
+		return 0
+	}
 	endLimit := offset + maxSize
 	pos := offset + 2 // 跳过 FFD8 SOI marker
-	hasFrame := false
+	var frame byte
+	hasRestart := false
 
 	for pos < endLimit-1 {
 		// 读取当前字节，寻找 FF 前缀
@@ -79,7 +90,7 @@ func detectJPEGSize(reader disk.DiskReader, offset int64, maxSize int64) int64 {
 		markerPos := pos
 		for {
 			markerPos++
-			if markerPos >= endLimit {
+			if markerPos >= endLimit || (markerPos%4096 == 0 && ctx.Err() != nil) {
 				return 0
 			}
 			b, err = readBytesAt(reader, markerPos, 1)
@@ -92,8 +103,9 @@ func detectJPEGSize(reader disk.DiskReader, offset int64, maxSize int64) int64 {
 		}
 
 		marker := b[0]
+
 		if marker == 0xc0 || marker == 0xc2 {
-			hasFrame = true
+			frame = marker
 		}
 		pos = markerPos + 1 // pos 现在指向 marker 类型字节之后
 
@@ -124,16 +136,24 @@ func detectJPEGSize(reader disk.DiskReader, offset int64, maxSize int64) int64 {
 			pos += sosLen // 跳过 SOS header
 
 			// 在熵编码数据中扫描寻找下一个有效 marker
-			foundPos, foundMarker := scanJPEGEntropy(reader, pos, endLimit)
+			foundPos, marker := scanJPEGEntropy(ctx, reader, pos, endLimit, frame != 0)
 			if foundPos < 0 {
-				return 0 // 未找到结束标记
+				return 0
 			}
-			// A second SOI bounds the verified prefix. Never absorb a neighbouring image.
-			if foundMarker == 0xd8 && hasFrame && foundPos > pos {
-				return foundPos - offset
+			if marker == 0 || marker == 0xd8 || (frame == 0xc0 && !jpegContinuation(marker) && marker != 0xd9) {
+				end := missingJPEGEnd(ctx, reader, offset, pos, foundPos, frame, hasRestart && marker == 0xd8)
+				if end > 0 || marker != 0 || foundPos == endLimit || ctx.Err() != nil {
+					return end
+				}
+				// An optimized Huffman table can encode flat areas as long
+				// zero runs. If verification failed, resume ordinary marker
+				// parsing once, without repeatedly decoding the same prefix.
+				foundPos, marker = scanJPEGEntropy(ctx, reader, foundPos-1, endLimit, false)
+				if foundPos < 0 || marker == 0 || marker == 0xd8 {
+					return 0
+				}
 			}
-			if foundMarker == 0xD9 {
-				// FFD9 = EOI, 文件在 FF D9 之后结束
+			if marker == 0xd9 {
 				return foundPos + 2 - offset
 			}
 			// 找到其他 marker 段，继续解析（pos 指向该 marker 的 FF 字节）
@@ -150,65 +170,109 @@ func detectJPEGSize(reader disk.DiskReader, offset int64, maxSize int64) int64 {
 		if segLen < 2 {
 			return 0 // 长度字段包含自身的 2 字节，最小值为 2
 		}
+		if marker == 0xdd && segLen == 4 && pos <= endLimit-4 {
+			interval, err := readBytesAt(reader, pos+2, 2)
+			hasRestart = err == nil && binary.BigEndian.Uint16(interval) != 0
+		}
 		pos += segLen
 	}
 
 	return 0
 }
 
-// scanJPEGEntropy 扫描 JPEG 熵编码数据区域
-// 在 [start, limit) 范围内寻找有效 marker（非字节填充、非 RST）
-// 返回 (marker 的 FF 位置, marker 类型字节)
-// 未找到时返回 (-1, 0)
-func scanJPEGEntropy(reader disk.DiskReader, start, limit int64) (int64, byte) {
-	const bufSize = 8192
-	buf := make([]byte, bufSize)
-	pos := start
+func jpegContinuation(m byte) bool {
+	return m == 0xc4 || m == 0xda || m == 0xdb || m == 0xdd || m == 0xfe || (m >= 0xe0 && m <= 0xef)
+}
 
-	for pos < limit {
-		readLen := limit - pos
-		if readLen > bufSize {
-			readLen = bufSize
-		}
+func missingJPEGEnd(ctx context.Context, reader disk.DiskReader, offset, start, stop int64, frame byte, restartFragment bool) int64 {
+	if frame == 0 || stop <= start || stop-offset > imagefile.MaxPhotoBytes || ctx.Err() != nil {
+		return 0
+	}
+	raw, err := readBytesAt(reader, offset, int(stop-offset))
+	if err != nil || int64(len(raw)) != stop-offset {
+		return 0
+	}
+	if frame == 0xc2 {
+		return int64(validator.ProgressiveJPEGPrefix(ctx, progressivePrefix(raw)))
+	}
+	end := validator.JPEGScanEnd(ctx, raw)
+	// Preserve a DRI-bounded fragment for the separate restart stitcher.
+	if end == 0 && restartFragment && ctx.Err() == nil {
+		return stop - offset
+	}
+	return int64(end)
+}
 
-		n, _ := reader.ReadAt(buf[:readLen], pos)
-		if n < 2 {
+const jpegFillRun = 64
+
+// Only remove the observed run. Compressed bytes are not UTF-8. A stuffed
+// FF 00 can end the final scan and its zero is part of the JPEG.
+func progressivePrefix(raw []byte) []byte {
+	n := len(raw)
+	if n < jpegFillRun {
+		return raw
+	}
+	last := raw[n-1]
+	if last != 0 && last != 255 {
+		return raw
+	}
+	for n > 0 && raw[n-1] == last {
+		n--
+	}
+	if len(raw)-n < jpegFillRun {
+		return raw
+	}
+	if last == 0 && n > 0 && raw[n-1] == 255 {
+		n++
+	}
+	return raw[:n]
+}
+
+// scanJPEGEntropy returns the next marker or a bounded candidate prefix
+// (marker 0). A fill run only triggers verification. By itself it never
+// authorizes exporting a prefix. Preserve byte stuffing across buffer edges.
+func scanJPEGEntropy(ctx context.Context, reader disk.DiskReader, start, limit int64, probeFill bool) (int64, byte) {
+	var buf [8192]byte
+	pending := false
+	zeros, ones := 0, 0
+	for pos := start; pos < limit; {
+		if ctx.Err() != nil {
 			return -1, 0
 		}
-
-		for i := 0; i < n-1; i++ {
-			if buf[i] != 0xFF {
-				continue
-			}
-
-			next := buf[i+1]
-
-			// FF00: 字节填充（转义），跳过
-			if next == 0x00 {
-				i++ // 跳过 00 字节
-				continue
-			}
-
-			// FFFF: 连续填充 FF
-			if next == 0xFF {
-				continue
-			}
-
-			// FFD0-FFD7: RST (Restart) marker，继续扫描
-			if next >= 0xD0 && next <= 0xD7 {
-				i++ // 跳过 RST marker 字节
-				continue
-			}
-
-			// 找到有效 marker（可能是 EOI 或新的 marker 段）
-			return pos + int64(i), next
+		want := min(int64(len(buf)), limit-pos)
+		n, err := reader.ReadAt(buf[:want], pos)
+		if n <= 0 || (err != nil && err != io.EOF) {
+			return -1, 0
 		}
-
-		// 移动到下一块，保留最后 1 字节以防 FF 恰好在边界
-		pos += int64(n) - 1
+		for i, b := range buf[:n] {
+			if pending && b != 255 {
+				if b != 0 && (b < 0xd0 || b > 0xd7) {
+					return pos + int64(i) - 1, b
+				}
+			}
+			pending = b == 255
+			if probeFill {
+				switch b {
+				case 0:
+					zeros++
+					ones = 0
+				case 255:
+					ones++
+					zeros = 0
+				default:
+					zeros, ones = 0, 0
+				}
+				if zeros >= jpegFillRun || ones >= jpegFillRun {
+					return pos + int64(i) + 1, 0
+				}
+			}
+		}
+		pos += int64(n)
+		if int64(n) != want {
+			return -1, 0
+		}
 	}
-
-	return -1, 0
+	return limit, 0
 }
 
 // =========================================================================

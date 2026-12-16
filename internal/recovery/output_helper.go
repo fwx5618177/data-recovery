@@ -47,21 +47,50 @@ func (w *SafeWriter) output(file *types.RecoveredFile, path string, expected int
 		}
 		defer root.Close()
 	}
+	stage, err := w.stageOutput(root, path, expected, stream)
+	if err != nil {
+		return err
+	}
+	return w.publishOutput(stage, file, stage.syncClose())
+}
+
+// A staged file is private until its own sync, close and read-back succeed.
+// Only syncClose may run on a worker. All source reads, hashing, naming,
+// duplicate decisions and publication remain on the recovery goroutine.
+type stagedOutput struct {
+	root               *os.Root
+	tmp                *os.File
+	tmpName, rel, path string
+	stat               os.FileInfo
+	digest             []byte
+	expected           int64
+}
+
+func (s *stagedOutput) syncClose() error {
+	return errors.Join(s.tmp.Sync(), s.tmp.Close())
+}
+
+func (w *SafeWriter) stageOutput(root *os.Root, path string, expected int64, stream func(io.Writer) error) (*stagedOutput, error) {
 	rel, err := filepath.Rel(root.Name(), path)
 	if err != nil || !filepath.IsLocal(rel) {
-		return fmt.Errorf("输出路径不在恢复目录内")
+		return nil, fmt.Errorf("输出路径不在恢复目录内")
 	}
 	dir := filepath.Dir(rel)
 	if err := root.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("创建输出目录失败: %w", err)
+		return nil, fmt.Errorf("创建输出目录失败: %w", err)
 	}
 	tmpName := filepath.Join(dir, ".recovery-"+rand.Text())
 	tmp, err := root.OpenFile(tmpName, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		return fmt.Errorf("创建临时文件失败: %w", err)
+		return nil, fmt.Errorf("创建临时文件失败: %w", err)
 	}
-	defer func() { _ = root.Remove(tmpName) }()
-	defer tmp.Close()
+	ready := false
+	defer func() {
+		if !ready {
+			_ = tmp.Close()
+			_ = root.Remove(tmpName)
+		}
+	}()
 
 	h := sha256.New()
 	out := io.MultiWriter(tmp, h)
@@ -69,23 +98,29 @@ func (w *SafeWriter) output(file *types.RecoveredFile, path string, expected int
 		out = contextWriter{w.ctx, out}
 	}
 	if err := stream(out); err != nil {
-		return err
+		return nil, err
 	}
 	stat, err := tmp.Stat()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if expected >= 0 && stat.Size() != expected {
-		return &PartialWriteError{OutputPath: path, Expected: expected, Written: stat.Size()}
+		return nil, &PartialWriteError{OutputPath: path, Expected: expected, Written: stat.Size()}
 	}
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
+	ready = true
+	return &stagedOutput{root: root, tmp: tmp, tmpName: tmpName, rel: rel, path: path, stat: stat, digest: h.Sum(nil), expected: expected}, nil
+}
 
-	digest := h.Sum(nil)
+func (w *SafeWriter) publishOutput(s *stagedOutput, file *types.RecoveredFile, syncErr error) error {
+	root, tmpName, rel, path := s.root, s.tmpName, s.rel, s.path
+	defer func() { _ = root.Remove(tmpName) }()
+	if syncErr != nil {
+		return syncErr
+	}
+	if w.ctx != nil && w.ctx.Err() != nil {
+		return w.ctx.Err()
+	}
+	stat, digest, expected := s.stat, s.digest, s.expected
 	// Verify once after closing the writer. Keep the same bytes used for
 	// verification so the decoder sees exactly the logical file exported.
 	if isPhoto(file) && stat.Size() <= imagefile.MaxPhotoBytes {
