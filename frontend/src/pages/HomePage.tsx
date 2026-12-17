@@ -1,4 +1,5 @@
 import { SourceActions, RefreshDrives } from '../components/DiskActions'
+import { DiskAccessNotice } from '../components/DiskAccessNotice'
 import { Button } from '../ui'
 import React from 'react'
 import {
@@ -9,8 +10,6 @@ import {
   Fingerprint,
   Wrench,
   ArrowRight,
-  KeyRound,
-  Settings,
   ShieldCheck,
   Sparkles,
   Disc,
@@ -69,26 +68,6 @@ const COLOR_PALETTE: Record<
     darkBg: 'rgba(100, 116, 139, 0.14)',
     darkText: '#94a3b8',
   },
-}
-
-export function getElevationHint(platform: string, locale: Locale): string {
-  if (locale === 'en') {
-    if (platform === 'darwin') {
-      return 'Restart with sudo in Terminal to access raw disks, or drag a .img disk image directly.'
-    }
-    if (platform === 'linux') {
-      return 'Restart with sudo or add your user to the disk group to read raw block devices.'
-    }
-    return 'Please relaunch as Administrator (UAC) to scan raw physical disks. Disk image files work without elevation.'
-  }
-  switch (platform) {
-    case 'darwin':
-      return '如需扫描真实物理盘，请点击右侧按钮进行管理员提权或在系统设置开启「完全磁盘访问权限」；扫描 .img 镜像文件免提权。'
-    case 'linux':
-      return '如需扫描真实物理盘，请点击右侧按钮提权，或使用 sudo / 加入 disk 组；扫描 .img 镜像文件无需 root 权限。'
-    default:
-      return '如需读取磁盘原始扇区，请点击右侧按钮通过 UAC 以管理员身份重启；扫描 .img 镜像文件无需管理员权限。'
-  }
 }
 
 export interface HomePageProps {
@@ -256,41 +235,14 @@ export function HomePage({
         </div>
 
         {/* Elevation / Pending Session / Error Alerts */}
-        {!isAdmin && (
-          <div className="banner banner--warning" style={{ marginBottom: 12 }}>
-            <AlertTriangle size={16} className="banner__icon" />
-            <div className="banner__content">
-              <div className="banner__title">
-                {isEn ? 'Running Without Raw Disk Privileges' : '当前未获取磁盘原始读写权限'}
-              </div>
-              <div className="banner__text">{getElevationHint(platform, locale)}</div>
-            </div>
-            <div className="banner__actions">
-              <Button
-                variant="solid"
-                size="small"
-                onClick={onRequestElevation}
-                disabled={isRequestingElevation}
-              >
-                <KeyRound size={12} />
-                <span>
-                  {isRequestingElevation
-                    ? isEn
-                      ? 'Authorizing…'
-                      : '正在请求授权…'
-                    : isEn
-                      ? 'Authorize & Relaunch'
-                      : '打开权限授权'}
-                </span>
-              </Button>
-              {platform === 'darwin' && (
-                <Button size="small" onClick={onOpenPermissionSettings}>
-                  <Settings size={12} />
-                  <span>{isEn ? 'Full Disk Access' : '完全磁盘访问设置'}</span>
-                </Button>
-              )}
-            </div>
-          </div>
+        {!isAdmin && platform && (
+          <DiskAccessNotice
+            platform={platform}
+            locale={locale}
+            isRequestingElevation={isRequestingElevation}
+            onRequestElevation={onRequestElevation}
+            onOpenPermissionSettings={onOpenPermissionSettings}
+          />
         )}
 
         {pendingSession && (

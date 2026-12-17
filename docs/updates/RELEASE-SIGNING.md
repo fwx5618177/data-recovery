@@ -17,13 +17,15 @@
 
 ## macOS
 
+本机 Apple 芯片调试可用 `make dmg-darwin`。它会构建 ARM64 应用并生成带 Applications 快捷方式的 DMG。正式发布工作流会为两种 Mac 架构各生成 DMG 和自动更新 ZIP。配置签名后先签名并公证应用与 CLI，再制作 DMG 并签名、公证和装订票据。设置 `REQUIRE_PLATFORM_SIGNING=true` 可在缺少平台凭据时阻止发布。
+
 使用装有 Xcode 命令行工具及 `notarytool`、`stapler` 的 macOS 主机。使用 [Apple Developer ID Application 证书](https://developer.apple.com/documentation/security/resolving-common-notarization-issues) 和带时间戳的 Hardened Runtime 签名。
 
 ```sh
 export REQUIRE_PLATFORM_SIGNING=true
 export MACOS_SIGN_IDENTITY='Developer ID Application: Example Company (TEAMID)'
 export MACOS_NOTARY_PROFILE='release-notary'
-bash scripts/sign-release-macos.sh build/bin/data-recovery.app build/bin/data-recovery-cli
+bash scripts/sign-release-macos.sh build/bin/data-recovery.app build/bin/data-recovery-cli build/bin/DataRecovery-local.dmg
 ```
 
 | 配置项 | 说明 |

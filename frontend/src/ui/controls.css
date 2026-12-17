@@ -1,5 +1,6 @@
 /* 将桌面端的明暗配色与控件密度映射到 Minerva 的公开变量。 */
 :root {
+  --z-popover: 9610;
   --primary-color: var(--accent);
   --primary-color-hover: var(--accent-hover);
   --primary-color-active: var(--accent-active);
@@ -7,6 +8,12 @@
   --success-color: var(--success);
   --warning-color: var(--warning);
   --info-color: var(--info);
+  --text-color: var(--text);
+  --surface-color: var(--bg-surface);
+  --surface-subtle-color: var(--bg-base);
+  --control-border-color: var(--border-strong);
+  --textarea-background: var(--bg-base);
+  --minerva-focus-ring-color: color-mix(in srgb, var(--accent) 28%, transparent);
   --foreground-color: var(--text);
   --background-color: var(--bg-surface);
   --text-inverse-color: var(--text-inverse);

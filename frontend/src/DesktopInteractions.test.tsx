@@ -211,3 +211,109 @@ describe('系统工具', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 })
+
+it('uses Minerva for the assistant, including the prompt, model and source picker', async () => {
+  const { WishDesk } = await import('./pages/WishDesk')
+  const close = vi.fn()
+  const app = {
+    PlanWish: vi.fn(async () => ({ kind: 'recover', digest: 'test', steps: [], notices: [] })),
+  } as unknown as WailsApp
+  await act(async () =>
+    root.render(
+      <WishDesk
+        app={app}
+        drives={drives}
+        busy={false}
+        en={false}
+        close={close}
+        surface={() => {}}
+      />,
+    ),
+  )
+  const dialog = document.querySelector<HTMLElement>('[data-minerva="modal"][data-part="content"]')!
+  expect(dialog).toBeTruthy()
+  const prompt = dialog.querySelector<HTMLTextAreaElement>('textarea[data-minerva="textarea"]')!
+  await click(dialog.querySelector('[role="checkbox"],input[type=checkbox]')!)
+  expect(dialog.querySelector('[data-minerva="input"]')).toBeTruthy()
+  await click(dialog.querySelector('[role="checkbox"],input[type=checkbox]')!)
+  const pick = (text: string) =>
+    Array.from(dialog.querySelectorAll('button')).find((el) => el.textContent?.trim() === text)!
+  await click(pick('找回年报'))
+  expect(prompt.value).toContain('年报')
+  const request = prompt.value
+  await click(pick('生成计划'))
+  expect(app.PlanWish).toHaveBeenCalledWith(request, '')
+  expect(dialog.querySelector('[data-minerva="select"][role="combobox"]')).toBeTruthy()
+  await click(dialog.querySelector('[aria-label="关闭"]')!)
+  expect(close).toHaveBeenCalledOnce()
+})
+
+it('keeps native Mac controls clear and uses the correct search shortcut', async () => {
+  for (const platform of ['darwin', 'windows', 'linux']) {
+    await act(async () =>
+      root.render(
+        <TopBar
+          platform={platform}
+          locale="zh"
+          theme="dark"
+          resolvedTheme="dark"
+          statusTitle="ready"
+          inWorkbenchOrRecovery={false}
+          onThemeChange={() => {}}
+          onOpenCommandPalette={() => {}}
+          onGoHome={() => {}}
+        />,
+      ),
+    )
+    expect(container.querySelector('header')?.dataset.platform).toBe(platform)
+    expect(container.querySelector('kbd')?.textContent).toBe(
+      platform === 'darwin' ? '⌘K' : 'Ctrl K',
+    )
+  }
+})
+
+it('shows installation instructions instead of reading unusable update history', async () => {
+  const app = { GetUpdateStatus: vi.fn() } as unknown as WailsApp
+  await act(async () =>
+    root.render(
+      <AboutModal
+        open
+        locale="zh"
+        wailsApp={app}
+        appVersion="test"
+        platform="darwin"
+        isAdmin={true}
+        resolvedTheme="dark"
+        updatePause="mac-location"
+        onClose={() => {}}
+      />,
+    ),
+  )
+  expect(container.textContent).toContain('应用程序')
+  expect(app.GetUpdateStatus).not.toHaveBeenCalled()
+  expect(button('检查更新').disabled).toBe(true)
+})
+
+it('separates macOS file access from running a privileged process', async () => {
+  const { DiskAccessNotice } = await import('./components/DiskAccessNotice')
+  const request = vi.fn(),
+    settings = vi.fn()
+  await act(async () =>
+    root.render(
+      <DiskAccessNotice
+        platform="darwin"
+        locale="zh"
+        onRequestElevation={request}
+        onOpenPermissionSettings={settings}
+      />,
+    ),
+  )
+  expect(container.textContent).toContain('文件模式')
+  expect(container.textContent).not.toContain('未授权')
+  expect(container.querySelector('[data-minerva=alert]')).toBeTruthy()
+  await click(button('完全磁盘访问设置'))
+  expect(settings).toHaveBeenCalledOnce()
+  expect(request).not.toHaveBeenCalled()
+  await click(button('以管理员身份重启'))
+  expect(request).toHaveBeenCalledOnce()
+})

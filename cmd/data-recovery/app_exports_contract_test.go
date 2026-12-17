@@ -60,6 +60,7 @@ func TestAppExportedIPCMethodsIntact(t *testing.T) {
 		"GetScanResults",
 		"GetSurfaceTask",
 		"GetUpdateStatus",
+		"GetUpdatePauseReason",
 		"IOSDirectCheck",
 		"IOSListDevices",
 		"IOSPair",

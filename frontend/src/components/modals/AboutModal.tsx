@@ -4,10 +4,12 @@ import { Database, CheckCircle, RefreshCw } from 'lucide-react'
 import type { Locale } from '../../catalog'
 import { getThemeTokens, type ResolvedTheme } from '../../theme'
 import { toast } from '../../toast'
+import { updateErrorMessage, updatePauseMessage } from '../../updates'
 import { UpdateManagement } from './UpdateManagement'
 import type { UpdateCheckResult, WailsApp } from '../../types/wails'
 
 export interface AboutModalProps {
+  updatePause?: string
   open: boolean
   wailsApp: WailsApp | null
   appVersion: string
@@ -43,6 +45,7 @@ const CAPABILITIES = [
 ]
 
 export function AboutModal({
+  updatePause = '',
   open,
   wailsApp,
   appVersion,
@@ -93,7 +96,11 @@ export function AboutModal({
       }
     } catch (err: any) {
       setCheckMsg(
-        (isEn ? 'Check failed: ' : '检查更新失败：') + String(err?.message || err || '网络不可达'),
+        (isEn ? 'Check failed: ' : '检查更新失败：') +
+          updateErrorMessage(
+            err?.message || err || (isEn ? 'Network unavailable' : '网络不可达'),
+            isEn,
+          ),
       )
     } finally {
       setChecking(false)
@@ -226,7 +233,7 @@ export function AboutModal({
               size="small"
               color="primary"
               onClick={handleCheckUpdate}
-              disabled={checking}
+              disabled={checking || !!updatePause}
               loading={checking}
               loadingText={isEn ? 'Checking…' : '检查中…'}
               startIcon={<RefreshCw size={12} />}
@@ -235,7 +242,13 @@ export function AboutModal({
             </Button>
           </div>
 
-          <UpdateManagement app={wailsApp} en={isEn} />
+          {updatePause ? (
+            <div className="update-panel" role="status">
+              {updatePauseMessage(updatePause, isEn)}
+            </div>
+          ) : (
+            <UpdateManagement app={wailsApp} en={isEn} />
+          )}
 
           {/* Runtime Environment */}
           <div
@@ -263,7 +276,7 @@ export function AboutModal({
               [isEn ? 'Platform' : '运行平台', platformName],
               [isEn ? 'App Version' : '引擎版本', appVersion || 'dev'],
               [
-                isEn ? 'Privilege' : '磁盘原始读权限',
+                isEn ? 'Privilege' : '进程运行模式',
                 isAdmin
                   ? isEn
                     ? 'Elevated (Admin / root)'

@@ -1,14 +1,34 @@
+.desktop-toolbar {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+  height: 42px;
+  padding: 0 14px;
+  color: var(--text-muted);
+  background: var(--bg-surface);
+  box-shadow: inset 0 -1px var(--border);
+  user-select: none;
+}
+.desktop-toolbar[data-platform=darwin] {
+  height: 52px;
+  padding-left: 88px;
+  --wails-draggable: drag;
+}
+.toolbar-actions, .theme-switch { --wails-draggable: no-drag; }
+.toolbar-actions { display: flex; align-items: center; gap: 6px; }
+.toolbar-actions kbd { font: 11px var(--font-mono); color: var(--text-muted); margin-left: 8px; }
+.toolbar-status { text-align: center; font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .theme-switch {
-  margin-left: auto;
-  flex-shrink: 0;
-  --segmented-control-height: 26px;
-  --segmented-control-radius: 6px;
-  --segmented-control-background: rgba(255,255,255,.06);
-  --segmented-control-color: #b9c1d0;
-  --segmented-control-selected-color: #fff;
-  --segmented-control-thumb-background: rgba(255,255,255,.14);
-  --segmented-control-item-padding-x: 8px;
-  --font-size-sm: 11px;
+  --segmented-control-height: 28px;
+  --segmented-control-radius: 7px;
+  --segmented-control-background: var(--bg-inset);
+  --segmented-control-color: var(--text-muted);
+  --segmented-control-selected-color: var(--text);
+  --segmented-control-thumb-background: var(--bg-surface);
+  --segmented-control-item-padding-x: 10px;
+  --font-size-sm: 12px;
 }
 
 /* ============================================================

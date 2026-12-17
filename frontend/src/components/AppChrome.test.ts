@@ -2,7 +2,14 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { StagedUpdate, UpdateCheckResult } from '../types/wails'
-import { initialUpdate, releasePage, trackIdle, updateState, type UpdateState } from '../updates'
+import {
+  updateErrorMessage,
+  initialUpdate,
+  releasePage,
+  trackIdle,
+  updateState,
+  type UpdateState,
+} from '../updates'
 import { pickAssetForPlatform, UpdateBanner } from './AppChrome'
 import { rollbackConfirmation } from './modals/UpdateManagement'
 import { AboutModal } from './modals/AboutModal'
@@ -167,6 +174,13 @@ describe('desktop update events', () => {
 })
 
 describe('update management', () => {
+  it('localizes genuine update path failures and leaves other failures visible', () => {
+    expect(updateErrorMessage(new Error('[UPDATE_UNSAFE_PATH] 更新路径'), true)).toContain(
+      'ownership',
+    )
+    expect(updateErrorMessage('[UPDATE_UNSAFE_PATH]', false)).toContain('更新目录')
+    expect(updateErrorMessage('bad signature', true)).toBe('bad signature')
+  })
   it('distinguishes local rollback from a signed network retrieval before confirming', () => {
     expect(rollbackConfirmation(true)).toContain('this device')
     expect(rollbackConfirmation(false)).toContain('本机')

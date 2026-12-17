@@ -3,6 +3,9 @@ package appcore
 import (
 	"context"
 	"errors"
+	"os"
+	"runtime"
+	"strings"
 	"time"
 
 	"data-recovery/internal/updater"
@@ -18,7 +21,40 @@ func UpdateClient(product string) updater.Client {
 
 func (a *App) ConfirmUpdateHealth() error { return updater.ReportHealthy(desktopProduct) }
 
-func ApplyPendingUpdateOnStartup() bool {
+// Privileged disk sessions must not read, modify or install updates staged
+// by a different user. macOS may also run a downloaded app on a temporary,
+// read-only mount. In both cases leave the user's signed state untouched.
+func desktopUpdatePause() string {
+	exe, _ := os.Executable()
+	return updatePauseReason(runtime.GOOS, exe, isUnixRoot())
+}
+
+func updatePauseReason(platform, exe string, root bool) string {
+	if platform == "darwin" && (strings.Contains(exe, "/AppTranslocation/") || readOnlyMacVolume(exe)) {
+		return "mac-location"
+	}
+	if root {
+		return "elevated"
+	}
+	return ""
+}
+
+func (a *App) GetUpdatePauseReason() string { return a.updatePause }
+
+func (a *App) updateUnavailable() error {
+	switch a.updatePause {
+	case "mac-location":
+		return errors.New("请将应用拖到“应用程序”，退出后从那里重新打开")
+	case "elevated":
+		return errors.New("管理员会话已暂停更新，请退出后以普通用户重新打开")
+	}
+	return nil
+}
+
+func (a *App) applyPendingUpdateOnStartup() bool {
+	if a.updatePause != "" {
+		return false
+	}
 	p, err := updater.Settings(desktopProduct)
 	if err != nil || !p.Installs() || updater.InHealthCheck() {
 		return false
@@ -36,10 +72,16 @@ func ApplyPendingUpdateOnStartup() bool {
 }
 
 func (a *App) GetUpdateStatus() (*updater.UpdateStatus, error) {
+	if a.updatePause != "" {
+		return &updater.UpdateStatus{Product: desktopProduct, Version: updater.Version, Disabled: true}, nil
+	}
 	return UpdateClient(desktopProduct).Status()
 }
 
 func (a *App) SetUpdateSettings(p updater.Preferences) error {
+	if err := a.updateUnavailable(); err != nil {
+		return err
+	}
 	a.mu.Lock()
 	if a.installing || a.downloadCancel != nil {
 		a.mu.Unlock()
@@ -64,6 +106,9 @@ func (a *App) SetUpdateSettings(p updater.Preferences) error {
 }
 
 func (a *App) CheckForUpdate() (*updater.CheckResult, error) {
+	if err := a.updateUnavailable(); err != nil {
+		return nil, err
+	}
 	ctx := a.ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -72,6 +117,9 @@ func (a *App) CheckForUpdate() (*updater.CheckResult, error) {
 }
 
 func (a *App) GetPendingUpdate() (*updater.StagedInfo, error) {
+	if a.updatePause != "" {
+		return nil, nil
+	}
 	return updater.Staged(desktopProduct)
 }
 
@@ -85,11 +133,18 @@ func (a *App) autoCheckForUpdate(ctx context.Context) {
 		case <-timer.C:
 		case <-a.updateWake:
 		}
-		timer.Reset(a.pollUpdates(ctx))
+		next := a.pollUpdates(ctx)
+		if next <= 0 {
+			return
+		}
+		timer.Reset(next)
 	}
 }
 
 func (a *App) pollUpdates(ctx context.Context) time.Duration {
+	if a.updatePause != "" {
+		return 0
+	}
 	const retry = 5 * time.Minute
 	p, err := updater.Settings(desktopProduct)
 	if err != nil {
@@ -137,6 +192,9 @@ func (a *App) DownloadUpdate(version, _, _ string, _ int64) error {
 }
 
 func (a *App) startDownload(version string, automatic bool) error {
+	if err := a.updateUnavailable(); err != nil {
+		return err
+	}
 	if _, e := updater.CompareRelease(version, version); e != nil {
 		return e
 	}
@@ -177,6 +235,9 @@ func (a *App) startDownload(version string, automatic bool) error {
 }
 
 func (a *App) CancelPendingUpdate() error {
+	if err := a.updateUnavailable(); err != nil {
+		return err
+	}
 	a.mu.Lock()
 	if a.installing {
 		a.mu.Unlock()
@@ -241,6 +302,9 @@ func (a *App) updateBusy(reserve bool) error {
 func (a *App) ApplyPendingUpdate() error { return a.installUpdate(false, false) }
 func (a *App) RollbackUpdate() error     { return a.installUpdate(false, true) }
 func (a *App) ApplyIdleUpdate() error {
+	if a.updatePause != "" {
+		return nil
+	}
 	p, e := updater.Settings(desktopProduct)
 	if e != nil || !p.Installs() || p.Mode != "idle" {
 		return e
@@ -248,6 +312,9 @@ func (a *App) ApplyIdleUpdate() error {
 	return a.installUpdate(true, false)
 }
 func (a *App) installUpdate(idle, rollback bool) error {
+	if err := a.updateUnavailable(); err != nil {
+		return err
+	}
 	if a.headless || a.ctx == nil {
 		return errUpdateBusy
 	}

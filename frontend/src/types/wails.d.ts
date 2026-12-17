@@ -515,6 +515,7 @@ export interface WailsApp {
   ): Promise<void>
   ApplyPendingUpdate(): Promise<void>
   GetPendingUpdate(): Promise<StagedUpdate | null>
+  GetUpdatePauseReason?(): Promise<'mac-location' | 'elevated' | ''>
   GetUpdateStatus(): Promise<UpdateStatus>
   SetUpdateSettings(preferences: UpdatePreferences): Promise<void>
   ConfirmUpdateHealth(): Promise<void>

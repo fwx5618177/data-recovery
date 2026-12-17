@@ -38,7 +38,7 @@ func cliCapabilities() object {
 		"update": updateNames,
 		"desktopOnly": object{
 			"ui":              []string{"ConfirmExit", "MinimizeWindow", "SelectDirectory", "SelectFile", "SelectImageFile", "SelectImageSavePath", "SelectOutputDir", "SelectAndroidBackup", "OpenFolder", "ShowInFolder", "OpenSurfaceReport", "OpenArchivedSurfaceImport"},
-			"localManagement": []string{"ApplyIdleUpdate", "GetUpdateStatus", "SetUpdateSettings", "RollbackUpdate", "ConfirmUpdateHealth", "DownloadUpdate", "ApplyPendingUpdate", "CancelPendingUpdate", "RequestAdminElevation", "OpenDiskPermissionSettings", "DiscardSession", "DeleteFile", "UnlockBitLockerWithMemoryImage"},
+			"localManagement": []string{"ApplyIdleUpdate", "GetUpdateStatus", "GetUpdatePauseReason", "SetUpdateSettings", "RollbackUpdate", "ConfirmUpdateHealth", "DownloadUpdate", "ApplyPendingUpdate", "CancelPendingUpdate", "RequestAdminElevation", "OpenDiskPermissionSettings", "DiscardSession", "DeleteFile", "UnlockBitLockerWithMemoryImage"},
 		},
 		"localRequiresApproval": approvals,
 		"localSessions":         sessions, "sessionSchema": localSessionSchema,

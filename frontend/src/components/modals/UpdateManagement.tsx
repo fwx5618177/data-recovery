@@ -1,3 +1,4 @@
+import { updateErrorMessage } from '../../updates'
 import { Button } from '../../ui'
 import { useEffect, useState } from 'react'
 import { RotateCcw } from 'lucide-react'
@@ -41,12 +42,12 @@ export function UpdateManagement({ app, en }: { app: WailsApp | null; en: boolea
         setStatus(value)
       })
       .catch((e) => {
-        if (active) setError(String(e))
+        if (active) setError(updateErrorMessage(e, en))
       })
     return () => {
       active = false
     }
-  }, [app, reload])
+  }, [app, reload, en])
 
   if (!app?.GetUpdateStatus) return null
   if (!status)
@@ -77,7 +78,7 @@ export function UpdateManagement({ app, en }: { app: WailsApp | null; en: boolea
       await app.CancelPendingUpdate()
       refresh((n) => n + 1)
     } catch (e) {
-      setError(String(e))
+      setError(updateErrorMessage(e, en))
     } finally {
       setWorking(false)
     }
@@ -93,7 +94,7 @@ export function UpdateManagement({ app, en }: { app: WailsApp | null; en: boolea
     try {
       await app.RollbackUpdate()
     } catch (e) {
-      setError(String(e))
+      setError(updateErrorMessage(e, en))
       setWorking(false)
     }
   }

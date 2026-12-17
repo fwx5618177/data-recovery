@@ -121,9 +121,9 @@ export function OnboardingOverlay({
           : '暂未检测到物理盘（可直接拖入 .img 镜像）',
     },
     {
-      label: '磁盘原始读写权限',
-      ok: isAdmin,
-      detail: isAdmin ? '已具备管理员 / root 权限' : '当前为普通权限（扫真盘需提权，扫镜像免提权）',
+      label: '进程运行模式',
+      ok: platform === 'darwin' || isAdmin,
+      detail: isAdmin ? '管理员模式' : '文件模式，可扫描镜像。读取物理盘时再申请管理员权限。',
     },
     {
       label: '运行平台识别',

@@ -292,3 +292,19 @@ func TestReleaseRefusesUnexpectedInput(t *testing.T) {
 		t.Fatal("published partial signature")
 	}
 }
+
+func TestDmgIsSignedButNotAnUpdateTarget(t *testing.T) {
+	key, priv, _, _ := signingKeys(t)
+	opt := prepareAssets(t, key, "v3.3.1", 1)
+	name := "DataRecovery-v3.3.1-mac-arm64.dmg"
+	if err := os.WriteFile(filepath.Join(opt.dir, name), []byte("dmg payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := opt.sign(t.Context(), priv); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(releaseRead(t, opt.dir, "SHA256SUMS.txt")), name) ||
+		strings.Contains(string(releaseRead(t, opt.dir, "update-stable.json")), name) {
+		t.Fatal("incorrect DMG distribution")
+	}
+}

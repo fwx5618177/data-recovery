@@ -1,4 +1,4 @@
-.PHONY: cli cli-package test-surface test-wish check test-review test-go test-frontend dev dev-elevated check-perms build build-windows build-windows-arm64 build-darwin build-darwin-universal \
+.PHONY: cli cli-package test-surface test-wish check test-review test-go test-frontend dev dev-elevated check-perms build build-windows build-windows-arm64 build-darwin dmg-darwin build-darwin-universal \
         build-linux build-linux-arm64 build-all test lint clean deps install-wails check-wails \
         verify-platforms drift-check drift-check-strict tesseract-bundle
 
@@ -62,6 +62,9 @@ build-windows-arm64: check-wails
 
 build-darwin: check-wails
 	$(WAILS) build -tags nodynamic -platform darwin/arm64
+
+dmg-darwin: build-darwin
+	bash scripts/package-macos.sh build/bin/data-recovery.app "build/bin/DataRecovery-local-mac-arm64-$$(date +%Y%m%d%H%M%S).dmg"
 
 build-darwin-universal: check-wails
 	$(WAILS) build -tags nodynamic -platform darwin/universal

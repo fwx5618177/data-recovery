@@ -67,6 +67,8 @@ openssl pkeyutl -verify -pubin -inkey release_pubkey.pem \
 sha256sum --check --ignore-missing SHA256SUMS.txt
 ```
 
+macOS 首次安装请选择与芯片匹配的 DMG，Apple 芯片用 `mac-arm64.dmg`，Intel 用 `mac-amd64.dmg`。打开后将应用拖到 Applications（应用程序），推出磁盘映像，再从“应用程序”打开。只有 ZIP 的旧版本请先解压，再用访达移动整个应用。不要从挂载的 DMG 中长期运行。
+
 默认以普通用户权限启动。扫描物理盘需要额外权限，可在首页按需提权。首次迁移请阅读[更新手册](docs/updates/UPDATES.md)。
 
 ---

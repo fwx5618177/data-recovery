@@ -4,7 +4,9 @@ set +x
 set -euo pipefail
 umask 077
 die() { printf '%s\n' "$*" >&2; exit 1; }
-[[ $# -eq 2 ]] || die "Usage: sign-release-macos.sh APP_BUNDLE CLI_BINARY"
+[[ $# -eq 2 || $# -eq 3 ]] || die "Usage: sign-release-macos.sh APP_BUNDLE CLI_BINARY [OUTPUT.dmg]"
+dmg="${3:-}"
+packager="$(dirname "$0")/package-macos.sh"
 case "${REQUIRE_PLATFORM_SIGNING:-false}" in
   true|false) ;;
   *) die "REQUIRE_PLATFORM_SIGNING must be true or false" ;;
@@ -22,6 +24,7 @@ unset MACOS_SIGN_P12_BASE64 MACOS_SIGN_P12_PASSWORD MACOS_NOTARY_KEY_BASE64
 if [[ -z "$identity$profile$key$key_id$issuer$keychain$p12_data$p12_password$key_data" ]]; then
   [[ "${REQUIRE_PLATFORM_SIGNING:-false}" == false ]] || die "macOS signing required but not configured"
   echo "::warning::macOS Developer ID signing and notarization skipped (not configured)"
+  if [[ -n "$dmg" ]]; then bash "$packager" "$1" "$dmg"; fi
   exit 0
 fi
 [[ "$identity" == "Developer ID Application: "* || "$identity" =~ ^[0-9a-fA-F]{40}$ ]] ||
@@ -100,12 +103,16 @@ for artifact in "$cli" "$app"; do
   /usr/bin/ditto "$artifact" "$work/payload/$(basename -- "$artifact")"
 done
 /usr/bin/ditto -c -k --sequesterRsrc "$work/payload" "$work/submission.zip"
-xcrun notarytool submit "$work/submission.zip" "${auth[@]}" --wait --timeout 45m \
-  --output-format json --no-progress > "$work/receipt.json"
-submission="$(/usr/bin/plutil -extract id raw -o - "$work/receipt.json")"
-status="$(/usr/bin/plutil -extract status raw -o - "$work/receipt.json")"
-echo "Apple notarization $submission returned $status"
-[[ "$status" == Accepted ]] || die "Apple did not accept this submission"
+notarize() {
+  xcrun notarytool submit "$1" "${auth[@]}" --wait --timeout 45m \
+    --output-format json --no-progress > "$work/receipt.json"
+  local submission status
+  submission="$(/usr/bin/plutil -extract id raw -o - "$work/receipt.json")"
+  status="$(/usr/bin/plutil -extract status raw -o - "$work/receipt.json")"
+  echo "Apple notarization $submission returned $status"
+  [[ "$status" == Accepted ]] || die "Apple did not accept this submission"
+}
+notarize "$work/submission.zip"
 # stapler supports bundles but not standalone executables. Both were submitted.
 xcrun stapler staple "$app"
 xcrun stapler validate "$app"
@@ -113,3 +120,13 @@ xcrun stapler validate "$app"
 /usr/bin/codesign --verify --strict "$cli"
 /usr/sbin/spctl --assess --type execute --verbose=2 "$app"
 echo "Developer ID signatures and app notarization ticket verified"
+
+if [[ -n "$dmg" ]]; then
+  bash "$packager" "$app" "$dmg"
+  /usr/bin/codesign "${sign[@]}" "$dmg"
+  notarize "$dmg"
+  xcrun stapler staple "$dmg"
+  xcrun stapler validate "$dmg"
+  /usr/bin/codesign --verify --strict "$dmg"
+  /usr/bin/hdiutil verify -quiet "$dmg"
+fi

@@ -221,6 +221,22 @@ func launchInstaller(product, rollback string) error {
 	return nil
 }
 
+// RunDesktopHelper keeps privileged and translocated sessions out of
+// user update state, including install.lock. Installer-only arguments
+// must still fail closed instead of opening an ordinary desktop window.
+func RunDesktopHelper(paused bool) (bool, error) {
+	if !paused {
+		return RunHelper("desktop")
+	}
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case applyFlag, oldApplyFlag, healthFlag:
+			return true, errUnsafePath
+		}
+	}
+	return false, nil
+}
+
 // RunHelper runs before Wails, CLI argument processing, or any elevation.
 // Reject legacy flags rather than accepting arbitrary old/new paths.
 func RunHelper(product string) (bool, error) {

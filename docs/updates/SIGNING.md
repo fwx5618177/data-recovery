@@ -47,7 +47,7 @@ openssl base64 -A -in release_pubkey.pem -out release_pubkey.b64
 
 CI 只在构建工作区把 `wails.json` 的 `info.productVersion` 改成标签的三段数字。二进制中的更新版本保留完整标签。测试版和候选版都作为 GitHub 预发布上传，不占用正式版的 Latest 标志。
 
-每版的签名清单包含五个桌面包和五个 CLI 包。以 `v3.0.0` 为例，Windows 文件为 `DataRecovery-v3.0.0-pc-amd64.exe`，macOS 为 `DataRecovery-v3.0.0-mac-arm64.zip`，Linux 为 `DataRecovery-v3.0.0-gnu-amd64.tar.gz`。CLI 使用 `disk-cli-v3.0.0-pc-amd64.zip` 等名称。Windows 和 macOS 分别提供 amd64、arm64，Linux 提供 amd64。新的文件名可避免旧客户端按系统名误选新安装包。首次迁移需手动安装。Linux 的 .deb 与 .rpm 由系统包管理器处理，只列入签名校验和。
+每版的签名清单包含五个桌面包和五个 CLI 包。以 `v3.0.0` 为例，Windows 文件为 `DataRecovery-v3.0.0-pc-amd64.exe`，macOS 为 `DataRecovery-v3.0.0-mac-arm64.zip`，Linux 为 `DataRecovery-v3.0.0-gnu-amd64.tar.gz`。CLI 使用 `disk-cli-v3.0.0-pc-amd64.zip` 等名称。Windows 和 macOS 分别提供 amd64、arm64，Linux 提供 amd64。新的文件名可避免旧客户端按系统名误选新安装包。首次迁移需手动安装。macOS 拖放安装用的 .dmg 和 Linux 的 .deb、.rpm 仅列入签名校验和，自动更新继续选择原来的桌面包。
 
 发布工具对十个文件逐一校验平台、架构、可执行文件和归档布局。旧版本存在时，它首先验证该通道旧清单的原始签名、版本、仓库和文件名。开启差分时才下载旧版本包，并比对每份旧包的长度与 SHA-256。生成的差分必须小于新包并且能重建新包。暂停或撤回的旧版本不作为差分来源，后续新版本继续发布完整包并保留撤回名单。
 

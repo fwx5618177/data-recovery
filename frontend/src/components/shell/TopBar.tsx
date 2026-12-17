@@ -1,6 +1,5 @@
-import React from 'react'
 import { Search, Home, Layers } from 'lucide-react'
-import { SegmentedControl } from '../../ui'
+import { Button, SegmentedControl } from '../../ui'
 import { AVAILABLE_THEMES, type Theme, type ResolvedTheme } from '../../theme'
 import type { Locale } from '../../catalog'
 
@@ -11,6 +10,7 @@ const labels: Record<Theme, Record<Locale, string>> = {
 }
 
 export interface TopBarProps {
+  platform?: string
   theme: Theme
   resolvedTheme: ResolvedTheme
   onThemeChange: (next: Theme) => void
@@ -22,6 +22,7 @@ export interface TopBarProps {
 }
 
 export function TopBar({
+  platform,
   theme,
   onThemeChange,
   locale,
@@ -30,95 +31,27 @@ export function TopBar({
   onGoHome,
   inWorkbenchOrRecovery,
 }: TopBarProps) {
-  const dimText = 'rgba(255, 255, 255, 0.48)'
-
+  const en = locale === 'en'
+  const shortcut = platform === 'darwin' ? '⌘K' : 'Ctrl K'
   return (
-    <header
-      style={{
-        background: '#0f1117',
-        height: 32,
-        paddingLeft: 12,
-        paddingRight: 12,
-        display: 'flex',
-        alignItems: 'center',
-        flexShrink: 0,
-        position: 'relative',
-        userSelect: 'none',
-        boxShadow: 'inset 0 -1px 0 0 rgba(255, 255, 255, 0.06)',
-      }}
-    >
-      {/* Left: Quick Home + Command Palette trigger */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-        <button
+    <header className="desktop-toolbar" data-platform={platform}>
+      <div className="toolbar-actions">
+        <Button
+          variant="ghost"
+          size="small"
           onClick={onGoHome}
-          title={locale === 'en' ? 'Back to Home' : '返回主页'}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 5,
-            height: 22,
-            padding: '0 8px',
-            borderRadius: 5,
-            background: 'rgba(255, 255, 255, 0.06)',
-            color: 'rgba(255, 255, 255, 0.72)',
-            fontSize: 10,
-            fontWeight: 500,
-          }}
+          title={en ? 'Back to Home' : '返回主页'}
         >
-          {inWorkbenchOrRecovery ? <Layers size={11} /> : <Home size={11} />}
-          <span>{locale === 'en' ? 'Home' : '主页'}</span>
-        </button>
-
-        <button
-          onClick={onOpenCommandPalette}
-          title={locale === 'en' ? 'Quick tool search (Ctrl/Cmd+K)' : '快速搜索工具 (Ctrl/Cmd+K)'}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            height: 22,
-            padding: '0 8px',
-            borderRadius: 5,
-            background: 'rgba(255, 255, 255, 0.06)',
-            color: 'rgba(255, 255, 255, 0.56)',
-            fontSize: 10,
-          }}
-        >
-          <Search size={10} />
-          <span>{locale === 'en' ? 'Search tools…' : '快速找工具…'}</span>
-          <kbd
-            style={{
-              fontSize: 9,
-              padding: '0 4px',
-              borderRadius: 3,
-              background: 'rgba(255, 255, 255, 0.08)',
-              color: 'rgba(255, 255, 255, 0.5)',
-              fontFamily: 'var(--font-mono)',
-            }}
-          >
-            ⌘K
-          </kbd>
-        </button>
+          {inWorkbenchOrRecovery ? <Layers size={14} /> : <Home size={14} />}
+          {en ? 'Home' : '主页'}
+        </Button>
+        <Button variant="outline" size="small" onClick={onOpenCommandPalette}>
+          <Search size={13} />
+          {en ? 'Search tools' : '快速找工具'}
+          <kbd>{shortcut}</kbd>
+        </Button>
       </div>
-
-      {/* Center: App tagline or live scan status */}
-      <span
-        style={{
-          position: 'absolute',
-          left: '50%',
-          transform: 'translateX(-50%)',
-          fontSize: 11,
-          color: dimText,
-          pointerEvents: 'none',
-          whiteSpace: 'nowrap',
-          maxWidth: '42%',
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-        }}
-      >
-        {statusTitle}
-      </span>
-
+      <span className="toolbar-status">{statusTitle}</span>
       <SegmentedControl<Theme>
         className="theme-switch"
         aria-label={locale === 'en' ? 'Theme' : '主题'}

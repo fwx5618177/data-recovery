@@ -23,3 +23,10 @@ func TestBuildMacAdminScriptQuotesPathsWithSpaces(t *testing.T) {
 		t.Fatalf("embedded single quote not escaped for AppleScript+shell: %s", script)
 	}
 }
+
+func TestRelaunchDoesNotWriteSharedTempLogs(t *testing.T) {
+	s := buildMacAdminScript("/Applications/DataRecovery.app/Contents/MacOS/DataRecovery", nil)
+	if strings.Contains(s, "/tmp/") || !strings.Contains(s, ">/dev/null 2>&1") {
+		t.Fatal(s)
+	}
+}

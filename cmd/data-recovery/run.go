@@ -21,6 +21,7 @@ import (
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/options/mac"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 
 	"data-recovery/internal/logging"
@@ -34,14 +35,15 @@ import (
 // 路径相对于源文件，必须在 root 声明。其它一切搬到本包。
 func Run(assets embed.FS) int {
 	// 优先把日志切到"用户配置目录/logs/"下，方便诊断包导出时一并带上
-	if cfgDir, err := os.UserConfigDir(); err == nil {
+	if cfgDir, err := os.UserConfigDir(); err == nil && !isUnixRoot() {
 		_ = logging.EnableFileLogging(filepath.Join(cfgDir, "data-recovery", "logs"))
 	}
 	defer logging.Close()
 
 	bootLogger := logging.L().With("component", "boot")
 
-	if handled, err := updater.RunHelper("desktop"); handled {
+	app := NewApp()
+	if handled, err := updater.RunDesktopHelper(app.updatePause != ""); handled {
 		if err != nil {
 			bootLogger.Error("更新进程失败", "err", err)
 			return 1
@@ -49,7 +51,7 @@ func Run(assets embed.FS) int {
 		return 0
 	}
 	if !updater.InHealthCheck() {
-		if ApplyPendingUpdateOnStartup() {
+		if app.applyPendingUpdateOnStartup() {
 			return 0
 		}
 		// 使用普通用户权限更新，磁盘操作仍可由用户显式提权。
@@ -64,8 +66,6 @@ func Run(assets embed.FS) int {
 			}
 		}
 	}
-	app := NewApp()
-
 	err := wails.Run(&options.App{
 		Title:     "数据恢复大师",
 		Width:     1280,
@@ -83,6 +83,7 @@ func Run(assets embed.FS) int {
 		Bind: []interface{}{
 			app,
 		},
+		Mac: &mac.Options{TitleBar: mac.TitleBarHiddenInset()},
 		Windows: &windows.Options{
 			WebviewIsTransparent: false,
 			WindowIsTranslucent:  false,

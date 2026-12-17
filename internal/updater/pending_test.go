@@ -99,3 +99,18 @@ func TestConcurrentInstallLock(t *testing.T) {
 		t.Error(e)
 	}
 }
+
+func TestPausedDesktopRejectsInstallerEntrypoints(t *testing.T) {
+	args := os.Args
+	t.Cleanup(func() { os.Args = args })
+	for _, flag := range []string{applyFlag, oldApplyFlag, healthFlag} {
+		os.Args = []string{"desktop", flag}
+		if handled, err := RunDesktopHelper(true); !handled || !errors.Is(err, errUnsafePath) {
+			t.Fatal(flag, handled, err)
+		}
+	}
+	os.Args = []string{"desktop"}
+	if handled, err := RunDesktopHelper(true); handled || err != nil {
+		t.Fatal(handled, err)
+	}
+}

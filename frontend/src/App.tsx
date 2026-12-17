@@ -64,6 +64,7 @@ import {
 } from './tool-actions'
 import { toast } from './toast'
 import { useDesktopBridge } from './hooks/useDesktopBridge'
+import { updatePauseMessage } from './updates'
 import { useDesktopUpdates } from './hooks/useDesktopUpdates'
 import { useScanFiles } from './hooks/useScanFiles'
 import { useRecoveryTask } from './hooks/useRecoveryTask'
@@ -146,7 +147,10 @@ export default function App() {
 
   // ------------------------- system metadata -------------------------
   const [isAdmin, setIsAdmin] = useState(false)
-  const [platform, setPlatform] = useState('')
+  const [platform, setPlatform] = useState(() =>
+    /Macintosh/.test(navigator.userAgent) ? 'darwin' : '',
+  )
+  const [updatePause, setUpdatePause] = useState('')
   const [isRequestingElevation, setIsRequestingElevation] = useState(false)
   const [appVersion, setAppVersion] = useState('dev')
 
@@ -210,6 +214,27 @@ export default function App() {
     clear: clearRecovery,
   } = useRecoveryTask(wailsApp, wailsRuntime, outputDir, showRecovery)
   const recoveryRecords = task?.records ?? []
+
+  useEffect(() => {
+    let active = true
+    wailsApp
+      ?.GetUpdatePauseReason?.()
+      .then((reason) => {
+        if (active) setUpdatePause(reason)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [wailsApp])
+  useEffect(() => {
+    if (updatePause === 'mac-location')
+      toast.info({
+        title: locale === 'en' ? 'Move the app to Applications' : '请先安装应用',
+        description: updatePauseMessage(updatePause, locale === 'en'),
+        dedupeKey: 'mac-install-location',
+      })
+  }, [updatePause, locale])
 
   const updates = useDesktopUpdates(
     wailsApp,
@@ -766,6 +791,7 @@ export default function App() {
   // Global keyboard shortcuts (Cmd/Ctrl+K, Esc, Cmd/Ctrl+F, Cmd/Ctrl+A)
   useEffect(() => {
     function handler(e: KeyboardEvent) {
+      if (e.defaultPrevented || wishOpen) return
       const isMod = e.metaKey || e.ctrlKey
       if (isMod && e.key.toLowerCase() === 'k') {
         e.preventDefault()
@@ -811,7 +837,7 @@ export default function App() {
     }
     globalThis.addEventListener('keydown', handler)
     return () => globalThis.removeEventListener('keydown', handler)
-  }, [scanActive, page, stopScan, showCommandPalette])
+  }, [scanActive, page, stopScan, showCommandPalette, wishOpen])
 
   const unlockBitLockerMemoryAndScan = useCallback(
     async (vol: any, memImagePath: string) => {
@@ -1108,11 +1134,13 @@ export default function App() {
     if (page === 'recovery') {
       return recoveryActive ? '正在恢复选中文件…' : '恢复报告'
     }
+    if (platform === 'darwin') return locale === 'en' ? 'Data Recovery Master' : '数据恢复大师'
     return locale === 'en'
       ? 'Data Recovery Master — Backup · Recovery · Forensics'
       : '数据恢复大师 — 数据·备份·恢复·取证·寻踪'
   }, [
     bridgeState,
+    platform,
     locale,
     page,
     scanActive,
@@ -1128,6 +1156,7 @@ export default function App() {
   return (
     <div className="drm-shell">
       <TopBar
+        platform={platform}
         theme={theme}
         resolvedTheme={resolvedTheme}
         onThemeChange={applyTheme}
@@ -1171,6 +1200,7 @@ export default function App() {
           scanActive={scanActive}
           recoveryActive={recoveryActive}
           isAdmin={isAdmin}
+          platform={platform}
           bridgeState={bridgeState}
           activeTaskCount={mobileTasks.size}
           onToggleTasks={() => setTasksSidebarCollapsed((v) => !v)}
@@ -1188,17 +1218,25 @@ export default function App() {
             }
             const mac = platform === 'darwin'
             toast.info({
-              title: isAdmin
-                ? en
-                  ? 'Administrator privileges granted'
-                  : '已获得管理员权限'
-                : en
-                  ? 'Standard user privileges'
-                  : '当前为普通用户权限',
+              title: mac
+                ? isAdmin
+                  ? en
+                    ? 'Administrator mode'
+                    : '管理员模式'
+                  : en
+                    ? 'File mode'
+                    : '文件模式'
+                : isAdmin
+                  ? en
+                    ? 'Administrator privileges granted'
+                    : '已获得管理员权限'
+                  : en
+                    ? 'Standard user privileges'
+                    : '当前为普通用户权限',
               description: mac
                 ? en
-                  ? 'Reading protected data may also require Full Disk Access.'
-                  : '读取受保护的数据还可能需要开启“完全磁盘访问权限”。'
+                  ? 'Full Disk Access and administrator mode are separate. See System Settings for file access. Use administrator mode to read raw disks.'
+                  : '“完全磁盘访问权限”由系统设置管理，授权后仍可处于文件模式。扫描物理盘时再以管理员身份启动。'
                 : isAdmin
                   ? en
                     ? 'Device access also depends on the driver.'
@@ -1421,6 +1459,7 @@ export default function App() {
       />
 
       <AboutModal
+        updatePause={updatePause}
         open={showAboutModal}
         wailsApp={wailsApp}
         appVersion={appVersion}

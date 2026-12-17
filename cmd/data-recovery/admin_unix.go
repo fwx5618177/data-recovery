@@ -166,7 +166,7 @@ func buildMacAdminScript(exePath string, args []string) string {
 
 	return fmt.Sprintf(
 		`do shell script %s with administrator privileges`,
-		appleQuote("DATA_RECOVERY_NO_AUTO_SUDO=1 "+quoted.String()+" >/tmp/data-recovery.stdout 2>/tmp/data-recovery.stderr &"),
+		appleQuote("DATA_RECOVERY_NO_AUTO_SUDO=1 "+quoted.String()+" </dev/null >/dev/null 2>&1 &"),
 	)
 }
 
@@ -180,7 +180,7 @@ func buildMacAdminScript(exePath string, args []string) string {
 func relaunchMacWithAdmin(exePath string) (bool, error) {
 	script := buildMacAdminScript(exePath, os.Args[1:])
 	// #nosec G204 — script 由当前可执行路径与 os.Args 经 shellQuote + appleQuote 转义生成
-	cmd := exec.Command("osascript", "-e", script)
+	cmd := exec.Command("/usr/bin/osascript", "-e", script)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
@@ -197,7 +197,7 @@ func relaunchMacWithAdmin(exePath string) (bool, error) {
 func requestMacAdminExplicit(exePath string) (bool, error) {
 	script := buildMacAdminScript(exePath, os.Args[1:])
 	// #nosec G204 — script 由当前可执行路径与 os.Args 经 shellQuote + appleQuote 转义生成
-	cmd := exec.Command("osascript", "-e", script)
+	cmd := exec.Command("/usr/bin/osascript", "-e", script)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))

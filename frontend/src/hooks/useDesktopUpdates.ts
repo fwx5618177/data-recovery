@@ -7,13 +7,9 @@ import {
   releasePage,
   trackIdle,
   updateState,
+  updateErrorMessage,
 } from '../updates'
 import { toast } from '../toast'
-
-function showError(title: string, reason: unknown) {
-  const description = reason instanceof Error ? reason.message : String(reason ?? '')
-  toast.error({ title, description, dedupeKey: 'application-update-error' })
-}
 
 export function useDesktopUpdates(
   app: WailsApp | null,
@@ -25,6 +21,16 @@ export function useDesktopUpdates(
   const [state, dispatch] = useReducer(updateState, initialUpdate)
   const [acting, setActing] = useState(false)
   const en = locale === 'en'
+  const showError = useCallback(
+    (title: string, reason: unknown) => {
+      toast.error({
+        title,
+        description: updateErrorMessage(reason, en),
+        dedupeKey: 'application-update-error',
+      })
+    },
+    [en],
+  )
   const confirmed = useRef<WailsApp | null>(null)
   const canInstall = useRef(false)
   const canceling = useRef(false)
@@ -38,7 +44,7 @@ export function useDesktopUpdates(
     app
       .ConfirmUpdateHealth()
       .catch((e) => showError(en ? 'Startup confirmation failed' : '启动确认失败', e))
-  }, [app, en])
+  }, [app, en, showError])
 
   useEffect(() => {
     if (!app || !runtime?.EventsOn) return
@@ -84,7 +90,7 @@ export function useDesktopUpdates(
       current = false
       remove.forEach((off) => off?.())
     }
-  }, [app, runtime, en])
+  }, [app, runtime, en, showError])
 
   useEffect(() => {
     if (!app?.ApplyIdleUpdate) return
@@ -94,7 +100,7 @@ export function useDesktopUpdates(
       () => app.ApplyIdleUpdate(),
       (e) => showError(en ? 'Idle update failed' : '空闲安装失败', e),
     )
-  }, [app, en])
+  }, [app, en, showError])
 
   const onChecked = useCallback(
     (info: UpdateCheckResult) => dispatch({ type: 'offer', info, manual: true }),

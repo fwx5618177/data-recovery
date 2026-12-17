@@ -35,6 +35,7 @@ vendor/
 
 # Archives
 *.zip
+*.dmg
 
 # OS
 .DS_Store

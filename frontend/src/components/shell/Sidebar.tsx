@@ -45,6 +45,7 @@ export interface SidebarProps {
   hasActiveWorkbench: boolean
   scanActive: boolean
   recoveryActive: boolean
+  platform?: string
   isAdmin: boolean
   bridgeState: string
   activeTaskCount: number
@@ -106,6 +107,7 @@ export function Sidebar({
   hasActiveWorkbench,
   scanActive,
   recoveryActive,
+  platform,
   isAdmin,
   bridgeState,
   activeTaskCount,
@@ -130,12 +132,17 @@ export function Sidebar({
         }
       : !isAdmin
         ? {
-            text: tx.statusNoAdmin,
-            bg: tk.isDark ? 'rgba(251, 191, 36, 0.16)' : '#fef3c7',
-            fg: tk.isDark ? '#fbbf24' : '#b45309',
+            text: platform === 'darwin' ? (isEn ? 'File mode' : '文件模式') : tx.statusNoAdmin,
+            bg:
+              platform === 'darwin'
+                ? 'var(--bg-elevated)'
+                : tk.isDark
+                  ? 'rgba(251, 191, 36, 0.16)'
+                  : '#fef3c7',
+            fg: platform === 'darwin' ? 'var(--text-muted)' : tk.isDark ? '#fbbf24' : '#b45309',
           }
         : {
-            text: tx.statusReady,
+            text: platform === 'darwin' ? (isEn ? 'Admin mode' : '管理员模式') : tx.statusReady,
             bg: tk.isDark ? 'rgba(74, 222, 128, 0.16)' : '#dcfce7',
             fg: tk.isDark ? '#4ade80' : '#15803d',
           }

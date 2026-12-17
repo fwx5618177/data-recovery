@@ -43,7 +43,7 @@ const (
 
 var (
 	errInvalidUpdate = errors.New("无效的更新包、产品或本地更新记录")
-	errUnsafePath    = errors.New("更新路径包含链接、未知所有者或不安全的权限，请从发布页手动安装")
+	errUnsafePath    = errors.New("[UPDATE_UNSAFE_PATH] 更新目录的链接、所有者或权限未通过校验。请从发布页手动安装。")
 )
 
 func validComponent(s string) bool {

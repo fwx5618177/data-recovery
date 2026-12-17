@@ -35,7 +35,9 @@
         <key>NSDownloadsFolderUsageDescription</key>
         <string>数据恢复大师需要访问"下载"文件夹来读取你下载的磁盘镜像或备份文件。</string>
         <key>NSAppleEventsUsageDescription</key>
-        <string>数据恢复大师在首次启动时使用 AppleScript 申请管理员权限（用于读取物理磁盘扇区）。这是一次性提示，密码不落盘。</string>
+        <string>当你选择以管理员身份重启时，数据恢复大师会通过 AppleScript 请求授权，用于只读访问物理磁盘。</string>
+        <key>NSLocalNetworkUsageDescription</key>
+        <string>仅当你选择查找或连接局域网存储设备时，用于发现和访问 NAS 共享文件。</string>
         <key>NSSystemAdministrationUsageDescription</key>
         <string>数据恢复大师需要管理员权限来读取磁盘扇区。这是数据恢复工具的固有需求。所有读取均为只读，不修改源盘。</string>
         {{if .Info.FileAssociations}}

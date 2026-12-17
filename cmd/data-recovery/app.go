@@ -28,6 +28,7 @@ var appLogger = logging.L().With("component", "app")
 // 它负责暴露方法供前端 JS 调用，并通过 Wails runtime events 向前端推送实时进度。
 type App struct {
 	headless    bool
+	updatePause string // Immutable for this process. Never inherit another user’s update state.
 	localResult *types.ScanResult
 	ctx         context.Context
 	engine      *recovery.Engine
@@ -107,7 +108,7 @@ type App struct {
 
 // NewApp 创建一个新的 App 实例
 func NewApp() *App {
-	return &App{}
+	return &App{updatePause: desktopUpdatePause()}
 }
 
 // onBeforeClose 是 Wails 的关闭拦截 hook。返回 true 表示阻止关闭。
@@ -301,7 +302,9 @@ func (a *App) startup(ctx context.Context) {
 	a.updateWake = make(chan struct{}, 1)
 	updateCtx, stop := context.WithCancel(ctx)
 	a.updateStop = stop
-	go a.autoCheckForUpdate(updateCtx)
+	if a.updatePause == "" {
+		go a.autoCheckForUpdate(updateCtx)
+	}
 
 	appLogger.Info("应用启动完成", "version", updater.Version)
 }

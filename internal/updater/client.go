@@ -190,7 +190,7 @@ func (c Client) metadata(ctx context.Context, addr string, controlled bool) ([]b
 	}
 	req.Header.Set("Cache-Control", "no-cache")
 	req.Header.Set("User-Agent", "DataRecovery-updater")
-	h := http.Client{Transport: c.transport, Timeout: 12 * time.Second, CheckRedirect: func(next *http.Request, via []*http.Request) error {
+	h := http.Client{Transport: c.httpTransport(), Timeout: 12 * time.Second, CheckRedirect: func(next *http.Request, via []*http.Request) error {
 		host := next.URL.Hostname()
 		if controlled || len(via) > 4 || next.URL.Scheme != "https" || next.URL.User != nil || next.URL.Port() != "" || !(host == "github.com" || strings.HasSuffix(host, ".githubusercontent.com")) {
 			return http.ErrUseLastResponse
@@ -378,7 +378,7 @@ func (c Client) cachePackage(ctx context.Context, o *offer, progress func(Downlo
 		_ = existing.Close()
 	} else if !os.IsNotExist(err) {
 		return nil, err
-	} else if e = fetchPackage(ctx, p, progress, c.transport); e != nil {
+	} else if e = fetchPackage(ctx, p, progress, c.httpTransport()); e != nil {
 		c.reportFailure(ctx, o)
 		return nil, e
 	} else {

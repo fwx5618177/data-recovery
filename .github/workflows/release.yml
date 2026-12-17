@@ -147,7 +147,9 @@ jobs:
           MACOS_NOTARY_KEY_BASE64: ${{ secrets.MACOS_NOTARY_KEY_BASE64 }}
           MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
           MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
-        run: bash scripts/sign-release-macos.sh "${{ matrix.source }}" "$CLI_NAME"
+        run: |
+          bash scripts/sign-release-macos.sh "${{ matrix.source }}" "$CLI_NAME" "${ARTIFACT_NAME%.zip}.dmg"
+          test -s "${ARTIFACT_NAME%.zip}.dmg"
 
       - name: Sign Windows binaries
         if: runner.os == 'Windows'
@@ -201,6 +203,7 @@ jobs:
           path: |
             ${{ env.ARTIFACT_NAME }}
             disk-cli-${{ github.ref_name }}-*.zip
+            DataRecovery-${{ github.ref_name }}-mac-*.dmg
           if-no-files-found: error
           retention-days: 7
 
@@ -352,6 +355,9 @@ jobs:
           for file in "update-$CHANNEL.json" SHA256SUMS.txt; do
             openssl pkeyutl -verify -pubin -inkey release_pubkey.pem -rawin -in "$file" -sigfile "$file.sig"
           done
+          for arch in arm64 amd64; do
+            test -s "DataRecovery-$GITHUB_REF_NAME-mac-$arch.dmg"
+          done
           sha256sum --strict --check SHA256SUMS.txt
 
       - name: Publish versioned assets first
@@ -367,8 +373,10 @@ jobs:
           | 系统 | 架构 | 桌面发行文件末尾 |
           | --- | --- | --- |
           | Windows | amd64、arm64 | pc-amd64.exe、pc-arm64.exe |
-          | macOS | amd64、arm64 | mac-amd64.zip、mac-arm64.zip |
+          | macOS | amd64、arm64 | mac-amd64.dmg、mac-arm64.dmg |
           | Linux | amd64 | gnu-amd64.tar.gz |
+
+          Mac 首次安装请打开 DMG，将应用拖到 Applications（应用程序），推出磁盘映像，再从应用程序启动。Mac 的 ZIP 留给自动更新使用。
 
           Linux 另附 .deb 和 .rpm，交给系统包管理器安装。CLI 的 pc、mac 和 gnu 含义相同。CLI 压缩包中附使用说明和技能，解压后可从 `docs/README.md` 开始阅读。
 

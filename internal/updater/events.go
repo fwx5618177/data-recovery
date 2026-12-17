@@ -121,7 +121,7 @@ func (c Client) emit(ctx context.Context, outcome string) error {
 		return e
 	}
 	req.Header.Set("Content-Type", "application/json")
-	h := http.Client{Timeout: 4 * time.Second, Transport: c.transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	h := http.Client{Timeout: 4 * time.Second, Transport: c.httpTransport(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, e := h.Do(req)
 	if e != nil {
 		return errors.New("统计服务连接失败")

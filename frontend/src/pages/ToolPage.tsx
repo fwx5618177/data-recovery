@@ -1,16 +1,7 @@
 import { SourceActions, RefreshDrives } from '../components/DiskActions'
 import { Checkbox, Button } from '../ui'
 import React, { useEffect, useMemo, useState } from 'react'
-import {
-  Layers,
-  ArrowLeft,
-  Settings,
-  AlertTriangle,
-  Lock,
-  Info,
-  HardDrive,
-  KeyRound,
-} from 'lucide-react'
+import { Layers, ArrowLeft, AlertTriangle, Lock, Info, HardDrive } from 'lucide-react'
 import {
   getCategoryById,
   getToolById,
@@ -29,7 +20,7 @@ import {
 import { DiskCard } from '../components/tool/DiskCard'
 import { PhysicalDiskCard } from '../components/tool/PhysicalDiskCard'
 import { BitLockerUnlockModal } from '../components/tool/BitLockerUnlockModal'
-import { getElevationHint } from './HomePage'
+import { DiskAccessNotice } from '../components/DiskAccessNotice'
 import { getThemeTokens, type ResolvedTheme } from '../theme'
 
 export interface ToolPageProps {
@@ -343,41 +334,14 @@ export function ToolPage({
 
       {/* Scrollable Disk Workspace */}
       <div style={{ flex: 1, overflowY: 'auto', padding: '14px 20px' }}>
-        {!isAdmin && (
-          <div className="banner banner--warning" style={{ marginBottom: 12 }}>
-            <AlertTriangle size={16} className="banner__icon" />
-            <div className="banner__content">
-              <div className="banner__title">
-                {isEn ? 'Elevation Required for Raw Disks' : '扫描真实磁盘需要管理员 / root 权限'}
-              </div>
-              <div className="banner__text">{getElevationHint(platform, locale)}</div>
-            </div>
-            <div className="banner__actions">
-              <Button
-                variant="solid"
-                size="small"
-                onClick={onRequestElevation}
-                disabled={isRequestingElevation}
-              >
-                <KeyRound size={12} />
-                <span>
-                  {isRequestingElevation
-                    ? isEn
-                      ? 'Authorizing…'
-                      : '正在请求授权…'
-                    : isEn
-                      ? 'Authorize & Relaunch'
-                      : '打开权限授权'}
-                </span>
-              </Button>
-              {platform === 'darwin' && (
-                <Button size="small" onClick={onOpenPermissionSettings}>
-                  <Settings size={12} />
-                  <span>{isEn ? 'Full Disk Access' : '完全磁盘访问设置'}</span>
-                </Button>
-              )}
-            </div>
-          </div>
+        {!isAdmin && platform && (
+          <DiskAccessNotice
+            platform={platform}
+            locale={locale}
+            isRequestingElevation={isRequestingElevation}
+            onRequestElevation={onRequestElevation}
+            onOpenPermissionSettings={onOpenPermissionSettings}
+          />
         )}
 
         {/* Disk Cards Grid */}

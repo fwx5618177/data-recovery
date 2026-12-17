@@ -3,7 +3,9 @@ package appcore
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,7 +97,7 @@ func TestDesktopUpdateModesAndProductIsolation(t *testing.T) {
 	if e != nil || other.Settings.Mode != "off" || other.DeviceID == initial.DeviceID {
 		t.Fatal(other, e)
 	}
-	if ApplyPendingUpdateOnStartup() || a.ApplyIdleUpdate() != nil {
+	if a.applyPendingUpdateOnStartup() || a.ApplyIdleUpdate() != nil {
 		t.Fatal("notify mode silently installed")
 	}
 	t.Setenv("DATA_RECOVERY_NO_AUTO_UPDATE", "1")
@@ -112,5 +114,70 @@ func TestDesktopUpdateModesAndProductIsolation(t *testing.T) {
 	s, e := a.GetUpdateStatus()
 	if e != nil || s.Settings.Mode != "notify" || !s.Disabled || s.DeviceID != initial.DeviceID {
 		t.Fatal(s, e)
+	}
+}
+
+func TestDesktopUpdatePause(t *testing.T) {
+	for _, tc := range []struct {
+		platform, path string
+		root           bool
+		want           string
+	}{
+		{"darwin", "/Applications/DataRecovery.app/Contents/MacOS/DataRecovery", false, ""},
+		{"darwin", "/private/var/folders/foo/T/AppTranslocation/id/d/DataRecovery.app/Contents/MacOS/DataRecovery", false, "mac-location"},
+		{"darwin", "/private/var/folders/foo/T/AppTranslocation/id/d/DataRecovery.app/Contents/MacOS/DataRecovery", true, "mac-location"},
+		{"darwin", "/Applications/DataRecovery.app/Contents/MacOS/DataRecovery", true, "elevated"},
+		{"linux", "/opt/DataRecovery", true, "elevated"},
+		{"windows", "DataRecovery.exe", false, ""},
+	} {
+		if got := updatePauseReason(tc.platform, tc.path, tc.root); got != tc.want {
+			t.Errorf("%v got %q", tc, got)
+		}
+	}
+	for _, reason := range []string{"mac-location", "elevated"} {
+		a := newUpdateTestApp(t)
+		a.updatePause = reason
+		if a.applyPendingUpdateOnStartup() || a.pollUpdates(a.ctx) != 0 {
+			t.Fatal("scheduled updates while paused")
+		}
+		if a.GetUpdatePauseReason() != reason {
+			t.Fatal("missing guidance")
+		}
+		if pending, err := a.GetPendingUpdate(); pending != nil || err != nil {
+			t.Fatal("spurious warning", pending, err)
+		}
+		if err := a.ApplyIdleUpdate(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.CheckForUpdate(); err == nil {
+			t.Fatal("checked while paused")
+		}
+		if err := a.DownloadUpdate("v9.0.0", "", "", 0); err == nil {
+			t.Fatal("download while paused")
+		}
+		if err := a.CancelPendingUpdate(); err == nil {
+			t.Fatal("cleared while paused")
+		}
+		status, err := a.GetUpdateStatus()
+		if err != nil || !status.Disabled {
+			t.Fatal("expected disabled status")
+		}
+		dir, err := os.UserConfigDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = os.Lstat(filepath.Join(dir, "data-recovery", "updates-v2")); !os.IsNotExist(err) {
+			t.Fatal("paused update accessed user state", err)
+		}
+	}
+}
+
+func TestUpdatePauseDoesNotHideUntrustedUserPath(t *testing.T) {
+	a := newUpdateTestApp(t)
+	for _, key := range []string{"XDG_CONFIG_HOME", "HOME", "APPDATA", "USERPROFILE"} {
+		t.Setenv(key, "relative")
+	}
+	if p, err := a.GetPendingUpdate(); p != nil || err == nil || !strings.Contains(err.Error(), "UPDATE_UNSAFE_PATH") {
+		t.Fatal("untrusted state must still fail in a normal session", err)
 	}
 }

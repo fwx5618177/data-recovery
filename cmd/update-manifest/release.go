@@ -224,9 +224,11 @@ func (opt options) sign(ctx context.Context, priv ed25519.PrivateKey) error {
 		}
 		sums[a.Name] = a.SHA256
 	}
-	// OS-managed Linux packages are signed in the checksum list only.
+	// Manual macOS disk images and OS-managed Linux packages are signed in the checksum list only.
 	v := strings.TrimPrefix(opt.version, "v")
-	extra := []string{"data-recovery_" + v + "_amd64.deb", "data-recovery-" + v + "-1.x86_64.rpm"}
+	extra := []string{
+		"DataRecovery-" + opt.version + "-mac-arm64.dmg", "DataRecovery-" + opt.version + "-mac-amd64.dmg",
+		"data-recovery_" + v + "_amd64.deb", "data-recovery-" + v + "-1.x86_64.rpm"}
 	files, err := os.ReadDir(opt.dir)
 	if err != nil {
 		return err

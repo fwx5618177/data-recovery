@@ -16,7 +16,9 @@ type LocalTools struct {
 }
 
 func NewLocalTools(ctx context.Context) LocalTools {
-	return LocalTools{&App{ctx: ctx, headless: true, engine: recovery.NewEngine()}}
+	a := NewApp()
+	a.ctx, a.headless, a.engine = ctx, true, recovery.NewEngine()
+	return LocalTools{a}
 }
 func (l LocalTools) Close() { l.engine.Shutdown() }
 func (l LocalTools) GetScanResults() *types.ScanResult {

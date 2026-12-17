@@ -14,6 +14,9 @@ import 'minerva-design/styles/button.css'
 import 'minerva-design/styles/checkbox.css'
 import 'minerva-design/styles/input.css'
 import 'minerva-design/styles/alert.css'
+import 'minerva-design/styles/modal.css'
+import 'minerva-design/styles/textarea.css'
+import 'minerva-design/styles/select.css'
 import './controls.css'
 
 // 普通操作默认不提交表单。只给明确的提交入口设置 type="submit"。
@@ -42,7 +45,18 @@ export function ErrorAlert({ children }: { children: ReactNode }) {
   )
 }
 
-export { SegmentedControl } from 'minerva-design'
+export {
+  Alert,
+  SegmentedControl,
+  ModalRoot,
+  ModalContent,
+  ModalHeader,
+  ModalBody,
+  ModalFooter,
+  Textarea,
+  Select,
+  SelectItem,
+} from 'minerva-design'
 
 type CloseProps = Pick<
   ComponentProps<typeof IconButton>,
