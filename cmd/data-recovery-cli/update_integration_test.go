@@ -138,7 +138,9 @@ func TestCLIUpgradeLifecycle(t *testing.T) {
 	}
 	run("configure", "--mode", "silent", "--telemetry=true", "--yes")
 	run("download", "--yes", "--version", "v2.0.0")
-	run("verify")
+	// Pausing withdraws the pending selection. Keep the verified package
+	// identity now, before the automatic retry stages it again on resume.
+	verified := run("verify")
 	change("pause")
 	if e = exec.CommandContext(ctx, exe, "update", "apply", "--yes").Run(); e == nil {
 		t.Fatal("paused version was applied")
@@ -146,7 +148,7 @@ func TestCLIUpgradeLifecycle(t *testing.T) {
 	change("resume")
 	// Reproduce a helper that exited between writing the installation
 	// record and replacing the binary. The next scheduled command must
-	// reuse the signed package and actually install it on this platform.
+	// reuse the signed package and enforce the platform's install policy.
 	dir, err := updater.PendingDirFor("cli")
 	check(err)
 	interrupted, err := json.Marshal(struct {
@@ -164,14 +166,13 @@ func TestCLIUpgradeLifecycle(t *testing.T) {
 		// the installed executable and the verified retry package.
 		before, err := os.ReadFile(exe)
 		check(err)
-		pending := run("verify")
 		out, err := exec.CommandContext(ctx, exe, "update", "auto", "--yes").CombinedOutput()
 		if err == nil || !bytes.Contains(out, []byte("[UPDATE_UNSAFE_PATH]")) {
 			t.Fatalf("expected rejection of user-owned workspace: %v: %s", err, out)
 		}
 		after, err := os.ReadFile(exe)
 		check(err)
-		if !bytes.Equal(before, after) || !bytes.Equal(pending, run("verify")) {
+		if !bytes.Equal(before, after) || !bytes.Equal(verified, run("verify")) {
 			t.Fatal("rejected installation changed the executable or pending update")
 		}
 		wait("v1.0.0", "failed")
