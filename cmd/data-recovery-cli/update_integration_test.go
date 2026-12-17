@@ -158,6 +158,25 @@ func TestCLIUpgradeLifecycle(t *testing.T) {
 	check(err)
 	check(os.WriteFile(filepath.Join(dir, "installation.json"), interrupted, 0600))
 	wait("v1.0.0", "failed")
+	if testutil.UserOwnedInstallChildren(t, binDir) {
+		// The runner is elevated but newly created staging directories belong
+		// to the unprivileged user. Check the refusal and preservation of both
+		// the installed executable and the verified retry package.
+		before, err := os.ReadFile(exe)
+		check(err)
+		pending := run("verify")
+		out, err := exec.CommandContext(ctx, exe, "update", "auto", "--yes").CombinedOutput()
+		if err == nil || !bytes.Contains(out, []byte("[UPDATE_UNSAFE_PATH]")) {
+			t.Fatalf("expected rejection of user-owned workspace: %v: %s", err, out)
+		}
+		after, err := os.ReadFile(exe)
+		check(err)
+		if !bytes.Equal(before, after) || !bytes.Equal(pending, run("verify")) {
+			t.Fatal("rejected installation changed the executable or pending update")
+		}
+		wait("v1.0.0", "failed")
+		return
+	}
 	run("auto", "--yes")
 	wait("v2.0.0", "installed")
 	run("flush", "--yes")

@@ -1,10 +1,42 @@
 package testutil
 
 import (
+	"os"
 	"testing"
 
 	"golang.org/x/sys/windows"
 )
+
+// UserOwnedInstallChildren checks the actual owner assigned to new directories
+// under a protected fixture. Inheriting its ACL does not imply inheriting its
+// owner. Elevated installers must reject an ordinary user's workspace.
+func UserOwnedInstallChildren(t testing.TB, parent string) bool {
+	t.Helper()
+	token := windows.GetCurrentProcessToken()
+	if !token.IsElevated() {
+		return false
+	}
+	user, err := token.GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := os.MkdirTemp(parent, "owner-probe-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.GetNamedSecurityInfo(child, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(child); err != nil {
+		t.Fatal(err)
+	}
+	return owner.Equals(user.User.Sid) && !owner.IsWellKnown(windows.WinLocalSystemSid)
+}
 
 // ProtectInstallFixture sets an explicit private ACL on temporary fixture files only. The default
 // TEMP of an elevated CI service can grant the non-elevated account access.
