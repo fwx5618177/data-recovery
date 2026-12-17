@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/windows"
+
+	"data-recovery/internal/testutil"
 )
 
 func TestWindowsInstallerACL(t *testing.T) {
@@ -44,36 +46,6 @@ func TestWindowsInstallerACL(t *testing.T) {
 	}
 }
 
-// Set an explicit private ACL on temporary fixture files only. The default
-// TEMP of an elevated CI service can grant the non-elevated account access.
-func protectWindowsFixture(t *testing.T, path string) {
-	t.Helper()
-	owner := "BA"
-	if !installationElevated() {
-		user, err := windows.GetCurrentProcessToken().GetTokenUser()
-		if err != nil {
-			t.Fatal(err)
-		}
-		owner = user.User.Sid.String()
-	}
-	sd, err := windows.SecurityDescriptorFromString("O:" + owner + "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;" + owner + ")")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sid, _, err := sd.Owner()
-	if err != nil {
-		t.Fatal(err)
-	}
-	dacl, _, err := sd.DACL()
-	if err != nil {
-		t.Fatal(err)
-	}
-	flags := windows.SECURITY_INFORMATION(windows.OWNER_SECURITY_INFORMATION | windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION)
-	if err = windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, flags, sid, nil, dacl, nil); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func windowsFixture(t *testing.T) (target, stage string, old, next os.FileInfo) {
 	t.Helper()
 	base := isolateConfig(t)
@@ -83,14 +55,14 @@ func windowsFixture(t *testing.T) (target, stage string, old, next os.FileInfo) 
 		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)
 		}
-		protectWindowsFixture(t, dir)
+		testutil.ProtectInstallFixture(t, dir)
 	}
 	target, stage = filepath.Join(root, "current.exe"), filepath.Join(stageDir, "new.exe")
 	for _, file := range []string{target, stage} {
 		if err := os.WriteFile(file, []byte(file), 0700); err != nil {
 			t.Fatal(err)
 		}
-		protectWindowsFixture(t, file)
+		testutil.ProtectInstallFixture(t, file)
 	}
 	var err error
 	if old, err = installIdentity(target); err != nil {
@@ -187,7 +159,7 @@ func TestWindowsProtectedInstaller(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	protectWindowsFixture(t, dir)
+	testutil.ProtectInstallFixture(t, dir)
 	child := filepath.Join(dir, "bin")
 	if err := os.Mkdir(child, 0700); err != nil {
 		t.Fatal(err)

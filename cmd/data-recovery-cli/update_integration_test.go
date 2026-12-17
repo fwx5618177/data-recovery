@@ -14,10 +14,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 	"time"
 
+	"data-recovery/internal/testutil"
 	"data-recovery/internal/updatecontrol"
 	"data-recovery/internal/updater"
 )
@@ -54,7 +54,12 @@ func TestCLIUpgradeLifecycle(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		binary += ".exe"
 	}
-	exe := filepath.Join(base, binary)
+	// Keep the test installation separate from the control server and
+	// user cache. Elevated Windows runners must not install in default TEMP.
+	binDir := filepath.Join(base, "bin")
+	check(os.Mkdir(binDir, 0700))
+	testutil.ProtectInstallFixture(t, binDir)
+	exe := filepath.Join(binDir, binary)
 	build := func(path, v string) {
 		t.Helper()
 		prefix := " -X data-recovery/internal/updater."
@@ -66,6 +71,7 @@ func TestCLIUpgradeLifecycle(t *testing.T) {
 		}
 	}
 	build(exe, "v1.0.0")
+	testutil.ProtectInstallFixture(t, exe)
 	next := filepath.Join(base, "next-"+binary)
 	build(next, "v2.0.0")
 	for _, key := range []string{"XDG_CONFIG_HOME", "APPDATA", "HOME", "USERPROFILE"} {
@@ -107,9 +113,6 @@ func TestCLIUpgradeLifecycle(t *testing.T) {
 		cmd.Stderr = &diagnostic
 		out, err := cmd.Output()
 		if err != nil {
-			if runtime.GOOS == "windows" && strings.Contains(diagnostic.String(), "不安全的权限") && os.Getenv("CI") != "" {
-				t.Skip("Windows CI elevated token cannot install in user-writable directory")
-			}
 			t.Fatalf("%v: %v: %s", args, err, diagnostic.String())
 		}
 		if !json.Valid(out) {
