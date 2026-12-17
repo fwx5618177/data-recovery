@@ -1,5 +1,6 @@
+import { CloseButton } from '../../ui'
 import React, { useEffect, useState } from 'react'
-import { X, Thermometer, Clock, Activity, RefreshCw, AlertTriangle } from 'lucide-react'
+import { Thermometer, Clock, Activity, RefreshCw, AlertTriangle } from 'lucide-react'
 import {
   adaptSmartHealth,
   extractDriveShortCode,
@@ -168,21 +169,7 @@ export function SmartModal({ drive, wailsApp, resolvedTheme, locale, onClose }: 
                 {report.healthLabel}
               </span>
             )}
-            <button
-              onClick={onClose}
-              style={{
-                width: 28,
-                height: 28,
-                borderRadius: 8,
-                background: tk.pillBg,
-                color: tk.textSecondary,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <X size={14} />
-            </button>
+            <CloseButton onClick={onClose} aria-label={locale === 'en' ? 'Close' : '关闭'} />
           </div>
         </div>
 

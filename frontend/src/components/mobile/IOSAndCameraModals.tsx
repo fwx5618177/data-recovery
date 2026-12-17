@@ -1,3 +1,4 @@
+import { Button } from '../../ui'
 import React, { useEffect, useState } from 'react'
 import { toast } from '../../toast'
 import { Field, GenericModal, ModalProps, TextInput, getErrorMessage } from './ModalPrimitives'
@@ -103,18 +104,18 @@ export function IOSBackupModal({ wailsApp, outputDir, onClose, onStarted }: Moda
       width={580}
       footer={
         <>
-          <button className="btn btn--sm" onClick={onClose}>
+          <Button size="small" onClick={onClose}>
             {phase === 'backup' ? '后台继续' : '关闭'}
-          </button>
+          </Button>
           {phase === 'input' && tools?.available && selDev && !selDev.trusted && (
-            <button className="btn btn--sm btn--primary" onClick={pair}>
+            <Button variant="solid" size="small" onClick={pair}>
               📱 配对设备
-            </button>
+            </Button>
           )}
           {phase === 'input' && tools?.available && selDev?.trusted && (
-            <button className="btn btn--sm btn--primary" onClick={startBackup} disabled={!outDir}>
+            <Button variant="solid" size="small" onClick={startBackup} disabled={!outDir}>
               触发系统级备份
-            </button>
+            </Button>
           )}
         </>
       }
@@ -344,17 +345,18 @@ export function PTPCameraModal({ wailsApp, outputDir, onClose, onStarted }: Moda
       width={560}
       footer={
         <>
-          <button className="btn btn--sm" onClick={onClose}>
+          <Button size="small" onClick={onClose}>
             取消
-          </button>
+          </Button>
           {tools?.available && (
-            <button
-              className="btn btn--sm btn--primary"
+            <Button
+              variant="solid"
+              size="small"
               onClick={start}
               disabled={!port || !outDir || phase === 'starting'}
             >
               {phase === 'starting' ? '启动中…' : '开始拉取并扫描'}
-            </button>
+            </Button>
           )}
         </>
       }

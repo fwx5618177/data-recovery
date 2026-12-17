@@ -1,14 +1,14 @@
 import React from 'react'
-import { Monitor, Search, Home, Layers } from 'lucide-react'
-import type { Theme, ResolvedTheme } from '../../theme'
+import { Search, Home, Layers } from 'lucide-react'
+import { SegmentedControl } from '../../ui'
+import { AVAILABLE_THEMES, type Theme, type ResolvedTheme } from '../../theme'
 import type { Locale } from '../../catalog'
 
-const SCHEMES: { id: Theme; label: Record<Locale, string>; dot: string }[] = [
-  { id: 'dark', label: { zh: '暗黑', en: 'Dark' }, dot: '#00d4ff' },
-  { id: 'light', label: { zh: '明亮', en: 'Light' }, dot: '#60a5fa' },
-  { id: 'pro', label: { zh: '专业', en: 'Pro' }, dot: '#6366f1' },
-  { id: 'system', label: { zh: '系统', en: 'System' }, dot: '#94a3b8' },
-]
+const labels: Record<Theme, Record<Locale, string>> = {
+  dark: { zh: '暗黑', en: 'Dark' },
+  light: { zh: '明亮', en: 'Light' },
+  system: { zh: '跟随系统', en: 'System' },
+}
 
 export interface TopBarProps {
   theme: Theme
@@ -119,63 +119,14 @@ export function TopBar({
         {statusTitle}
       </span>
 
-      {/* Right: 4-option Theme Switcher */}
-      <div
-        style={{
-          marginLeft: 'auto',
-          display: 'flex',
-          alignItems: 'center',
-          background: 'rgba(255, 255, 255, 0.06)',
-          borderRadius: 6,
-          padding: '2px 3px',
-          gap: 1,
-        }}
-      >
-        {SCHEMES.map((s) => {
-          const isActive = theme === s.id
-          return (
-            <button
-              key={s.id}
-              onClick={() => onThemeChange(s.id)}
-              title={locale === 'en' ? `Switch to ${s.label.en} theme` : `切换至${s.label.zh}主题`}
-              style={{
-                height: 20,
-                padding: '0 8px',
-                borderRadius: 4,
-                fontSize: 10,
-                fontWeight: isActive ? 700 : 400,
-                background: isActive ? 'rgba(255, 255, 255, 0.14)' : 'transparent',
-                color: isActive ? '#ffffff' : 'rgba(255, 255, 255, 0.36)',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 5,
-                transition: 'all 150ms ease',
-              }}
-            >
-              {s.id === 'system' ? (
-                <Monitor
-                  size={9}
-                  style={{
-                    color: isActive ? '#ffffff' : 'rgba(255, 255, 255, 0.36)',
-                    flexShrink: 0,
-                  }}
-                />
-              ) : (
-                <span
-                  style={{
-                    width: 6,
-                    height: 6,
-                    borderRadius: '50%',
-                    background: isActive ? s.dot : 'rgba(255, 255, 255, 0.2)',
-                    flexShrink: 0,
-                  }}
-                />
-              )}
-              <span>{s.label[locale]}</span>
-            </button>
-          )
-        })}
-      </div>
+      <SegmentedControl<Theme>
+        className="theme-switch"
+        aria-label={locale === 'en' ? 'Theme' : '主题'}
+        size="small"
+        value={theme}
+        onChange={onThemeChange}
+        options={AVAILABLE_THEMES.map((value) => ({ value, label: labels[value][locale] }))}
+      />
     </header>
   )
 }

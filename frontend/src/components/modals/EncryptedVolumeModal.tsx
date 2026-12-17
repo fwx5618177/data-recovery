@@ -1,3 +1,4 @@
+import { Button, SegmentedControl } from '../../ui'
 import React, { useEffect, useState } from 'react'
 import { GenericModal, Field, TextInput, getErrorMessage } from '../mobile/ModalPrimitives'
 import type { BackendDrive } from '../../drive-adapters'
@@ -180,18 +181,6 @@ export function EncryptedVolumeModal({
     }
   }
 
-  const tabStyle = (active: boolean): React.CSSProperties => ({
-    flex: 1,
-    padding: '7px 10px',
-    borderRadius: 6,
-    fontSize: 12,
-    fontWeight: active ? 600 : 500,
-    cursor: busy ? 'not-allowed' : 'pointer',
-    background: active ? 'var(--accent-soft)' : 'var(--bg-inset)',
-    color: active ? 'var(--accent)' : 'var(--text-muted)',
-    border: active ? '1px solid var(--accent-border)' : '1px solid var(--border)',
-  })
-
   return (
     <GenericModal
       title="🔐 加密卷解锁与扫描（VeraCrypt / LUKS / FileVault）"
@@ -199,53 +188,36 @@ export function EncryptedVolumeModal({
       width={580}
       footer={
         <>
-          <button className="btn btn--sm" onClick={onClose} disabled={busy}>
+          <Button size="small" onClick={onClose} disabled={busy}>
             取消
-          </button>
-          <button
-            className="btn btn--sm btn--primary"
+          </Button>
+          <Button
+            variant="solid"
+            size="small"
             onClick={submit}
             disabled={busy || !drivePath.trim() || !password}
           >
             {busy ? '正在解锁…' : '解锁并开始扫描'}
-          </button>
+          </Button>
         </>
       }
     >
       <div style={{ display: 'flex', gap: 8, marginBottom: 14 }}>
-        <button
-          type="button"
-          style={tabStyle(kind === 'veracrypt')}
+        <SegmentedControl<CryptoKind>
+          aria-label="加密卷类型"
+          fullWidth
+          value={kind}
           disabled={busy}
-          onClick={() => {
-            setKind('veracrypt')
+          onChange={(next) => {
+            setKind(next)
             setErr('')
           }}
-        >
-          VeraCrypt / TC
-        </button>
-        <button
-          type="button"
-          style={tabStyle(kind === 'luks')}
-          disabled={busy}
-          onClick={() => {
-            setKind('luks')
-            setErr('')
-          }}
-        >
-          LUKS1 / LUKS2
-        </button>
-        <button
-          type="button"
-          style={tabStyle(kind === 'filevault')}
-          disabled={busy}
-          onClick={() => {
-            setKind('filevault')
-            setErr('')
-          }}
-        >
-          macOS FileVault
-        </button>
+          options={[
+            { value: 'veracrypt', label: 'VeraCrypt / TC' },
+            { value: 'luks', label: 'LUKS1 / LUKS2' },
+            { value: 'filevault', label: 'macOS FileVault' },
+          ]}
+        />
       </div>
 
       <Field
@@ -259,9 +231,9 @@ export function EncryptedVolumeModal({
             placeholder="/path/to/container.hc 或设备路径"
             disabled={busy}
           />
-          <button className="btn btn--sm" onClick={pickSourceFile} disabled={busy}>
+          <Button size="small" onClick={pickSourceFile} disabled={busy}>
             选镜像…
-          </button>
+          </Button>
         </div>
       </Field>
 

@@ -1,3 +1,4 @@
+import { Button, CloseButton } from '../../ui'
 import React, { useState } from 'react'
 import {
   Database,
@@ -7,7 +8,6 @@ import {
   Activity,
   ArrowRight,
   ArrowLeft,
-  X,
   CheckCircle,
   Zap,
   Users,
@@ -76,6 +76,7 @@ const FEATURES = [
 
 export function OnboardingOverlay({
   open,
+  locale,
   resolvedTheme,
   drivesCount,
   isAdmin,
@@ -213,7 +214,7 @@ export function OnboardingOverlay({
                     '数据恢复大师',
                     '全面守护您的数据',
                     '按场景推荐入口',
-                    '实时系统状态',
+                    '系统授权状态',
                     '开始安全恢复',
                   ][step]
                 }
@@ -239,21 +240,7 @@ export function OnboardingOverlay({
         {/* Right content */}
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 440 }}>
           <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '12px 14px 0' }}>
-            <button
-              onClick={onDismiss}
-              style={{
-                width: 26,
-                height: 26,
-                borderRadius: '50%',
-                background: tk.pillBg,
-                color: tk.textSecondary,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <X size={13} />
-            </button>
+            <CloseButton onClick={onDismiss} aria-label={locale === 'en' ? 'Close' : '关闭'} />
           </div>
 
           <div style={{ flex: 1, overflowY: 'auto', padding: '6px 26px 16px' }}>
@@ -455,50 +442,23 @@ export function OnboardingOverlay({
             }}
           >
             {step === 0 ? (
-              <button
-                onClick={onDismiss}
-                style={{ fontSize: 11, color: tk.textSecondary, padding: '4px 0' }}
-              >
+              <Button size="small" variant="ghost" onClick={onDismiss}>
                 跳过引导
-              </button>
+              </Button>
             ) : (
-              <button
-                onClick={prev}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  fontSize: 12,
-                  color: tk.textSecondary,
-                  padding: '6px 10px',
-                }}
-              >
+              <Button size="small" variant="ghost" onClick={prev}>
                 <ArrowLeft size={13} /> 上一步
-              </button>
+              </Button>
             )}
 
             <span style={{ fontSize: 10, color: tk.textSecondary }}>
               {step + 1} / {TOTAL}
             </span>
 
-            <button
-              onClick={next}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-                padding: '7px 20px',
-                borderRadius: 8,
-                fontSize: 12,
-                fontWeight: 700,
-                background: tk.buttonPrimaryBg,
-                color: tk.buttonPrimaryText,
-                boxShadow: tk.accentGlow,
-              }}
-            >
+            <Button size="small" variant="solid" onClick={next}>
               <span>{isLast ? '开始使用' : '下一步'}</span>
               <ArrowRight size={13} />
-            </button>
+            </Button>
           </div>
         </div>
       </div>

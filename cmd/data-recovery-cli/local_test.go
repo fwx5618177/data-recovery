@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -160,5 +163,45 @@ func TestCaptureOptionsStrict(t *testing.T) {
 		if _, _, err := parseCapture(append(slices.Clone(args), extra...)); err == nil {
 			t.Fatal(extra)
 		}
+	}
+}
+
+func TestLocalSurfaceReports(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "demo.img")
+	if err := os.WriteFile(src, make([]byte, 4096), 0600); err != nil {
+		t.Fatal(err)
+	}
+	batch := filepath.Join(dir, "surface-unit")
+	if _, err := runBatch(t.Context(), false, []string{"--output", batch, src}); err != nil {
+		t.Fatal(err)
+	}
+	img := filepath.Join(dir, "record.png")
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 8, 4))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(img, buf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	files, _ := json.Marshal([]string{img})
+	v, err := localCommand([]string{"surface-illustrated", "--source", filepath.Join(batch, "001", "result.json"), "--dir", dir, "--screenshots", string(files)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(v.(object)["result"].(string), "report-with-screenshots.html"))
+	if err != nil || !bytes.Contains(raw, []byte("data:image/png;base64,")) {
+		t.Fatal("missing embedded screenshot", err)
+	}
+	v, err = localCommand([]string{"surface-history", "--dir", dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, _ := json.Marshal(v.(object)["result"])
+	if bytes.Count(records, []byte(`"resultPath"`)) != 2 {
+		t.Fatalf("records: %s", records)
+	}
+	if _, err = localCommand([]string{"surface-locations"}); err != nil {
+		t.Fatal(err)
 	}
 }

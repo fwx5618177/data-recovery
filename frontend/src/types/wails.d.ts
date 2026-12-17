@@ -9,7 +9,14 @@ import type {
   WishArchive,
   WishOutcome,
 } from '../wish'
-import type { SurfaceBatchPlan, SurfaceTask, SurfaceRequest, SurfaceResult } from '../surface'
+import type {
+  SurfaceLocations,
+  SurfaceHistoryItem,
+  SurfaceBatchPlan,
+  SurfaceTask,
+  SurfaceRequest,
+  SurfaceResult,
+} from '../surface'
 import type { BackendSmartHealth } from '../drive-adapters'
 
 declare global {
@@ -359,7 +366,11 @@ export interface WailsApp {
   OpenDiskPermissionSettings?(): Promise<void>
 
   // ---- 只读扫盘与定级 ----
-  StartSurfaceTask(request: SurfaceRequest): Promise<SurfaceTask>
+  SurfaceReportLocations(): Promise<SurfaceLocations>
+  ListSurfaceHistory(parent: string): Promise<SurfaceHistoryItem[]>
+  OpenArchivedSurfaceImport(dir: string, pin: string, pdf: boolean): Promise<void>
+  ExportSurfaceScreenshots(path: string, output: string, pdf: boolean): Promise<string>
+  StartSurfaceTask(request: SurfaceRequest): Promise<SurfaceTask | null>
   PreviewSurfaceCapture(
     tool: string,
     pid: number,

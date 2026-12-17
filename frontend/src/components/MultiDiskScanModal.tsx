@@ -1,3 +1,4 @@
+import { Checkbox, Button, CloseButton } from '../ui'
 /**
  * <MultiDiskScanModal> —— v2.8.5 多盘并行扫描真实现。
  *
@@ -16,15 +17,7 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react'
-import {
-  IconX,
-  IconHardDrive,
-  IconUsb,
-  IconPlay,
-  IconStop,
-  IconCheck,
-  IconAlertTriangle,
-} from '../icons'
+import { IconHardDrive, IconUsb, IconPlay, IconStop, IconCheck, IconAlertTriangle } from '../icons'
 import { formatSize } from '../formatters'
 import { toast } from '../toast'
 
@@ -267,14 +260,7 @@ export default function MultiDiskScanModal({ wailsApp, drives, onClose }: Props)
           <div className="preview-modal__title" style={{ overflow: 'visible' }}>
             ⚡ 多盘并行扫描
           </div>
-          <button
-            className="btn btn--ghost btn--sm"
-            onClick={tryClose}
-            aria-label="关闭"
-            title="关闭"
-          >
-            <IconX size={14} />
-          </button>
+          <CloseButton onClick={tryClose} aria-label="关闭" title="关闭" />
         </div>
 
         <div className="preview-modal__body" style={{ display: 'block', padding: '18px 20px' }}>
@@ -288,12 +274,12 @@ export default function MultiDiskScanModal({ wailsApp, drives, onClose }: Props)
                 >
                   <span>选择要扫描的盘（可多选）</span>
                   <span style={{ display: 'flex', gap: 6 }}>
-                    <button className="btn btn--ghost btn--sm" onClick={selectAll}>
+                    <Button variant="ghost" size="small" onClick={selectAll}>
                       全选
-                    </button>
-                    <button className="btn btn--ghost btn--sm" onClick={selectNone}>
+                    </Button>
+                    <Button variant="ghost" size="small" onClick={selectNone}>
                       清空
-                    </button>
+                    </Button>
                   </span>
                 </label>
                 <div
@@ -311,9 +297,9 @@ export default function MultiDiskScanModal({ wailsApp, drives, onClose }: Props)
                     const checked = selected.has(d.path)
                     const Icon = d.isRemovable ? IconUsb : IconHardDrive
                     return (
-                      <label
+                      <Checkbox
                         key={d.path}
-                        className="checkbox"
+
                         style={{
                           padding: '10px 12px',
                           background: checked ? 'var(--accent-soft)' : 'var(--bg-surface-2)',
@@ -323,12 +309,10 @@ export default function MultiDiskScanModal({ wailsApp, drives, onClose }: Props)
                           gap: 10,
                           cursor: 'pointer',
                         }}
+                        className="multi-disk-option"
+                        checked={checked}
+                        onChange={() => toggleDrive(d.path)}
                       >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleDrive(d.path)}
-                        />
                         <Icon
                           size={16}
                           style={{
@@ -337,8 +321,8 @@ export default function MultiDiskScanModal({ wailsApp, drives, onClose }: Props)
                             marginTop: 2,
                           }}
                         />
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div
+                        <span style={{ flex: 1, minWidth: 0 }}>
+                          <span
                             className="ellipsis"
                             style={{
                               fontSize: 'var(--text-sm)',
@@ -347,16 +331,16 @@ export default function MultiDiskScanModal({ wailsApp, drives, onClose }: Props)
                             title={d.name}
                           >
                             {d.name || d.path}
-                          </div>
-                          <div
+                          </span>
+                          <span
                             className="muted ellipsis"
                             style={{ fontSize: 'var(--text-xs)' }}
                             title={d.path}
                           >
                             {d.path} · {formatSize(d.size ?? 0)}
-                          </div>
-                        </div>
-                      </label>
+                          </span>
+                        </span>
+                      </Checkbox>
                     )
                   })}
                   {scannableDrives.length === 0 && (
@@ -503,29 +487,30 @@ export default function MultiDiskScanModal({ wailsApp, drives, onClose }: Props)
         >
           {!running && !done && (
             <>
-              <button className="btn btn--ghost btn--sm" onClick={tryClose}>
+              <Button variant="ghost" size="small" onClick={tryClose}>
                 取消
-              </button>
-              <button
-                className="btn btn--primary btn--sm"
+              </Button>
+              <Button
+                variant="solid"
+                size="small"
                 onClick={startScan}
                 disabled={selected.size === 0}
               >
                 <IconPlay size={14} /> 开始扫描（{selected.size} 块盘）
-              </button>
+              </Button>
             </>
           )}
           {running && (
             <>
-              <button className="btn btn--danger btn--sm" onClick={cancelScan}>
+              <Button color="danger" size="small" onClick={cancelScan}>
                 <IconStop size={14} /> 停止全部
-              </button>
+              </Button>
             </>
           )}
           {done && (
-            <button className="btn btn--primary btn--sm" onClick={onClose}>
+            <Button variant="solid" size="small" onClick={onClose}>
               完成
-            </button>
+            </Button>
           )}
         </div>
       </div>

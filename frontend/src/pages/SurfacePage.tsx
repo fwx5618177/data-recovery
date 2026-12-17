@@ -1,19 +1,17 @@
+import { Button, Checkbox, ErrorAlert, Input } from '../ui'
 import React, { useState, useEffect } from 'react'
 import {
   Activity,
   Archive,
   ChevronRight,
-  Disc,
   FileInput,
   FileSearch,
   FolderOpen,
   Pause,
   Square,
-  Plus,
   Play,
   RefreshCw,
   ShieldCheck,
-  SlidersHorizontal,
 } from 'lucide-react'
 import type { Locale } from '../catalog'
 import {
@@ -27,12 +25,10 @@ import type { useSurfaceTask } from '../hooks/useSurfaceTask'
 import {
   confirmedTargets,
   newSurfaceRequest,
-  surfaceModes,
-  type GradePolicy,
   type SurfaceBatchPlan,
   type SurfaceRequest,
   type SurfaceResult,
-  type SurfaceTarget,
+  type SurfaceLocations,
   type SurfaceTask,
 } from '../surface'
 import type { WailsApp } from '../types/wails'
@@ -40,6 +36,11 @@ import { SurfaceCapture } from './SurfaceCapture'
 import { SurfaceBatch } from './SurfaceBatch'
 import { SurfaceBatchReview } from './SurfaceBatchReview'
 import { SurfaceDashboard } from './SurfaceDashboard'
+import { SurfaceMode } from './SurfaceMode'
+import { SurfaceHistory } from './SurfaceHistory'
+import { SurfaceLocation } from './SurfaceLocation'
+import { batchIssue, DeviceActions, SurfaceSources, useBatchSources } from './SurfaceSources'
+import { chooseDestination, defaultOutput, rememberFolder, resultFile } from '../surface-history'
 import './surface.css'
 
 type Props = {
@@ -50,21 +51,6 @@ type Props = {
   surface: ReturnType<typeof useSurfaceTask>
   busy: boolean
 }
-
-const copy = {
-  quick: ['快速', 'Quick', '读取开头 1 GiB', 'Read the first GiB'],
-  full: ['完整', 'Full', '按顺序读取全部范围', 'Read all blocks in order'],
-  deep: ['深度复测', 'Deep', '全范围读取并复测异常区域', 'Read all and retest anomalies'],
-  random: ['随机', 'Random', '按伪随机顺序读取全部块', 'Read all blocks in shuffled order'],
-}
-
-const rules: [keyof GradePolicy, string, string, number][] = [
-  ['reviewSlow', '慢块复检数', 'Review slow blocks', 1000000],
-  ['rejectSlow', '慢块拒收数', 'Reject slow blocks', 1000000],
-  ['failErrors', 'F 级读错数', 'Grade F errors', 10000],
-  ['reviewWear', '磨损复检 (%)', 'Review wear (%)', 100],
-  ['reviewTemp', '温度复检 (°C)', 'Review °C', 60],
-]
 
 function importStatus(task: SurfaceTask, en: boolean) {
   if (task.captureDirectory && task.state === 'running')
@@ -95,14 +81,25 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
   const { task, active } = surface
   const [req, setReq] = useState<SurfaceRequest>(() => task?.request ?? newSurfaceRequest())
   const [batch, setBatch] = useState(false)
-  const [targets, setTargets] = useState<SurfaceTarget[]>([])
+  const sources = useBatchSources(app)
+  const [locations, setLocations] = useState<SurfaceLocations>({})
+  const body = React.useRef<HTMLDivElement>(null)
+  const [panel, setPanel] = useState<'' | 'history' | 'import' | 'checkpoint' | 'batch'>('')
+  const toggle = (name: typeof panel) => {
+    setPanel((current) => (current === name ? '' : name))
+    setError('')
+    body.current?.scrollTo(0, 0)
+  }
   const [jobs, setJobs] = useState(1)
   const [review, setReview] = useState<SurfaceBatchPlan | null>(null)
   const [confirmed, setConfirmed] = useState<boolean[]>([])
   const [image, setImage] = useState('')
   const [configuring, setConfiguring] = useState(false)
-  const [archive, setArchive] = useState<SurfaceResult | null>(null)
-  const [reportPath, setReportPath] = useState('')
+  const [archive, setArchive] = useState<{
+    result: SurfaceResult
+    path: string
+    screenshots: boolean
+  } | null>(null)
   const [health, setHealth] = useState<BackendSmartHealth | null>(null)
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
@@ -114,6 +111,31 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
   const [auditing, setAuditing] = useState(false)
 
   const update = (patch: Partial<SurfaceRequest>) => setReq((current) => ({ ...current, ...patch }))
+  useEffect(() => {
+    let current = true
+    if (app.SurfaceReportLocations)
+      void app
+        .SurfaceReportLocations()
+        .then((dirs) => {
+          if (!current) return
+          setLocations(dirs)
+          setReq((prev) => (prev.output ? prev : { ...prev, output: defaultOutput(dirs) }))
+        })
+        .catch((e) => {
+          if (current) setError(String(e))
+        })
+    return () => {
+      current = false
+    }
+  }, [app])
+
+  useEffect(() => {
+    if (error || surface.error) body.current?.scrollTo(0, 0)
+  }, [error, surface.error])
+  const setOutput = (output: string) => {
+    chooseDestination(output, locations)
+    update({ output })
+  }
   const run = async (action: () => Promise<void>) => {
     if (pending) return
     setError('')
@@ -143,6 +165,11 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
         setAuditing(false)
       }
     })
+  const loadReport = async (file: string, screenshots = false) => {
+    setArchive({ result: await app.LoadSurfaceReport(file), path: file, screenshots })
+    setPanel('')
+    setConfiguring(false)
+  }
   const pickReport = () =>
     run(async () => {
       const file = await app.SelectFile(
@@ -150,18 +177,29 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
         'result.json',
         '*.json',
       )
-      if (file) {
-        setArchive(await app.LoadSurfaceReport(file))
-        setReportPath(file)
-        setConfiguring(false)
+      if (file) await loadReport(file)
+    })
+  const attach = (file: string, pdf: boolean) =>
+    run(async () => {
+      const output = await app.SelectDirectory(
+        en ? 'Save the illustrated copy in…' : '选择带图报告的保存位置，下一步选择同一块盘的截图',
+      )
+      if (!output) return
+      const dir = await app.ExportSurfaceScreenshots(file, output, pdf)
+      if (dir) {
+        rememberFolder(output)
+        await app.OpenFolder(dir)
       }
     })
-  const exportReport = (pdf: boolean) =>
+  const exportReport = (reportPath: string, pdf: boolean) =>
     run(async () => {
       const output = await app.SelectDirectory(
         en ? 'Choose a report folder' : '选择离线报告的保存目录',
       )
-      if (output) await app.OpenFolder(await app.ExportSurfaceReport(reportPath, output, pdf))
+      if (output) {
+        await app.OpenFolder(await app.ExportSurfaceReport(reportPath, output, pdf))
+        rememberFolder(output)
+      }
     })
   const importReports = () =>
     run(async () => {
@@ -172,7 +210,8 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
         ))
       if (!output) return
       if (await surface.start({ importFiles: true, output, pdf: req.pdf })) {
-        update({ output })
+        setOutput(output)
+        setPanel('')
         setArchive(null)
         setConfiguring(false)
       }
@@ -190,10 +229,11 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
       setConfirmed([])
       setHealth(null)
       setImage('')
-      setTargets([])
+      sources.clear()
       setBatch(true)
       setJobs(preview.request.jobs || 1)
-      setReq(preview.request)
+      setPanel('')
+      setReq({ ...preview.request, output: req.output })
       setArchive(null)
       setConfiguring(true)
     })
@@ -211,8 +251,9 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
       setHealth(null)
       setImage('')
       setBatch(false)
-      setTargets([])
-      setReq({ ...options, pdf: req.pdf })
+      sources.clear()
+      setPanel('')
+      setReq({ ...options, pdf: req.pdf, output: req.output })
       setArchive(null)
       setConfiguring(true)
     })
@@ -228,14 +269,17 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
   const pickImage = () =>
     run(async () => {
       const file = await app.SelectImageFile()
-      if (file) select(file, true)
+      if (file) {
+        if (batch) sources.addImages([file])
+        else select(file, true)
+      }
     })
   const chooseOutput = () =>
     run(async () => {
       const path = await app.SelectDirectory(
         en ? 'Choose a report folder on another disk' : '选择其他盘上的报告保存目录',
       )
-      if (path) update({ output: path })
+      if (path) setOutput(path)
     })
   const previewSmart = () =>
     run(async () => {
@@ -259,11 +303,13 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
         }
       }
       if (await surface.start(request)) {
+        setPanel('')
         setArchive(null)
         setConfiguring(false)
       }
     })
   const reset = () => {
+    setPanel('')
     setReview(null)
     setConfirmed([])
     setHealth(null)
@@ -271,22 +317,28 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
     setError('')
     setImage('')
     setBatch(false)
-    setTargets([])
+    sources.clear()
     setReq({ ...newSurfaceRequest(), output: req.output, pdf: req.pdf })
     setConfiguring(true)
   }
   const disks = drives.filter((d) => d.driveType !== 'dev-placeholder')
   const disk = disks.find((d) => d.path === req.source)
   const form = !active && (configuring || (!archive && !task))
-  const result = archive ?? task?.result
+  const result = archive?.result ?? task?.result
   useEffect(() => {
-    if (!form || pending || review) return
+    if (!form || pending || review || panel) return
     return window.runtime?.EventsOn('files:dropped', (paths) => {
       if (!Array.isArray(paths) || typeof paths[0] !== 'string') return
-      if (/\.(img|raw|dd|iso|bin|001)$/i.test(paths[0])) select(paths[0], true)
-      else setError(en ? 'Select a raw image file' : '拖入时请选择原始盘镜像')
+      if (
+        paths.every((path) => typeof path === 'string' && /\.(img|raw|dd|iso|bin|001)$/i.test(path))
+      ) {
+        if (!batch) select(paths[0], true)
+        else if (paths.length + sources.choices.length > 64)
+          setError(en ? 'Select up to 64 sources' : '每批最多选择 64 个来源')
+        else sources.addImages(paths)
+      } else setError(en ? 'Select a raw image file' : '拖入时请选择原始盘镜像')
     })
-  }, [form, pending, req.resumeFrom, batch, req.requireSmart, review])
+  }, [form, pending, req.resumeFrom, batch, req.requireSmart, review, panel, sources.choices])
 
   const smart = health && adaptSmartHealth(health, req.source)
   const serialMismatch = !!(
@@ -300,31 +352,61 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
     missingRequiredSmart ||
     smart?.healthSeverity === 'critical' ||
     health?.source === 'identity-conflict'
-  const canAdd =
-    !!(disk || image) &&
-    !unsafe &&
-    (!disk || !!req.serial.trim()) &&
-    targets.length < 64 &&
-    !targets.some((t) => t.source === req.source || (t.serial && t.serial === req.serial.trim()))
-  const addSource = () => {
-    if (!canAdd) return
-    setTargets([...targets, { source: req.source, serial: req.serial.trim() }])
-    select('', false)
+  const selected = review
+    ? confirmedTargets(review.sources, confirmed)
+    : sources.choices.some((item) => batchIssue(item, sources.choices, disks, req.requireSmart, en))
+      ? null
+      : sources.choices.map(({ source, health }) => ({
+          source,
+          serial: health?.serial?.trim() ?? '',
+        }))
+  const switchBatch = (enabled: boolean) => {
+    setBatch(enabled)
+    sources.clear()
+    if (enabled) {
+      if (disk) sources.check(disk.path)
+      if (image) sources.addImages([image])
+    }
+    setHealth(null)
+    setImage('')
+    update({ source: '', serial: '', attachScreenshots: false })
   }
-  const selected = review ? confirmedTargets(review.sources, confirmed) : targets
   const canStart =
+    !panel &&
     !pending &&
     !busy &&
     !unsafe &&
     !!req.output &&
     (batch ? !!selected && selected.length >= (review ? 1 : 2) && !req.source : !!(disk || image))
   const resuming = !!req.resumeFrom || !!review
-  const localeIndex = en ? 1 : 0
+  function startHint() {
+    if (busy) return en ? 'Wait for the file task to finish' : '请等待文件扫描或恢复任务结束'
+    if (!req.output) return en ? 'Choose a report folder' : '请选择报告保存位置'
+    if (review && !selected) return en ? 'Confirm all sources' : '请逐项核对原批次来源'
+    if (batch && !review && sources.choices.length < 2)
+      return en ? 'Select at least two sources' : '请至少选择两个来源'
+    if (batch && !selected) return en ? 'Check the selected sources' : '请查看所选设备的核对结果'
+    if (!batch && !disk && !image) return en ? 'Select a disk or image' : '请选择硬盘、分区或镜像'
+    if (unsafe)
+      return en ? 'Check device health and serial number' : '请核对序列号和 SMART 健康状态'
+    return (en ? 'Save to ' : '保存到 ') + req.output
+  }
+  const destination = (
+    <SurfaceLocation
+      en={en}
+      locations={locations}
+      output={req.output}
+      pdf={req.pdf}
+      setOutput={setOutput}
+      chooseOutput={chooseOutput}
+      setPDF={(pdf) => update({ pdf })}
+    />
+  )
   const configure = (
-    <button className="btn btn--sm" onClick={reset} disabled={pending}>
+    <Button size="small" onClick={reset} disabled={pending}>
       <RefreshCw size={13} />
       {en ? 'New test' : '新建检测'}
-    </button>
+    </Button>
   )
   return (
     <section className="surface-pane">
@@ -336,38 +418,58 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
         <div className="sf-actions">
           {!active && (
             <>
-              <button className="btn btn--sm" onClick={pickReport} disabled={pending}>
+              <Button
+                size="small"
+                aria-expanded={panel === 'history'}
+                onClick={() => toggle('history')}
+                disabled={pending}
+              >
                 <FileSearch size={13} />
-                {en ? 'Open result' : '查看历史报告'}
-              </button>
-              <button className="btn btn--sm" onClick={importReports} disabled={pending || busy}>
+                {en ? 'Report history' : '查看历史报告'}
+              </Button>
+              <Button
+                size="small"
+                aria-expanded={panel === 'import'}
+                onClick={() => toggle('import')}
+                disabled={pending || busy}
+              >
                 <FileInput size={13} />
                 {en ? 'Import HD Tune / Victoria' : '导入 HD Tune / Victoria'}
-              </button>
-              <button className="btn btn--sm" onClick={pickCheckpoint} disabled={pending}>
+              </Button>
+              <Button
+                size="small"
+                aria-expanded={panel === 'checkpoint'}
+                onClick={() => toggle('checkpoint')}
+                disabled={pending}
+              >
                 <Archive size={13} />
                 {en ? 'Load checkpoint' : '载入断点'}
-              </button>
-              <button className="btn btn--sm" onClick={() => pickBatch()} disabled={pending}>
+              </Button>
+              <Button
+                size="small"
+                aria-expanded={panel === 'batch'}
+                onClick={() => toggle('batch')}
+                disabled={pending}
+              >
                 <FolderOpen size={13} />
                 {en ? 'Load batch' : '载入原批次'}
-              </button>
+              </Button>
               {(!form || resuming) && configure}
             </>
           )}
           {task?.state === 'running' && (
             <>
               {!task.importTotal && (
-                <button
-                  className="btn btn--sm"
+                <Button
+                  size="small"
                   disabled={pending}
                   onClick={() => run(() => app.PauseSurfaceTask(task.id, !task.paused))}
                 >
                   {task.paused ? <Play size={13} /> : <Pause size={13} />}
                   {task.paused ? (en ? 'Continue' : '继续读测') : en ? 'Pause' : '暂停'}
-                </button>
+                </Button>
               )}
-              <button className="btn btn--danger btn--sm" onClick={surface.stop}>
+              <Button color="danger" size="small" onClick={surface.stop}>
                 <Square size={13} />
                 {task.importTotal
                   ? en
@@ -376,20 +478,76 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
                   : en
                     ? 'Stop & save'
                     : '停止并保存断点'}
-              </button>
+              </Button>
             </>
           )}
           {task?.state === 'stopping' && <span role="status">{en ? 'Saving…' : '正在保存…'}</span>}
         </div>
       </header>
-      <div className="sf-body">
-        {(error || surface.error) && (
-          <div role="alert" className="sf-alert">
-            {error || surface.error}
-          </div>
+      <div className="sf-body" ref={body}>
+        {(error || surface.error) && <ErrorAlert>{error || surface.error}</ErrorAlert>}
+        {!active && panel === 'history' && (
+          <SurfaceHistory
+            en={en}
+            app={app}
+            locations={locations}
+            output={req.output}
+            pending={pending}
+            run={run}
+            openReport={(file, screenshots) => run(() => loadReport(file, screenshots))}
+            pickReport={pickReport}
+          />
         )}
-        {!active && (
+        {!active && panel === 'import' && (
+          <fieldset disabled={pending || busy} className="sf-card">
+            <h2>{en ? 'Create a report from existing records' : '用已有截图或日志生成报告'}</h2>
+            <p>
+              {en
+                ? 'Choose screenshots or logs saved from HD Tune or Victoria. This creates a separate report without scanning the disk or assigning a grade.'
+                : '选择 HD Tune 或 Victoria 保存的截图、扫描日志，单独生成一份报告。导入不会重新扫盘，也不会给硬盘定级。'}
+            </p>
+            <p>
+              {en
+                ? 'Select up to 256 PNG, JPEG, TXT, LOG, CSV or JSON files.'
+                : '可多选 PNG、JPEG、TXT、LOG、CSV、JSON 文件，最多 256 份。'}
+            </p>
+            {destination}
+            <Button variant="solid" size="small" onClick={importReports}>
+              {en ? 'Choose files and import' : '选择文件并导入'}
+            </Button>
+          </fieldset>
+        )}
+        {!active && panel === 'checkpoint' && (
+          <article className="sf-card">
+            <h2>{en ? 'Resume one interrupted test' : '继续上次中断的单盘检测'}</h2>
+            <p>
+              {en
+                ? 'Open progress.json in the numbered drive folder. Reselect the original drive or image and confirm the report location. The saved settings are reused.'
+                : '打开原报告目录下的单盘文件夹（如 001），选择 progress.json，再选回原硬盘或镜像。核对保存位置后，从上次停下的地方继续。'}
+            </p>
+            <Button size="small" disabled={pending} onClick={pickCheckpoint}>
+              {en ? 'Select progress.json' : '选择 progress.json'}
+            </Button>
+          </article>
+        )}
+        {!active && panel === 'batch' && (
+          <article className="sf-card">
+            <h2>{en ? 'Resume an interrupted batch' : '继续上次中断的整批检测'}</h2>
+            <p>
+              {en
+                ? 'Select the original folder containing plan.json. Confirm each source. Completed results are reused and unfinished tests continue in a new folder.'
+                : '选择含 plan.json 的原批次目录，逐盘核对来源。已测完的盘沿用原结果，未完成的盘按原计划继续。新结果另存，不覆盖旧记录。'}
+            </p>
+            <Button size="small" disabled={pending} onClick={() => pickBatch()}>
+              {en ? 'Select batch folder' : '选择原批次目录'}
+            </Button>
+          </article>
+        )}
+        {!active && !panel && (
           <SurfaceCapture
+            destination={destination}
+            pdf={req.pdf}
+            output={req.output}
             app={app}
             en={en}
             disabled={pending || busy}
@@ -402,7 +560,7 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
             }}
           />
         )}
-        {!active && (
+        {!active && !panel && (
           <details className="sf-card">
             <summary>
               {en ? 'Verify native reports and block logs' : '核验原生扫盘报告和逐块日志'}
@@ -413,8 +571,9 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
                 : '首次核验可留空，核对内部一致性后请另存摘要。复核时填入先前独立保存的摘要。'}
             </p>
             <div className="sf-actions">
-              <input
+              <Input
                 type="text"
+                aria-label={en ? 'Expected SHA-256' : '原报告 SHA-256'}
                 placeholder={en ? 'Optional SHA-256' : '可选的 SHA-256 摘要'}
                 maxLength={64}
                 disabled={pending}
@@ -425,20 +584,20 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
                 }}
               />
               {task && !task.importTotal && (
-                <button className="btn btn--sm" disabled={pending} onClick={() => checkBatch(true)}>
+                <Button size="small" disabled={pending} onClick={() => checkBatch(true)}>
                   {en ? 'Verify current batch' : '核验本次检测'}
-                </button>
+                </Button>
               )}
-              <button className="btn btn--sm" disabled={pending} onClick={() => checkBatch(false)}>
+              <Button size="small" disabled={pending} onClick={() => checkBatch(false)}>
                 {en ? 'Select batch' : '选择历史批次核验'}
-              </button>
+              </Button>
               {auditing && (
-                <button
-                  className="btn btn--sm"
+                <Button
+                  size="small"
                   onClick={() => void app.StopSurfaceAudit().catch((e) => setError(String(e)))}
                 >
                   {en ? 'Cancel verification' : '取消核验'}
-                </button>
+                </Button>
               )}
             </div>
             {audit && (
@@ -461,13 +620,27 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
             )}
           </details>
         )}
-        {form ? (
+        {!active && panel ? (
+          <div className="sf-actions sf-submit">
+            <Button size="small" onClick={() => setPanel('')} disabled={pending}>
+              {en ? 'Back' : '返回扫盘与定级'}
+            </Button>
+          </div>
+        ) : form ? (
           <form
             onSubmit={(e) => {
               e.preventDefault()
               if (!canStart) return
               if (!batch) start(req)
-              else if (selected) start({ ...req, targets: selected, jobs })
+              else if (selected)
+                start({
+                  ...req,
+                  source: '',
+                  serial: '',
+                  attachScreenshots: false,
+                  targets: selected,
+                  jobs,
+                })
             }}
           >
             {resuming && (
@@ -505,21 +678,13 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
                       : '选择检测源'}
                 </h2>
                 {!resuming && (
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={batch}
-                      onChange={(e) => {
-                        setBatch(e.target.checked)
-                        setTargets([])
-                      }}
-                    />
+                  <Checkbox checked={batch} onChange={(checked) => switchBatch(checked)}>
                     {en ? 'Batch test' : '批量检测'}
-                  </label>
+                  </Checkbox>
                 )}
                 {batch && (
                   <label>
-                    {en ? 'Concurrent tests' : '同时检测'}{' '}
+                    {en ? 'Concurrent tests' : '同时检测盘数'}{' '}
                     <select
                       aria-label={en ? 'Concurrency' : '并发数'}
                       value={jobs}
@@ -534,23 +699,37 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
                   </label>
                 )}
                 {batch && (
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={req.requireSmart}
-                      disabled={resuming}
-                      onChange={(e) => update({ requireSmart: e.target.checked })}
-                    />
+                  <Checkbox
+                    checked={req.requireSmart}
+                    disabled={resuming}
+                    onChange={(checked) => update({ requireSmart: checked })}
+                  >
                     {en ? 'Require SMART on devices' : '实体盘缺少 SMART 时停止'}
-                  </label>
+                  </Checkbox>
                 )}
               </div>
+              {!review && (
+                <p>
+                  {en
+                    ? 'Choose a physical disk to test the entire disk, or a volume for just that partition. Select image opens a raw disk copy (.img, .dd, .raw) and checks only the file.'
+                    : '检查整块硬盘，选“物理磁盘”。只检查一个分区，选对应盘符。“选择镜像”用于读取之前克隆的磁盘文件（如 .img、.dd、.raw），只检查这份副本。'}
+                </p>
+              )}
               {review ? (
                 <SurfaceBatchReview
                   locale={locale}
                   sources={review.sources}
                   confirmed={confirmed}
                   onConfirm={setConfirmed}
+                />
+              ) : batch ? (
+                <SurfaceSources
+                  batch={sources}
+                  disks={disks}
+                  locale={locale}
+                  requireSmart={req.requireSmart}
+                  pickImage={pickImage}
+                  refresh={() => run(refresh)}
                 />
               ) : (
                 <>
@@ -575,37 +754,20 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
                         </option>
                       ))}
                     </select>
-                    <button
-                      type="button"
-                      className="btn btn--sm"
-                      aria-label={en ? 'Refresh drives' : '刷新设备'}
-                      onClick={() => run(refresh)}
-                    >
-                      <RefreshCw size={14} />
-                    </button>
-                    <button type="button" className="btn btn--sm" onClick={pickImage}>
-                      <Disc size={14} />
-                      {en ? 'Select image' : '选择镜像'}
-                    </button>
+                    <DeviceActions en={en} refresh={() => run(refresh)} pickImage={pickImage} />
                   </div>
                   {image && <p className="sf-path">{image}</p>}
                   {disk && (
                     <>
                       <div className="sf-actions">
-                        <button type="button" className="btn btn--sm" onClick={previewSmart}>
+                        <Button type="button" size="small" onClick={previewSmart}>
                           <ShieldCheck size={14} />
                           {en ? 'Check SMART' : '预查 SMART'}
-                        </button>
-                        <input
+                        </Button>
+                        <Input
                           type="text"
                           placeholder={
-                            batch
-                              ? en
-                                ? 'Expected serial (required)'
-                                : '预期序列号（必填，预查时自动填入）'
-                              : en
-                                ? 'Expected serial (optional)'
-                                : '预期序列号（可选，预查时自动填入）'
+                            en ? 'Expected serial (optional)' : '预期序列号（可选，预查时自动填入）'
                           }
                           aria-label={en ? 'Expected serial' : '预期序列号'}
                           value={req.serial}
@@ -613,15 +775,13 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
                           onChange={(e) => update({ serial: e.target.value })}
                         />
                         {!batch && (
-                          <label>
-                            <input
-                              type="checkbox"
-                              checked={req.requireSmart}
-                              disabled={resuming}
-                              onChange={(e) => update({ requireSmart: e.target.checked })}
-                            />
+                          <Checkbox
+                            checked={req.requireSmart}
+                            disabled={resuming}
+                            onChange={(checked) => update({ requireSmart: checked })}
+                          >
                             {en ? 'Require SMART' : '缺少 SMART 时停止'}
-                          </label>
+                          </Checkbox>
                         )}
                       </div>
                       {smart && (
@@ -646,216 +806,49 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
                       )}
                     </>
                   )}
-                  {batch && (
-                    <>
-                      <div className="sf-actions">
-                        <button
-                          type="button"
-                          className="btn btn--sm"
-                          disabled={!canAdd}
-                          onClick={addSource}
-                        >
-                          <Plus size={13} />
-                          {en ? 'Add to batch' : '加入批次'}
-                        </button>
-                        {!!req.source && (
-                          <button
-                            type="button"
-                            className="btn btn--sm"
-                            onClick={() => select('', false)}
-                          >
-                            {en ? 'Clear selection' : '清空当前选择'}
-                          </button>
-                        )}
-                        <span>
-                          {en ? 'Queued' : '已加入'} {targets.length} / 64
-                        </span>
-                      </div>
-                      <p>
-                        {en
-                          ? 'Add at least two sources. Check SMART or enter each device serial. Add or clear the current selection before starting.'
-                          : '请逐个加入至少两个来源。实体盘须预查 SMART 或填写序列号。开始前需将当前选择加入批次或清空。'}
-                      </p>
-                      {!!targets.length && (
-                        <div className="sf-scroll">
-                          <table>
-                            <tbody>
-                              {targets.map((t, i) => (
-                                <tr key={t.source}>
-                                  <td>{i + 1}</td>
-                                  <td>{t.source}</td>
-                                  <td>{t.serial || (en ? 'Image' : '镜像')}</td>
-                                  <td>
-                                    <button
-                                      type="button"
-                                      className="sf-link"
-                                      onClick={() => setTargets(targets.filter((_, j) => j !== i))}
-                                    >
-                                      {en ? 'Remove' : '移除'}
-                                    </button>
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
-                    </>
+                  {image && (
+                    <p>
+                      {en
+                        ? 'The image cannot establish the original disk’s health. Its grade stays UNKNOWN.'
+                        : '镜像读速取决于存放副本的设备，原盘健康等级显示为 UNKNOWN。'}
+                    </p>
                   )}
-                  <p>
-                    {image
-                      ? en
-                        ? 'Image speed does not represent the original disk. Hardware grade stays UNKNOWN.'
-                        : '镜像速度只反映文件读取表现，硬盘等级为 UNKNOWN。'
-                      : en
-                        ? 'Use only on the intended device. Do not stress a failing disk or one awaiting recovery.'
-                        : '确认目标设备。若硬盘异响、反复掉线或数据待抢救，请勿进行压力读测。'}
-                  </p>
                 </>
               )}
             </fieldset>
-            <fieldset className="sf-card" disabled={resuming || pending}>
-              <h2>{en ? 'Read-only test' : '只读检测模式'}</h2>
-              <div className="sf-modes">
-                {surfaceModes.map((mode) => (
-                  <label key={mode} className={req.mode === mode ? 'sf-selected' : ''}>
-                    <span>
-                      <input
-                        type="radio"
-                        name="mode"
-                        value={mode}
-                        checked={req.mode === mode}
-                        onChange={() => update({ mode })}
-                      />
-                      {copy[mode][localeIndex]}
-                    </span>
-                    <small>{copy[mode][localeIndex + 2]}</small>
-                  </label>
-                ))}
-              </div>
-              <details>
-                <summary>
-                  <SlidersHorizontal size={13} />
-                  {en ? 'Passes, limits & grading criteria' : '轮次、保护设置与定级阈值'} ·{' '}
-                  {req.passes || 1}
-                  {en ? ' pass(es)' : ' 轮'} · {req.blockKiB} KiB
-                </summary>
-                <div className="sf-fields">
-                  <label>
-                    {en ? 'Passes' : '检测轮数'}
-                    <input
-                      type="number"
-                      required
-                      min={1}
-                      max={5}
-                      value={req.passes}
-                      onChange={(e) => update({ passes: Number(e.target.value) })}
-                    />
-                  </label>
-                  <label>
-                    {en ? 'Block (KiB)' : '读块 (KiB)'}
-                    <input
-                      type="number"
-                      required
-                      min={4}
-                      step={4}
-                      max={16384}
-                      value={req.blockKiB}
-                      onChange={(e) => update({ blockKiB: Number(e.target.value) })}
-                    />
-                  </label>
-                  <label>
-                    {en ? 'Timeout (s)' : '单块超时 (秒)'}
-                    <input
-                      type="number"
-                      required
-                      min={1}
-                      max={600}
-                      value={req.timeoutSec}
-                      onChange={(e) => update({ timeoutSec: Number(e.target.value) })}
-                    />
-                  </label>
-                  <label>
-                    {en ? 'Error limit' : '读错停止数'}
-                    <input
-                      type="number"
-                      required
-                      min={1}
-                      max={10000}
-                      value={req.maxErrors}
-                      onChange={(e) => update({ maxErrors: Number(e.target.value) })}
-                    />
-                  </label>
-                  <label>
-                    {en ? 'SMART (s)' : 'SMART 间隔 (秒)'}
-                    <input
-                      type="number"
-                      required
-                      min={1}
-                      max={3600}
-                      value={req.smartIntervalSec}
-                      onChange={(e) => update({ smartIntervalSec: Number(e.target.value) })}
-                    />
-                  </label>
-                  {rules.map(([key, zh, english, max]) => (
-                    <label key={key}>
-                      {en ? english : zh}
-                      <input
-                        type="number"
-                        required
-                        value={req.policy[key]}
-                        min={key === 'rejectSlow' ? req.policy.reviewSlow : 1}
-                        max={max}
-                        onChange={(e) =>
-                          update({ policy: { ...req.policy, [key]: Number(e.target.value) } })
-                        }
-                      />
-                    </label>
-                  ))}
-                </div>
-                <p>
-                  {en
-                    ? 'A slow block takes at least 1 second. Grading thresholds do not override the 60 °C stop limit.'
-                    : '慢块按单块耗时 ≥1 秒计算。温度达到 60 °C 时停止读测。定级阈值只影响本次检测。'}
-                </p>
-              </details>
-            </fieldset>
+            <SurfaceMode req={req} en={en} disabled={resuming || pending} update={update} />
             <fieldset className="sf-card" disabled={pending}>
-              <h2>{en ? 'Report location' : '报告与逐块记录'}</h2>
-              <div className="sf-actions">
-                <button type="button" className="btn btn--sm" onClick={chooseOutput}>
-                  <FolderOpen size={14} />
-                  {en ? 'Choose folder' : '选择目录'}
-                </button>
-                <span className="sf-path">
-                  {req.output ||
-                    (en ? 'Choose a folder on a different disk' : '选择与被测实体盘分离的保存位置')}
-                </span>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={req.pdf}
-                    onChange={(e) => update({ pdf: e.target.checked })}
-                  />
-                  {en ? 'Include PDF' : '同时生成 PDF'}
-                </label>
-              </div>
+              <h2>{en ? 'Report location' : '报告保存位置'}</h2>
+              {destination}
+              {!batch && (
+                <Checkbox
+                  className="sf-check"
+                  checked={!!req.attachScreenshots}
+                  onChange={(checked) => update({ attachScreenshots: checked })}
+                >
+                  {en ? 'Include HD Tune / Victoria screenshots' : '附上 HD Tune / Victoria 截图'}
+                </Checkbox>
+              )}
               <p>
-                {en
-                  ? 'Each test creates a new folder for JSON, logs and HTML. PDF requires Chrome, Chromium or Edge.'
-                  : '每次检测自动新建子目录保存 JSON、日志和 HTML。导出 PDF 需 Chrome、Chromium 或 Edge。'}
+                {batch
+                  ? en
+                    ? 'When the batch finishes, select a drive and attach its screenshots separately.'
+                    : '批量检测完成后，选择对应的硬盘，再逐盘添加截图，避免把截图附错盘。'
+                  : en
+                    ? 'The built-in test does not launch HD Tune. Check the box to choose up to 8 PNG or JPEG images when you start. The illustrated copy is saved alongside the original.'
+                    : '内置扫盘不会启动 HD Tune。勾选后，点击开始时选择同一块盘的 PNG 或 JPEG 截图（最多 8 张），带图报告和原报告一起保存。'}
               </p>
               <p>
                 {en
-                  ? 'HD Tune / Victoria imports use this folder and PDF setting. Select up to 256 PNG, JPEG, TXT, LOG, CSV or JSON files for offline review.'
-                  : '导入 HD Tune / Victoria 时沿用此目录和 PDF 设置。可多选最多 256 份 PNG、JPEG、TXT、LOG、CSV 或 JSON 记录离线核对。'}
+                  ? 'Imports use the same folder and PDF setting.'
+                  : '导入 HD Tune / Victoria 时沿用此目录和 PDF 设置。'}
               </p>
             </fieldset>
-            <div className="sf-actions sf-submit">
-              <span>
-                {busy && (en ? 'Wait for the file task to finish' : '请等待文件扫描或恢复任务结束')}
+            <div className="sf-actions sf-submit sf-startbar">
+              <span className="sf-path" role="status">
+                {startHint()}
               </span>
-              <button className="btn btn--primary" disabled={!canStart} type="submit">
+              <Button variant="solid" disabled={!canStart} type="submit">
                 <Play size={14} />
                 {review
                   ? en
@@ -872,7 +865,7 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
                       : en
                         ? 'Start read test'
                         : '开始只读扫盘'}
-              </button>
+              </Button>
             </div>
           </form>
         ) : (
@@ -891,72 +884,93 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
                   </strong>
                   {task.paused && <span role="status">{en ? 'Paused' : '已暂停'}</span>}
                   {(task.entries || task.batchDirectory) && task.state === 'cancelled' && (
-                    <button
-                      className="btn btn--sm btn--primary"
+                    <Button
+                      variant="solid"
+                      size="small"
                       disabled={busy || pending}
                       onClick={() => pickBatch(task.batchDirectory || task.directory)}
                     >
                       <Play size={13} /> {en ? 'Review and resume batch' : '核对并续扫整批'}
-                    </button>
+                    </Button>
                   )}
                   {task.checkpoint && (
-                    <button
-                      className="btn btn--sm btn--primary"
+                    <Button
+                      variant="solid"
+                      size="small"
                       disabled={busy || pending}
                       onClick={() => start({ ...task.request, resumeFrom: task.checkpoint! })}
                     >
                       <Play size={13} /> {en ? 'Resume' : '从断点继续'}
-                    </button>
+                    </Button>
+                  )}
+                  {!!task.screenshotCount && (
+                    <strong role="status">
+                      {en ? 'Screenshots attached' : '已附截图'} · {task.screenshotCount}
+                    </strong>
+                  )}
+                  {!active && task.result && task.report && !task.entries && (
+                    <Button
+                      size="small"
+                      disabled={pending}
+                      onClick={() => attach(resultFile(task.directory), task.request.pdf)}
+                    >
+                      {en ? 'Export with screenshots' : '添加截图并另存'}
+                    </Button>
                   )}
                   {task.report && (
-                    <button
-                      className="btn btn--sm"
+                    <Button
+                      size="small"
                       onClick={() =>
                         run(() =>
-                          task.importTotal
+                          task.importTotal || task.screenshotCount
                             ? app.OpenSurfaceReport(task.id, false)
                             : app.ShowInFolder(task.report!),
                         )
                       }
                     >
-                      {task.importTotal
+                      {task.screenshotCount
                         ? en
-                          ? 'Open HTML'
-                          : '打开 HTML 报告'
-                        : en
-                          ? 'Locate HTML'
-                          : '定位 HTML'}
+                          ? 'Open illustrated HTML'
+                          : '打开带图 HTML'
+                        : task.importTotal
+                          ? en
+                            ? 'Open HTML'
+                            : '打开 HTML 报告'
+                          : en
+                            ? 'Locate HTML'
+                            : '定位 HTML'}
                       <ChevronRight size={12} />
-                    </button>
+                    </Button>
                   )}
                   {task.pdf && (
-                    <button
-                      className="btn btn--sm"
+                    <Button
+                      size="small"
                       onClick={() =>
                         run(() =>
-                          task.importTotal
+                          task.importTotal || task.screenshotCount
                             ? app.OpenSurfaceReport(task.id, true)
                             : app.ShowInFolder(task.pdf!),
                         )
                       }
                     >
-                      {task.importTotal
+                      {task.screenshotCount
                         ? en
-                          ? 'Open PDF'
-                          : '打开 PDF'
-                        : en
-                          ? 'Locate PDF'
-                          : '定位 PDF'}
+                          ? 'Open illustrated PDF'
+                          : '打开带图 PDF'
+                        : task.importTotal
+                          ? en
+                            ? 'Open PDF'
+                            : '打开 PDF'
+                          : en
+                            ? 'Locate PDF'
+                            : '定位 PDF'}
                       <ChevronRight size={12} />
-                    </button>
+                    </Button>
                   )}
-                  <button
-                    className="btn btn--sm"
-                    onClick={() => run(() => app.OpenFolder(task.directory))}
-                  >
+                  <Button size="small" onClick={() => run(() => app.OpenFolder(task.directory))}>
                     <FolderOpen size={13} />
                     {en ? 'Records' : '打开记录目录'}
-                  </button>
+                  </Button>
                 </div>
                 {!!task.importTotal && (
                   <>
@@ -997,8 +1011,7 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
                     {task.indexSHA256 && (
                       <div className="sf-path">
                         <p>SHA-256 · {task.indexSHA256}</p>
-                        <button
-                          className="btn btn--outline"
+                        <Button
                           disabled={pending || active}
                           onClick={() =>
                             run(async () => {
@@ -1011,7 +1024,7 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
                           }
                         >
                           {en ? 'Verify archive' : '核验原件与归档'}
-                        </button>
+                        </Button>
                         {verified === task.id && (
                           <span role="status">
                             {en ? ' Matches the import digest' : ' 与导入时的摘要一致'}
@@ -1037,9 +1050,7 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
                     </p>
                   )}
                 {task.error && task.error !== result?.error && (
-                  <div role="alert" className="sf-alert">
-                    {task.error}
-                  </div>
+                  <ErrorAlert>{task.error}</ErrorAlert>
                 )}
                 {task.state === 'running' && result && result.status !== 'running' && (
                   <p role="status">{en ? 'Saving the report…' : '正在生成报告…'}</p>
@@ -1050,24 +1061,45 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
               <div className="sf-card sf-path">
                 <div className="sf-actions">
                   <strong className="sf-path">
-                    {en ? 'Saved report' : '历史报告'} · {archive.source}
+                    {en ? 'Saved report' : '历史报告'} · {archive.result.source}
                   </strong>
-                  <button
-                    className="btn btn--sm"
+                  <Button
+                    size="small"
                     disabled={pending}
-                    onClick={() => exportReport(false)}
+                    onClick={() => attach(archive.path, false)}
+                  >
+                    {en ? 'Select screenshots for HTML' : '选图另存 HTML'}
+                  </Button>
+                  <Button
+                    size="small"
+                    disabled={pending}
+                    onClick={() => attach(archive.path, true)}
+                  >
+                    {en ? 'Select screenshots for PDF' : '选图另存 PDF'}
+                  </Button>
+                  <Button
+                    size="small"
+                    disabled={pending}
+                    onClick={() => exportReport(archive.path, false)}
                   >
                     {en ? 'Export HTML' : '导出 HTML'}
-                  </button>
-                  <button
-                    className="btn btn--sm"
+                  </Button>
+                  <Button
+                    size="small"
                     disabled={pending}
-                    onClick={() => exportReport(true)}
+                    onClick={() => exportReport(archive.path, true)}
                   >
                     {en ? 'Export PDF' : '导出 PDF'}
-                  </button>
+                  </Button>
                 </div>
-                <p>{reportPath}</p>
+                <p>{archive.path}</p>
+                {archive.screenshots && (
+                  <p>
+                    {en
+                      ? 'Export keeps the screenshots in the matching illustrated HTML file. To replace them, select new screenshots.'
+                      : '导出时会核验同目录的带图 HTML，保留其中的截图。选择新截图可另存一份，不会改动原报告。'}
+                  </p>
+                )}
               </div>
             )}
             {task?.entries && !archive && (
@@ -1075,6 +1107,7 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
                 task={task}
                 key={task.id}
                 locale={locale}
+                attach={(dir) => attach(resultFile(dir), task.request.pdf)}
                 open={(dir) => run(() => app.OpenFolder(dir))}
               />
             )}

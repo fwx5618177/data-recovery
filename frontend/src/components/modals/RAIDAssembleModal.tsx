@@ -1,3 +1,4 @@
+import { Button } from '../../ui'
 import React, { useState } from 'react'
 import { GenericModal, Field, getErrorMessage } from '../mobile/ModalPrimitives'
 import type { BackendDrive } from '../../drive-adapters'
@@ -147,20 +148,21 @@ export function RAIDAssembleModal({
       width={660}
       footer={
         <>
-          <button className="btn btn--sm" onClick={runAutoDetect} disabled={detecting || starting}>
+          <Button size="small" onClick={runAutoDetect} disabled={detecting || starting}>
             {detecting ? '探测中…' : '自动探测 mdadm 阵列'}
-          </button>
+          </Button>
           <div style={{ flex: 1 }} />
-          <button className="btn btn--sm" onClick={onClose} disabled={starting}>
+          <Button size="small" onClick={onClose} disabled={starting}>
             取消
-          </button>
-          <button
-            className="btn btn--sm btn--primary"
+          </Button>
+          <Button
+            variant="solid"
+            size="small"
             onClick={startRAIDScan}
             disabled={starting || diskPaths.length < 2}
           >
             {starting ? '正在启动…' : `启动 ${level.toUpperCase()} 重组扫描`}
-          </button>
+          </Button>
         </>
       }
     >
@@ -204,12 +206,9 @@ export function RAIDAssembleModal({
                       {arr.members?.length || arr.raidDisks} 盘
                     </div>
                   </div>
-                  <button
-                    className="btn btn--sm btn--primary"
-                    onClick={() => applyDetectedArray(arr)}
-                  >
+                  <Button variant="solid" size="small" onClick={() => applyDetectedArray(arr)}>
                     一键填入配置
-                  </button>
+                  </Button>
                 </div>
               ))}
             </div>
@@ -242,17 +241,17 @@ export function RAIDAssembleModal({
               </button>
             )
           })}
-          <button type="button" className="btn btn--sm" onClick={addImageMember}>
+          <Button type="button" size="small" onClick={addImageMember}>
             + 添加镜像文件…
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
-            className="btn btn--sm"
+            size="small"
             onClick={addMissingSlot}
             title="RAID 5 降级模式允许 1 块缺失盘"
           >
             + 缺失盘占位 (降级)
-          </button>
+          </Button>
         </div>
       </Field>
 
@@ -306,23 +305,19 @@ export function RAIDAssembleModal({
                 >
                   {p || '（缺失盘 · 降级重建位）'}
                 </span>
-                <button
-                  className="btn btn--sm"
-                  onClick={() => moveSlot(idx, -1)}
-                  disabled={idx === 0}
-                >
+                <Button size="small" onClick={() => moveSlot(idx, -1)} disabled={idx === 0}>
                   ↑
-                </button>
-                <button
-                  className="btn btn--sm"
+                </Button>
+                <Button
+                  size="small"
                   onClick={() => moveSlot(idx, 1)}
                   disabled={idx === diskPaths.length - 1}
                 >
                   ↓
-                </button>
-                <button className="btn btn--sm" onClick={() => removeSlot(idx)}>
+                </Button>
+                <Button size="small" onClick={() => removeSlot(idx)}>
                   ✕
-                </button>
+                </Button>
               </div>
             ))}
           </div>

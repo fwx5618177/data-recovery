@@ -1,3 +1,4 @@
+import { Button, SegmentedControl } from '../../ui'
 import React, { useState } from 'react'
 import { IconX } from '../../icons'
 
@@ -111,14 +112,15 @@ export function TasksSidebar({
         }}
       >
         {!collapsed && <div style={{ fontSize: 12, fontWeight: 600 }}>🗂 任务</div>}
-        <button
-          className="btn btn--sm btn--ghost"
+        <Button
+          variant="ghost"
+          size="small"
           onClick={onToggleCollapsed}
           title={collapsed ? '展开' : '折叠'}
           style={{ padding: '0 6px', fontSize: 14 }}
         >
           {collapsed ? '›' : '‹'}
-        </button>
+        </Button>
       </div>
 
       {!collapsed && (
@@ -132,40 +134,17 @@ export function TasksSidebar({
               boxShadow: 'inset 0 -1px 0 0 var(--border)',
             }}
           >
-            <button
-              onClick={() => setTab('active')}
-              style={{
-                flex: 1,
-                padding: '5px 0',
-                fontSize: 11,
-                fontWeight: 600,
-                borderRadius: 6,
-                background: tab === 'active' ? 'var(--accent-soft)' : 'transparent',
-                color: tab === 'active' ? 'var(--accent)' : 'var(--text-muted)',
-                border:
-                  tab === 'active' ? '1px solid var(--accent-border)' : '1px solid transparent',
-                cursor: 'pointer',
-              }}
-            >
-              进行中 ({inflight.length})
-            </button>
-            <button
-              onClick={() => setTab('history')}
-              style={{
-                flex: 1,
-                padding: '5px 0',
-                fontSize: 11,
-                fontWeight: 600,
-                borderRadius: 6,
-                background: tab === 'history' ? 'var(--accent-soft)' : 'transparent',
-                color: tab === 'history' ? 'var(--accent)' : 'var(--text-muted)',
-                border:
-                  tab === 'history' ? '1px solid var(--accent-border)' : '1px solid transparent',
-                cursor: 'pointer',
-              }}
-            >
-              历史 ({histList.length})
-            </button>
+            <SegmentedControl<typeof tab>
+              aria-label="任务列表"
+              size="small"
+              fullWidth
+              value={tab}
+              onChange={setTab}
+              options={[
+                { value: 'active', label: `进行中 (${inflight.length})` },
+                { value: 'history', label: `历史 (${histList.length})` },
+              ]}
+            />
           </div>
 
           <div style={{ overflowY: 'auto', flex: 1, padding: '8px' }}>

@@ -43,26 +43,28 @@ type SurfaceEntry struct {
 // SurfaceRequest intentionally keeps the selected source independent of the
 // checkpoint. An imported report must never cause a device to be opened.
 type SurfaceRequest struct {
-	ResumeBatch      string          `json:"resumeBatch,omitempty"`
-	LimitBytes       int64           `json:"limitBytes,omitempty"`
-	Targets          []SurfaceTarget `json:"targets,omitempty"`
-	Jobs             int             `json:"jobs,omitempty"`
-	Policy           surface.Policy  `json:"policy"`
-	RequireSmart     bool            `json:"requireSmart"`
-	SmartIntervalSec float64         `json:"smartIntervalSec"`
-	Source           string          `json:"source"`
-	Output           string          `json:"output"`
-	Mode             string          `json:"mode"`
-	Passes           int             `json:"passes"`
-	Serial           string          `json:"serial"`
-	BlockKiB         int64           `json:"blockKiB"`
-	TimeoutSec       float64         `json:"timeoutSec"`
-	MaxErrors        int64           `json:"maxErrors"`
-	ResumeFrom       string          `json:"resumeFrom"`
-	PDF              bool            `json:"pdf"`
+	AttachScreenshots bool            `json:"attachScreenshots,omitempty"`
+	ResumeBatch       string          `json:"resumeBatch,omitempty"`
+	LimitBytes        int64           `json:"limitBytes,omitempty"`
+	Targets           []SurfaceTarget `json:"targets,omitempty"`
+	Jobs              int             `json:"jobs,omitempty"`
+	Policy            surface.Policy  `json:"policy"`
+	RequireSmart      bool            `json:"requireSmart"`
+	SmartIntervalSec  float64         `json:"smartIntervalSec"`
+	Source            string          `json:"source"`
+	Output            string          `json:"output"`
+	Mode              string          `json:"mode"`
+	Passes            int             `json:"passes"`
+	Serial            string          `json:"serial"`
+	BlockKiB          int64           `json:"blockKiB"`
+	TimeoutSec        float64         `json:"timeoutSec"`
+	MaxErrors         int64           `json:"maxErrors"`
+	ResumeFrom        string          `json:"resumeFrom"`
+	PDF               bool            `json:"pdf"`
 }
 
 type SurfaceStatus struct {
+	ScreenshotCount  int             `json:"screenshotCount,omitempty"`
 	CaptureDirectory string          `json:"captureDirectory,omitempty"`
 	LogCoverage      string          `json:"logCoverage,omitempty"`
 	CaptureSHA256    string          `json:"captureSHA256,omitempty"`
@@ -85,6 +87,7 @@ type SurfaceStatus struct {
 }
 
 type surfaceTask struct {
+	illustratedDigests map[string]string
 	SurfaceStatus
 	root   string
 	cancel context.CancelFunc
@@ -187,6 +190,21 @@ func surfaceDestination(parent, prefix string) (string, error) {
 }
 
 func (a *App) StartSurfaceTask(req SurfaceRequest) (*SurfaceStatus, error) {
+	var shots []surface.ReportScreenshot
+	if req.AttachScreenshots {
+		if len(req.Targets) > 0 || req.ResumeBatch != "" {
+			return nil, errors.New("批量检测请在完成后逐盘添加截图")
+		}
+		var err error
+		shots, err = a.pickScreenshots()
+		if err != nil || len(shots) == 0 {
+			return nil, err
+		}
+	}
+	return a.startSurfaceTask(req, shots)
+}
+
+func (a *App) startSurfaceTask(req SurfaceRequest, shots []surface.ReportScreenshot) (*SurfaceStatus, error) {
 	opt, err := req.scanOptions()
 	if err != nil {
 		return nil, err
@@ -231,7 +249,7 @@ func (a *App) StartSurfaceTask(req SurfaceRequest) (*SurfaceStatus, error) {
 	}
 	s := SurfaceStatus{Directory: dir, Request: req, Entries: entries}
 	return a.launchSurface(root, s, func(ctx context.Context, t *surfaceTask) {
-		a.runSurfaceTask(ctx, t, plan)
+		a.runSurfaceTask(ctx, t, plan, shots)
 	})
 }
 
@@ -326,7 +344,7 @@ func resumableSurface(r *surface.Result, dir string) string {
 	return ""
 }
 
-func (a *App) runSurfaceTask(ctx context.Context, t *surfaceTask, plan surfacebatch.Request) {
+func (a *App) runSurfaceTask(ctx context.Context, t *surfaceTask, plan surfacebatch.Request, shots []surface.ReportScreenshot) {
 	defer close(t.done)
 	defer t.cancel()
 	plan.Progress = func(i int, current *surface.Result) error {
@@ -336,6 +354,33 @@ func (a *App) runSurfaceTask(ctx context.Context, t *surfaceTask, plan surfaceba
 	name := "report"
 	if len(t.Entries) > 0 {
 		name = "summary"
+	}
+	attached := 0
+	var digests map[string]string
+	if len(shots) > 0 && len(t.Entries) == 0 && ctx.Err() == nil && t.Result != nil && surfaceFile(t.Directory, "report.html") != "" {
+		// The worker has joined. Check the target again before creating any extra files.
+		e := disk.ValidateOutputPath(plan.Paths[0], t.Directory)
+		if e == nil {
+			e = writeIllustrated(ctx, t.Result, t.Directory, plan.PDF, shots)
+		}
+		if e != nil {
+			err = errors.Join(err, fmt.Errorf("带图报告导出未完成: %w", e))
+		}
+		if surfaceFile(t.Directory, illustratedName+".html") != "" {
+			name = illustratedName
+			attached = len(shots)
+			digests = make(map[string]string, 2)
+			for _, ext := range []string{".html", ".pdf"} {
+				if path := surfaceFile(t.Directory, illustratedName+ext); path != "" {
+					digest, e := illustratedDigest(path)
+					if e != nil {
+						err = errors.Join(err, e)
+						continue
+					}
+					digests[path] = digest
+				}
+			}
+		}
 	}
 	html := surfaceFile(t.Directory, name+".html")
 	pdf := surfaceFile(t.Directory, name+".pdf")
@@ -359,6 +404,8 @@ func (a *App) runSurfaceTask(ctx context.Context, t *surfaceTask, plan surfaceba
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	t.Entries, t.Report, t.PDF = entries, html, pdf
+	t.ScreenshotCount = attached
+	t.illustratedDigests = digests
 	t.Checkpoint = checkpoint
 	switch {
 	case b != nil && b.Status == "cancelled", b == nil && errors.Is(err, context.Canceled):
@@ -503,11 +550,23 @@ func (a *App) ExportSurfaceReport(path, output string, pdf bool) (string, error)
 	if !filepath.IsAbs(output) {
 		return "", errors.New("请选择报告保存目录")
 	}
+	shots, err := archivedScreenshots(path, r)
+	if err != nil {
+		return "", fmt.Errorf("无法核验原带图报告，可重新选择截图导出: %w", err)
+	}
 	dir, err := os.MkdirTemp(output, "surface-report-*")
 	if err != nil {
 		return "", err
 	}
-	if err = surface.Export(context.Background(), dir, r, pdf); err != nil {
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	err = surface.Export(ctx, dir, r, pdf && len(shots) == 0)
+	if err == nil && len(shots) > 0 {
+		err = writeIllustrated(ctx, r, dir, pdf, shots)
+	}
+	if err != nil {
 		return "", fmt.Errorf("导出未完成，已生成的文件保留在 %s: %w", dir, err)
 	}
 	return dir, nil

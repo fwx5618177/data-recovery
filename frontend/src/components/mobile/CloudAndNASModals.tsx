@@ -1,3 +1,4 @@
+import { Button } from '../../ui'
 import React, { useEffect, useState } from 'react'
 import { toast } from '../../toast'
 import { Field, GenericModal, ModalProps, TextInput, getErrorMessage } from './ModalPrimitives'
@@ -51,9 +52,9 @@ export function CloudBackupsModal({ wailsApp, onClose, onStartedScan }: ModalPro
       onClose={onClose}
       width={700}
       footer={
-        <button className="btn btn--sm" onClick={onClose}>
+        <Button size="small" onClick={onClose}>
           关闭
-        </button>
+        </Button>
       }
     >
       {loading && <div className="muted">正在扫云盘同步根…</div>}
@@ -150,13 +151,14 @@ export function CloudBackupsModal({ wailsApp, onClose, onStartedScan }: ModalPro
                       {(h.sizeBytes / 1024 / 1024).toFixed(1)} MB
                     </td>
                     <td style={{ padding: '6px 4px', textAlign: 'center' }}>
-                      <button
-                        className="btn btn--sm btn--primary"
+                      <Button
+                        variant="solid"
+                        size="small"
                         onClick={() => startScanForHit(h)}
                         title="启动扫描这个备份"
                       >
                         🔍 扫描
-                      </button>
+                      </Button>
                     </td>
                   </tr>
                 ))}
@@ -317,24 +319,21 @@ export function NASScanModal({ kind, wailsApp, onClose, onStarted }: ModalProps)
       width={580}
       footer={
         <>
-          <button
-            className="btn btn--sm"
-            onClick={discoverLAN}
-            disabled={discovering || submitting}
-          >
+          <Button size="small" onClick={discoverLAN} disabled={discovering || submitting}>
             {discovering ? '局域网探测中…' : '🔍 局域网自动发现 NAS'}
-          </button>
+          </Button>
           <div style={{ flex: 1 }} />
-          <button className="btn btn--sm" onClick={onClose} disabled={submitting}>
+          <Button size="small" onClick={onClose} disabled={submitting}>
             取消
-          </button>
-          <button
-            className="btn btn--sm btn--primary"
+          </Button>
+          <Button
+            variant="solid"
+            size="small"
             onClick={submit}
             disabled={!host.trim() || submitting}
           >
             {submitting ? '启动中…' : '开始扫描'}
-          </button>
+          </Button>
         </>
       }
     >
@@ -474,14 +473,14 @@ export function NASScanModal({ kind, wailsApp, onClose, onStarted }: ModalProps)
             placeholder={isSMB ? 'Public, Backup' : '/volume1/backup'}
             disabled={submitting}
           />
-          <button
+          <Button
             type="button"
-            className="btn btn--sm"
+            size="small"
             onClick={fetchShares}
             disabled={!host.trim() || listingShares || submitting}
           >
             {listingShares ? '查询中…' : isSMB ? '列出可用共享' : '列出 Export'}
-          </button>
+          </Button>
         </div>
       </Field>
 

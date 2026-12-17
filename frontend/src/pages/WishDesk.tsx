@@ -1,3 +1,4 @@
+import { Checkbox, Button, ErrorAlert } from '../ui'
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowRight,
@@ -54,15 +55,8 @@ function CandidateList({
         {label} · {rows.length} / {total}
       </h3>
       <div className="wish-list">
-        {rows.map((file) => (
-          <label key={file.id}>
-            {toggle && (
-              <input
-                type="checkbox"
-                checked={ids.includes(file.id)}
-                onChange={() => toggle(file.id)}
-              />
-            )}
+        {rows.map((file) => {
+          const details = (
             <span>
               <b>{file.name}</b> · {formatSize(file.size)} · {file.source}
               <small>
@@ -74,8 +68,19 @@ function CandidateList({
                 <small className="wish-warning">{file.missing.join(' · ')}</small>
               )}
             </span>
-          </label>
-        ))}
+          )
+          return toggle ? (
+            <Checkbox
+              key={file.id}
+              checked={ids.includes(file.id)}
+              onChange={() => toggle(file.id)}
+            >
+              {details}
+            </Checkbox>
+          ) : (
+            <div key={file.id}>{details}</div>
+          )
+        })}
       </div>
     </section>
   )
@@ -309,7 +314,8 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
             </option>
           ))}
       </select>
-      <button
+      <Button
+        size="small"
         onClick={() =>
           run(choose, async () => {
             const file = await app.SelectImageFile()
@@ -323,7 +329,7 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
       >
         <FolderOpen size={14} />
         {tr('选择镜像', 'Image')}
-      </button>
+      </Button>
     </div>
   )
   const directoryList = (items: string[], set: (s: string[]) => void, max: number) => (
@@ -333,7 +339,8 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
           <span>
             {i + 1}. {d}
           </span>
-          <button
+          <Button
+            size="small"
             aria-label={tr('移除', 'Remove') + ' ' + d}
             onClick={() => {
               invalidate()
@@ -341,11 +348,12 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
             }}
           >
             <X size={13} />
-          </button>
+          </Button>
         </div>
       ))}
       {items.length < max && (
-        <button
+        <Button
+          size="small"
           onClick={() =>
             run(choose, () =>
               pickDir((v) => {
@@ -358,7 +366,7 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
         >
           <Plus size={13} />
           {tr('添加目录', 'Add folder')}
-        </button>
+        </Button>
       )}
     </div>
   )
@@ -398,9 +406,9 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
         <Sparkles size={19} />
         <h2 id="wish-title">{tr('存储助手', 'Storage assistant')}</h2>
         <small>{model ? tr('本机模型', 'Local model') : tr('离线规则', 'Offline rules')}</small>
-        <button aria-label={tr('关闭', 'Close')} disabled={!!working} onClick={close}>
+        <Button size="small" aria-label={tr('关闭', 'Close')} disabled={!!working} onClick={close}>
           <X size={16} />
-        </button>
+        </Button>
       </header>
       <div className="wish-body">
         <fieldset disabled={!!working}>
@@ -416,9 +424,9 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
               />
               <div className="wish-line">
                 {examples.map(([label, v]) => (
-                  <button key={label} onClick={() => setText(v)}>
+                  <Button size="small" key={label} onClick={() => setText(v)}>
                     {label}
-                  </button>
+                  </Button>
                 ))}
               </div>
               <details>
@@ -444,8 +452,8 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
                   <ShieldCheck size={13} />{' '}
                   {tr('预览不会扫描或写入文件', 'Preview never scans or writes files')}
                 </small>
-                <button
-                  className="wish-go"
+                <Button
+                  variant="solid"
                   disabled={!text.trim()}
                   onClick={() =>
                     run(preview, async () => setPlan(await app.PlanWish(text, model.trim())))
@@ -453,14 +461,16 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
                 >
                   {preview}
                   <ArrowRight size={14} />
-                </button>
+                </Button>
               </div>
             </>
           ) : (
             <>
               <div className="wish-line">
                 <b>{text}</b>
-                <button onClick={reset}>{tr('修改需求', 'Edit request')}</button>
+                <Button size="small" onClick={reset}>
+                  {tr('修改需求', 'Edit request')}
+                </Button>
               </div>
               <div className="wish-plan">
                 <small>
@@ -488,10 +498,10 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
                 ))}
               </div>
               {(plan.kind === 'surface' || plan.kind === 'evidence') && (
-                <button className="wish-go" onClick={surface}>
+                <Button variant="solid" onClick={surface}>
                   {tr('打开扫盘与定级', 'Open surface scan & grading')}
                   <ArrowRight size={14} />
-                </button>
+                </Button>
               )}
               {busy && (
                 <p role="alert">
@@ -503,24 +513,24 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
                   <h3>{tr('核对来源', 'Confirm source')}</h3>
                   {sourceMenu}
                   <div className="wish-line">
-                    <button onClick={() => run(choose, () => pickDir(setPath))}>
+                    <Button size="small" onClick={() => run(choose, () => pickDir(setPath))}>
                       {tr('选择独立输出位置', 'Select separate output location')}
-                    </button>
+                    </Button>
                     <span>{path}</span>
                   </div>
                   {!review ? (
                     <div className="wish-line">
-                      <button
-                        className="wish-go"
+                      <Button
+                        variant="solid"
                         disabled={busy || !source || !path}
                         onClick={() => performFind(false)}
                       >
                         <FileSearch size={15} />
                         {tr('只读扫描并筛选', 'Scan and filter')}
-                      </button>
-                      <button disabled={busy} onClick={() => performFind(true)}>
+                      </Button>
+                      <Button size="small" disabled={busy} onClick={() => performFind(true)}>
                         {tr('筛选已有扫描报告', 'Filter existing scan report')}
-                      </button>
+                      </Button>
                     </div>
                   ) : (
                     <>
@@ -570,18 +580,16 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
                             'Select 1–32 files. Check up to 8 terms locally, up to 8 MiB each file.',
                           )}
                         </p>
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={ocr}
-                            onChange={(e) => {
-                              setOCR(e.target.checked)
-                              setContent(null)
-                              setApproved(false)
-                            }}
-                          />
+                        <Checkbox
+                          checked={ocr}
+                          onChange={(value) => {
+                            setOCR(value)
+                            setContent(null)
+                            setApproved(false)
+                          }}
+                        >
                           {tr('尝试本机 OCR 识别图片或扫描件', 'Try local OCR on images and scans')}
-                        </label>
+                        </Checkbox>
                         <div className="wish-line">
                           <input
                             placeholder={tr('正文关键词，用逗号分隔', 'Terms, comma separated')}
@@ -592,7 +600,8 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
                               setApproved(false)
                             }}
                           />
-                          <button
+                          <Button
+                            size="small"
                             disabled={
                               busy ||
                               !source ||
@@ -619,7 +628,7 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
                             }
                           >
                             {tr('检索所选正文', 'Check contents')}
-                          </button>
+                          </Button>
                         </div>
                         {content && (
                           <div className="wish-list">
@@ -647,19 +656,14 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
                           )}
                         </small>
                       </details>
-                      <label>
-                        <input
-                          type="checkbox"
-                          checked={approved}
-                          onChange={(e) => setApproved(e.target.checked)}
-                        />
+                      <Checkbox checked={approved} onChange={(value) => setApproved(value)}>
                         {tr(
                           '已核对来源、所选文件及输出位置',
                           'I reviewed the source, selection and destination',
                         )}
-                      </label>
-                      <button
-                        className="wish-go"
+                      </Checkbox>
+                      <Button
+                        variant="solid"
                         disabled={
                           busy || !approved || !acceptedIDs(review, ids) || !source || !path
                         }
@@ -687,7 +691,7 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
                         }
                       >
                         {tr('恢复所选', 'Recover selected')} · {ids.length}
-                      </button>
+                      </Button>
                     </>
                   )}
                 </>
@@ -715,7 +719,8 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
                         setApproved(false)
                       }}
                     />
-                    <button
+                    <Button
+                      size="small"
                       disabled={busy || parents.length < 2 || !validPassword(pass, pass)}
                       onClick={() =>
                         run(execute, async () => {
@@ -737,10 +742,11 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
                       }
                     >
                       {tr('只校验', 'Verify only')}
-                    </button>
+                    </Button>
                   </div>
                   <div className="wish-line">
-                    <button
+                    <Button
+                      size="small"
                       disabled={busy || !result.length}
                       onClick={() =>
                         run(choose, async () => {
@@ -753,23 +759,21 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
                       }
                     >
                       {tr('选择还原位置', 'Choose output')}
-                    </button>
+                    </Button>
                     <span>{path}</span>
                   </div>
-                  <label>
-                    <input
-                      type="checkbox"
-                      disabled={!path || !result.length}
-                      checked={approved}
-                      onChange={(e) => setApproved(e.target.checked)}
-                    />
+                  <Checkbox
+                    disabled={!path || !result.length}
+                    checked={approved}
+                    onChange={(value) => setApproved(value)}
+                  >
                     {tr(
                       '已核对分片和目标位置，允许还原明文到新目录',
                       'I approve writing plaintext to a new subfolder at the selected destination',
                     )}
-                  </label>
-                  <button
-                    className="wish-go"
+                  </Checkbox>
+                  <Button
+                    variant="solid"
                     disabled={
                       busy ||
                       !result.length ||
@@ -791,7 +795,7 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
                     }
                   >
                     {tr('校验并还原', 'Verify and restore')}
-                  </button>
+                  </Button>
                 </>
               )}
               {(plan.kind === 'storage' || archive) && !spent && (
@@ -810,25 +814,24 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
                           'Use independent destinations. Preview hashes cold files. Cloud account independence and synchronization cannot be verified.',
                         )}
                       </p>
-                      <label>
-                        <input
-                          type="checkbox"
-                          checked={redundant}
-                          onChange={(e) => {
-                            invalidate()
-                            setRedundant(e.target.checked)
-                          }}
-                        />
+                      <Checkbox
+                        checked={redundant}
+                        onChange={(value) => {
+                          invalidate()
+                          setRedundant(value)
+                        }}
+                      >
                         {tr(
                           '启用冗余，任意两片和密码即可还原。每个目标约需原始大小的一半。',
                           'Redundancy. Restore with any two parts and password. Each destination needs about half the source size.',
                         )}
-                      </label>
+                      </Checkbox>
                       {directoryList(parents, setParents, 3)}
                     </>
                   ) : (
                     <div className="wish-line">
-                      <button
+                      <Button
+                        size="small"
                         onClick={() =>
                           run(choose, async () => {
                             const file = offers
@@ -844,12 +847,12 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
                         {offers
                           ? tr('移除报价', 'Clear quotes')
                           : tr('可选 · 载入报价 JSON', 'Optional · Load quote JSON')}
-                      </button>
+                      </Button>
                       <span>{offers}</span>
                     </div>
                   )}
-                  <button
-                    className="wish-go"
+                  <Button
+                    variant="solid"
                     disabled={busy || !dirs.length || (archive && parents.length !== 3)}
                     onClick={() =>
                       run(execute, async () => {
@@ -869,7 +872,7 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
                     {archive
                       ? tr('核对分片清单', 'Prepare inventory')
                       : tr('分析所选目录', 'Analyze folders')}
-                  </button>
+                  </Button>
                   {storage && (
                     <>
                       <Inventory review={storage} en={en} />
@@ -889,7 +892,8 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
                           {storage.inventory.coldFiles > 100 && (
                             <div className="wish-line">
                               {[-1, 1].map((d) => (
-                                <button
+                                <Button
+                                  size="small"
                                   key={d}
                                   disabled={
                                     page + d < 0 || (page + d) * 100 >= storage.inventory.coldFiles
@@ -897,7 +901,7 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
                                   onClick={() => run(execute, () => showPage(storage, page + d))}
                                 >
                                   {d === 1 ? tr('下一页', 'Next') : tr('上一页', 'Previous')}
-                                </button>
+                                </Button>
                               ))}
                             </div>
                           )}
@@ -938,19 +942,14 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
                               onChange={(e) => setRepeat(e.target.value)}
                             />
                           </div>
-                          <label>
-                            <input
-                              type="checkbox"
-                              checked={approved}
-                              onChange={(e) => setApproved(e.target.checked)}
-                            />
+                          <Checkbox checked={approved} onChange={(value) => setApproved(value)}>
                             {tr(
                               '已核对全部冷文件和目的地，允许写入并由同步客户端上传',
                               'I approve these files and destinations, including upload by sync clients',
                             )}
-                          </label>
-                          <button
-                            className="wish-go"
+                          </Checkbox>
+                          <Button
+                            variant="solid"
                             disabled={
                               busy || !approved || !validPassword(pass, repeat) || rows.length === 0
                             }
@@ -972,7 +971,7 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
                             }
                           >
                             {tr('加密并写入三个目录', 'Encrypt and write three parts')}
-                          </button>
+                          </Button>
                         </>
                       )}
                     </>
@@ -987,23 +986,26 @@ export function WishDesk({ app, drives, en, busy, close, surface }: Props) {
                   ))}
                 </div>
               )}
-              {spent && <button onClick={reset}>{tr('返回需求', 'Back to request')}</button>}
+              {spent && (
+                <Button size="small" onClick={reset}>
+                  {tr('返回需求', 'Back to request')}
+                </Button>
+              )}
             </>
           )}
         </fieldset>
-        {error && (
-          <div role="alert" className="wish-warning">
-            {error}
-          </div>
-        )}
+        {error && <ErrorAlert>{error}</ErrorAlert>}
       </div>
       {working && (
         <footer role="status">
           <span>{working}…</span>
           {working === execute && (
-            <button onClick={() => void app.StopWish().catch((e) => setError(String(e)))}>
+            <Button
+              size="small"
+              onClick={() => void app.StopWish().catch((e) => setError(String(e)))}
+            >
               {tr('停止', 'Stop')}
-            </button>
+            </Button>
           )}
         </footer>
       )}

@@ -1,3 +1,5 @@
+import { SourceActions, RefreshDrives } from '../components/DiskActions'
+import { Button } from '../ui'
 import React from 'react'
 import {
   HardDrive,
@@ -12,7 +14,6 @@ import {
   ShieldCheck,
   Sparkles,
   Disc,
-  Layers,
   RefreshCw,
   AlertTriangle,
   Info,
@@ -30,7 +31,7 @@ import {
   type Locale,
   type ModalId,
 } from '../catalog'
-import { extractDriveShortCode, formatDriveCapacity, type BackendDrive } from '../drive-adapters'
+import { formatDriveLabel, formatDriveCapacity, type BackendDrive } from '../drive-adapters'
 import { formatSize } from '../formatters'
 import { getThemeTokens, type ResolvedTheme } from '../theme'
 
@@ -241,47 +242,16 @@ export function HomePage({
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
             {onOpenWish && (
-              <button className="btn btn--primary" onClick={onOpenWish}>
+              <Button variant="solid" onClick={onOpenWish}>
                 <Sparkles size={15} />
                 {isEn ? 'Storage assistant' : '存储助手'}
-              </button>
+              </Button>
             )}
-            <button
-              onClick={onOpenImageFile}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-                padding: '7px 13px',
-                borderRadius: 7,
-                fontSize: 11,
-                fontWeight: 600,
-                background: tk.buttonPrimaryBg,
-                color: tk.buttonPrimaryText,
-                boxShadow: tk.accentGlow,
-              }}
-            >
-              <Disc size={13} />
-              <span>{isEn ? 'Open Image' : '打开磁盘镜像'}</span>
-            </button>
-            <button
-              onClick={() => onOpenModal('multi-disk-scan')}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-                padding: '7px 12px',
-                borderRadius: 7,
-                fontSize: 11,
-                fontWeight: 600,
-                background: tk.buttonGhostBg,
-                color: tk.accent,
-                border: `1px solid ${tk.accentBorder}`,
-              }}
-            >
-              <Layers size={13} />
-              <span>{isEn ? 'Multi-Disk' : '多盘并行'}</span>
-            </button>
+            <SourceActions
+              en={isEn}
+              openImage={onOpenImageFile}
+              openMulti={() => onOpenModal('multi-disk-scan')}
+            />
           </div>
         </div>
 
@@ -296,8 +266,9 @@ export function HomePage({
               <div className="banner__text">{getElevationHint(platform, locale)}</div>
             </div>
             <div className="banner__actions">
-              <button
-                className="btn btn--primary btn--sm"
+              <Button
+                variant="solid"
+                size="small"
                 onClick={onRequestElevation}
                 disabled={isRequestingElevation}
               >
@@ -311,12 +282,12 @@ export function HomePage({
                       ? 'Authorize & Relaunch'
                       : '打开权限授权'}
                 </span>
-              </button>
+              </Button>
               {platform === 'darwin' && (
-                <button className="btn btn--sm" onClick={onOpenPermissionSettings}>
+                <Button size="small" onClick={onOpenPermissionSettings}>
                   <Settings size={12} />
                   <span>{isEn ? 'Full Disk Access' : '完全磁盘访问设置'}</span>
-                </button>
+                </Button>
               )}
             </div>
           </div>
@@ -345,17 +316,17 @@ export function HomePage({
               </div>
             </div>
             <div className="banner__actions">
-              <button className="btn btn--primary btn--sm" onClick={onRestoreSession}>
+              <Button variant="solid" size="small" onClick={onRestoreSession}>
                 {isEn ? 'Restore List' : '恢复文件列表'}
-              </button>
+              </Button>
               {!pendingSession.completed && pendingSession.carverResumeOffset > 0 && (
-                <button className="btn btn--sm" onClick={onResumeScan}>
+                <Button size="small" onClick={onResumeScan}>
                   {isEn ? 'Resume Scan' : '断点续扫'}
-                </button>
+                </Button>
               )}
-              <button className="btn btn--sm btn--ghost" onClick={onDiscardSession}>
+              <Button variant="ghost" size="small" onClick={onDiscardSession}>
                 {isEn ? 'Discard' : '丢弃'}
-              </button>
+              </Button>
             </div>
           </div>
         )}
@@ -372,9 +343,9 @@ export function HomePage({
               </div>
             </div>
             <div className="banner__actions">
-              <button className="btn btn--sm" onClick={onRefreshDrives}>
+              <Button size="small" onClick={onRefreshDrives}>
                 <RefreshCw size={13} /> {isEn ? 'Retry' : '重试'}
-              </button>
+              </Button>
             </div>
           </div>
         )}
@@ -552,24 +523,7 @@ export function HomePage({
                   ? `Connected Disks (${realDrives.length})`
                   : `本机磁盘概览（${realDrives.length}）`}
               </SectionLabel>
-              <button
-                onClick={onRefreshDrives}
-                disabled={isLoadingDrives}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  fontSize: 10,
-                  color: tk.accent,
-                  fontWeight: 500,
-                }}
-              >
-                <RefreshCw
-                  size={10}
-                  style={{ animation: isLoadingDrives ? 'drm-spin 1s linear infinite' : 'none' }}
-                />
-                <span>{isEn ? 'Refresh' : '刷新'}</span>
-              </button>
+              <RefreshDrives en={isEn} loading={isLoadingDrives} refresh={onRefreshDrives} />
             </div>
 
             <div style={{ flex: 1 }}>
@@ -644,7 +598,7 @@ export function HomePage({
                             whiteSpace: 'nowrap',
                           }}
                         >
-                          {extractDriveShortCode(drive)} {drive.name ? `· ${drive.name}` : ''}
+                          {formatDriveLabel(drive, locale)}
                         </span>
                         {drive.isRemovable && (
                           <span

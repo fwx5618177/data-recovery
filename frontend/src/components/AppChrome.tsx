@@ -1,3 +1,4 @@
+import { Button } from '../ui'
 import React from 'react'
 import type { Locale } from '../catalog'
 import { releasePage, type UpdateState } from '../updates'
@@ -44,15 +45,15 @@ export function CloseConfirmModal({
           className="preview-modal__footer"
           style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', padding: '12px 20px' }}
         >
-          <button className="btn btn--ghost" onClick={onCancel}>
+          <Button variant="ghost" onClick={onCancel}>
             取消
-          </button>
-          <button className="btn btn--ghost" onClick={onMinimize}>
+          </Button>
+          <Button variant="ghost" onClick={onMinimize}>
             最小化
-          </button>
-          <button className="btn btn--primary" onClick={onExit}>
+          </Button>
+          <Button variant="solid" onClick={onExit}>
             {scanActive ? '强制退出' : '退出应用'}
-          </button>
+          </Button>
         </div>
       </div>
     </div>
@@ -126,16 +127,12 @@ export function UpdateBanner({
         )}
       </span>
       {downloading ? (
-        <button className="btn btn--sm btn--ghost" disabled={acting} onClick={onCancel}>
+        <Button variant="ghost" size="small" disabled={acting} onClick={onCancel}>
           {en ? 'Cancel download' : '取消下载'}
-        </button>
+        </Button>
       ) : pending ? (
         <>
-          <button
-            className="btn btn--sm btn--primary"
-            disabled={busy || acting}
-            onClick={onRestart}
-          >
+          <Button variant="solid" size="small" disabled={busy || acting} onClick={onRestart}>
             {rollback
               ? en
                 ? 'Restart and roll back'
@@ -143,31 +140,27 @@ export function UpdateBanner({
               : en
                 ? 'Restart and install'
                 : '重启并安装'}
-          </button>
+          </Button>
           {!required && (
-            <button className="btn btn--sm btn--ghost" disabled={acting} onClick={onCancel}>
+            <Button variant="ghost" size="small" disabled={acting} onClick={onCancel}>
               {en ? 'Discard' : '放弃更新'}
-            </button>
+            </Button>
           )}
         </>
       ) : (
         <>
-          <button
-            className="btn btn--sm btn--primary"
-            disabled={busy || acting}
-            onClick={onDownload}
-          >
+          <Button variant="solid" size="small" disabled={busy || acting} onClick={onDownload}>
             {en ? 'Download' : '下载'}
-          </button>
+          </Button>
           {releasePage(info?.downloadPage) && (
-            <button className="btn btn--sm" onClick={onOpenRelease}>
+            <Button size="small" onClick={onOpenRelease}>
               {en ? 'Release notes' : '查看发布说明'}
-            </button>
+            </Button>
           )}
           {!required && (
-            <button className="btn btn--sm btn--ghost" onClick={onDismiss}>
+            <Button variant="ghost" size="small" onClick={onDismiss}>
               {en ? 'Later' : '稍后'}
-            </button>
+            </Button>
           )}
         </>
       )}

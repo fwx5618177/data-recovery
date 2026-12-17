@@ -35,6 +35,9 @@ type localSpec struct {
 var localSpecs = []localSpec{
 	{"system", "", false},
 	{"surface-plan", "--dir DIR", false},
+	{"surface-history", "--dir DIR", false},
+	{"surface-locations", "", false},
+	{"surface-illustrated", "--source RESULT_JSON --screenshots JSON_ARRAY --dir PARENT [--pdf]", false},
 	{"surface-result", "--source FILE", false},
 	{"surface-checkpoint", "--source FILE", false},
 	{"space", "--path DIR", false},
@@ -123,7 +126,7 @@ func (spec localSpec) parse(args []string) (localArgs, error) {
 		if decl[0] != '[' {
 			required = append(required, k)
 		}
-		if k == "password-stdin" || k == "session" {
+		if k == "password-stdin" || k == "session" || k == "pdf" {
 			switches = append(switches, k)
 		} else {
 			values = append(values, k)
@@ -345,6 +348,16 @@ func backupPreview(a appcore.LocalTools, p localArgs) (string, error) {
 func dispatchLocal(ctx context.Context, a appcore.LocalTools, name string, p localArgs, secret string) (any, error) {
 	src, out := p["source"], p["output"]
 	switch name {
+	case "surface-locations":
+		return a.SurfaceReportLocations(), nil
+	case "surface-history":
+		return a.ListSurfaceHistory(p["dir"])
+	case "surface-illustrated":
+		files, err := p.paths("screenshots", false)
+		if err != nil {
+			return nil, err
+		}
+		return a.ExportIllustrated(src, p["dir"], p["pdf"] != "", files)
 	case "surface-plan":
 		return a.LoadSurfaceBatchPlan(p["dir"])
 	case "surface-checkpoint":

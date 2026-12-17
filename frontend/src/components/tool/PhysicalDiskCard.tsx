@@ -1,3 +1,4 @@
+import { Button } from '../../ui'
 import React from 'react'
 import { Server, Usb, ChevronRight, Activity } from 'lucide-react'
 import { extractDriveShortCode, formatDriveCapacity, type BackendDrive } from '../../drive-adapters'
@@ -170,21 +171,10 @@ export function PhysicalDiskCard({
       </div>
 
       <div style={{ marginTop: 'auto', paddingTop: 8, boxShadow: `inset 0 1px 0 0 ${tk.divider}` }}>
-        <button
-          style={{
-            width: '100%',
-            height: 24,
-            borderRadius: 5,
-            fontSize: 10,
-            fontWeight: 600,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 4,
-            background: tk.buttonGhostBg,
-            color: tk.accent,
-            border: tk.isDark ? `1px solid ${tk.accentBorder}` : 'none',
-          }}
+        <Button
+          size="small"
+          fullWidth
+          color="primary"
           onClick={(e) => {
             e.stopPropagation()
             onOpenSmart(drive)
@@ -193,7 +183,7 @@ export function PhysicalDiskCard({
           <Activity size={11} />
           <span>{isEn ? 'Inspect S.M.A.R.T.' : '查看 S.M.A.R.T 数据'}</span>
           <ChevronRight size={10} />
-        </button>
+        </Button>
       </div>
     </div>
   )

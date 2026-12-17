@@ -34,7 +34,7 @@
 .sf-card > * + * { margin-top: 12px; }
 .sf-card p, .sf-card small { color: var(--text-muted); font-size: 11px; margin-bottom: 0; }
 .sf-card input, .sf-card select, .sf-card progress { accent-color: var(--accent); }
-.sf-card select, .sf-card input:not([type=checkbox], [type=radio]) {
+.sf-card select, .sf-card input:not([type=checkbox], [type=radio], [data-minerva]) {
   color: var(--text);
   background: var(--bg-base);
   padding: 7px 10px;
@@ -42,8 +42,8 @@
   border-radius: 6px;
   min-width: 0;
 }
-.sf-card input:is([type=checkbox],[type=radio]) { vertical-align: -2px; margin: 0 6px 0 0; }
-.sf-actions select, .sf-actions input[type=text], .sf-actions .sf-path { flex: 1; min-width: 146px; }
+.sf-card input[type=radio] { vertical-align: -2px; margin: 0 6px 0 0; }
+.sf-actions select, .sf-actions [data-minerva=input][data-part=root], .sf-actions .sf-path { flex: 1; min-width: 146px; }
 .sf-card summary { width: fit-content; cursor: pointer; font-size: 11px; color: var(--accent); }
 .sf-card summary svg { vertical-align: -2px; margin-right: 6px; }
 .sf-path, .sf-alert { overflow-wrap: anywhere; user-select: text; }
@@ -63,7 +63,8 @@
 .sf-modes small { display: block; margin-top: 5px; }
 .sf-fields { grid-template-columns: repeat(5,minmax(0,1fr)); margin-top: 12px; }
 .sf-fields label { font-size: 11px; color: var(--text-muted); }
-.sf-fields input { width: 100%; margin-top: 4px; display: block; }
+.sf-capture-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.sf-capture-fields select, .sf-fields input:not([type=checkbox]) { width: 100%; margin-top: 4px; display: block; }
 .sf-submit { justify-content: space-between; color: var(--warning); padding: 2px 0 12px; }
 .surface-pane .sf-alert {
   background: var(--danger-soft);
@@ -126,3 +127,38 @@
 
 .sf-card .sf-meta { display: block; margin-top: 3px; }
 .sf-card .sf-meta.sf-alert { color: var(--danger); }
+
+.surface-pane button[data-minerva=button][aria-pressed=true], .surface-pane button[data-minerva=button][aria-expanded=true] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+.sf-destination { display:grid; gap: 10px; margin-top: 12px; }
+.sf-destination p { margin: 0; }
+.sf-check { display: flex; }
+.surface-pane [data-minerva=alert][data-part=root] { margin-bottom: 10px; }
+.sf-card p { line-height: 1.6; font-size: 12px; }
+.sf-sources { max-height: 275px; overflow: auto; }
+.sf-sources .sf-actions {
+  padding: 8px 10px;
+  margin: 4px 0;
+  border-radius: 6px;
+  background: var(--bg-base);
+}
+.sf-sources .sf-actions:has(input:checked) { background: var(--accent-soft); }
+.sf-sources .sf-actions [data-minerva=checkbox][data-part=root] { flex: 1; min-width: 150px; }
+.sf-sources label { cursor: pointer; padding: 3px 0; }
+.sf-sources code { overflow-wrap: anywhere; }
+.sf-sources .sf-issue { color: var(--danger); }
+.sf-card td.sf-history-source { min-width: 120px; max-width: 280px; white-space: normal; overflow-wrap: anywhere; }
+.sf-startbar {
+  position: sticky;
+  bottom: -16px;
+  z-index: 1;
+  padding: 12px 0;
+  background: var(--bg-base);
+  box-shadow: inset 0 1px 0 var(--border);
+  color: var(--text-muted);
+}
+.sf-startbar .sf-path { min-width: 0; }
+.sf-card .sf-actions label select { min-width: 60px; }

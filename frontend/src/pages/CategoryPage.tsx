@@ -1,3 +1,4 @@
+import { Button } from '../ui'
 import React from 'react'
 import { ShieldCheck, HardDrive, Disc, ArrowLeft } from 'lucide-react'
 import {
@@ -65,25 +66,10 @@ export function CategoryPage({
           </p>
         </div>
 
-        <button
-          onClick={onBackHome}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 5,
-            fontSize: 11,
-            fontWeight: 500,
-            padding: '5px 12px',
-            borderRadius: 6,
-            background: tk.buttonGhostBg,
-            color: tk.accent,
-            border: `1px solid ${tk.accentBorder}`,
-            flexShrink: 0,
-          }}
-        >
+        <Button size="small" onClick={onBackHome}>
           <ArrowLeft size={12} />
           <span>{isEn ? 'Home' : '返回主页'}</span>
-        </button>
+        </Button>
       </div>
 
       {/* Body + Contextual Side Panel */}
@@ -195,27 +181,10 @@ export function CategoryPage({
                 ? 'All scan and forensic operations open the source strictly read-only. For failing drives, clone to a .img file first.'
                 : '所有扫描与取证操作均以只读方式打开源盘。若硬盘存在异响或坏道，建议优先制作 .img 镜像文件后再扫描。'}
             </p>
-            <button
-              onClick={onOpenImageFile}
-              style={{
-                marginTop: 10,
-                width: '100%',
-                height: 26,
-                borderRadius: 6,
-                fontSize: 10,
-                fontWeight: 600,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 5,
-                background: tk.buttonGhostBg,
-                color: tk.accent,
-                border: `1px solid ${tk.accentBorder}`,
-              }}
-            >
+            <Button size="small" onClick={onOpenImageFile}>
               <Disc size={11} />
               <span>{isEn ? 'Open .img Image' : '直接加载磁盘镜像'}</span>
-            </button>
+            </Button>
           </div>
         </aside>
       </div>

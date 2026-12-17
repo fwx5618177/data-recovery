@@ -1,7 +1,11 @@
+import { Button, Checkbox, Input } from '../ui'
 import React, { useEffect, useState } from 'react'
 import type { WailsApp } from '../types/wails'
 
 type Props = {
+  destination: React.ReactNode
+  pdf: boolean
+  output: string
   app: WailsApp
   en: boolean
   disabled: boolean
@@ -9,14 +13,13 @@ type Props = {
   run: (action: () => Promise<void>) => Promise<void>
 }
 
-export function SurfaceCapture({ app, en, disabled, start, run }: Props) {
+export function SurfaceCapture({ app, en, disabled, start, run, output, pdf, destination }: Props) {
   const tr = (zh: string, english: string) => (en ? english : zh)
   const [windows, setWindows] = useState(false)
   const [tool, setTool] = useState('HDTune')
   const [pid, setPid] = useState('')
   const [count, setCount] = useState('3')
   const [interval, setInterval] = useState('30')
-  const [pdf, setPdf] = useState(true)
   const [log, setLog] = useState('')
   const [finalFrame, setFinalFrame] = useState(true)
   const [waiting, setWaiting] = useState(false)
@@ -35,6 +38,7 @@ export function SurfaceCapture({ app, en, disabled, start, run }: Props) {
       current = false
     }
   }, [app])
+  useEffect(() => setPreview(null), [output, pdf])
   if (!windows) return null
   const numbers = [
     [tr('进程 ID', 'Process ID'), pid, setPid, 2147483647],
@@ -67,7 +71,7 @@ export function SurfaceCapture({ app, en, disabled, start, run }: Props) {
         style={{ border: 0, padding: 0, minWidth: 0 }}
         onChange={() => setPreview(null)}
       >
-        <div className="sf-fields">
+        <div className="sf-fields sf-capture-fields">
           <label>
             {tr('检测工具', 'Utility')}
             <select value={tool} onChange={(e) => setTool(e.target.value)}>
@@ -87,27 +91,23 @@ export function SurfaceCapture({ app, en, disabled, start, run }: Props) {
               />
             </label>
           ))}
-          <label>
-            <input type="checkbox" checked={pdf} onChange={(e) => setPdf(e.target.checked)} />
-            PDF
-          </label>
         </div>
+        <div className="sf-destination">{destination}</div>
         <div className="sf-actions" style={{ marginTop: 12 }}>
-          <label>
-            <input
-              type="checkbox"
-              checked={waiting}
-              onChange={(e) => {
-                setWaiting(e.target.checked)
-                setLog('')
-              }}
-            />
+          <Checkbox
+            checked={waiting}
+            onChange={(checked) => {
+              setWaiting(checked)
+              setLog('')
+            }}
+          >
             {tr('等待新导出的日志', 'Wait for a new log')}
-          </label>
+          </Checkbox>
           {waiting && (
             <>
-              <input
+              <Input
                 type="text"
+                aria-label={tr('新日志路径', 'New log path')}
                 value={log}
                 placeholder={tr(
                   '新日志绝对路径（文件须尚不存在）',
@@ -115,14 +115,9 @@ export function SurfaceCapture({ app, en, disabled, start, run }: Props) {
                 )}
                 onChange={(e) => setLog(e.target.value)}
               />
-              <label>
-                <input
-                  type="checkbox"
-                  checked={finalFrame}
-                  onChange={(e) => setFinalFrame(e.target.checked)}
-                />
+              <Checkbox checked={finalFrame} onChange={(checked) => setFinalFrame(checked)}>
                 {tr('日志就绪后拍最后一张', 'Take the last frame when the export is ready')}
-              </label>
+              </Checkbox>
               <label>
                 {tr('最长等待秒数', 'Timeout (s)')}
                 <input
@@ -136,8 +131,8 @@ export function SurfaceCapture({ app, en, disabled, start, run }: Props) {
             </>
           )}
           {!waiting && (
-            <button
-              className="btn btn--sm"
+            <Button
+              size="small"
               onClick={() =>
                 run(async () => {
                   const path = await app.SelectFile(
@@ -153,24 +148,24 @@ export function SurfaceCapture({ app, en, disabled, start, run }: Props) {
               }
             >
               {tr('关联日志（可选）', 'Attach a log (optional)')}
-            </button>
+            </Button>
           )}
           {!waiting && log && (
             <>
               <span className="sf-path">{log}</span>
-              <button
-                className="btn btn--sm"
+              <Button
+                size="small"
                 onClick={() => {
                   setPreview(null)
                   setLog('')
                 }}
               >
                 {tr('移除', 'Remove')}
-              </button>
+              </Button>
             </>
           )}
-          <button
-            className="btn btn--sm"
+          <Button
+            size="small"
             disabled={
               invalid ||
               (waiting &&
@@ -182,9 +177,11 @@ export function SurfaceCapture({ app, en, disabled, start, run }: Props) {
             onClick={() =>
               run(async () => {
                 setPreview(null)
-                const path = await app.SelectDirectory(
-                  tr('选择截图与报告的保存位置', 'Choose a destination for captures and reports'),
-                )
+                const path =
+                  output ||
+                  (await app.SelectDirectory(
+                    tr('选择截图与报告的保存位置', 'Choose a destination for captures and reports'),
+                  ))
                 if (path)
                   setPreview(
                     await app.PreviewSurfaceCapture(
@@ -202,8 +199,10 @@ export function SurfaceCapture({ app, en, disabled, start, run }: Props) {
               })
             }
           >
-            {tr('选择目录并预览', 'Choose folder and preview')}
-          </button>
+            {output
+              ? tr('预览采集计划', 'Preview capture')
+              : tr('选择目录并预览', 'Choose folder and preview')}
+          </Button>
         </div>
         {preview && plan && (
           <div className="sf-path" style={{ overflowWrap: 'anywhere' }}>
@@ -237,8 +236,9 @@ export function SurfaceCapture({ app, en, disabled, start, run }: Props) {
             )}
             <p>{plan.output}</p>
             <p>{plan.importOutput}</p>
-            <button
-              className="btn btn--primary btn--sm"
+            <Button
+              variant="solid"
+              size="small"
               onClick={() =>
                 run(async () => {
                   setPreview(null)
@@ -257,7 +257,7 @@ export function SurfaceCapture({ app, en, disabled, start, run }: Props) {
                       'Confirm this log matches the window and start',
                     )
                   : tr('确认窗口并开始采集', 'Confirm window and start')}
-            </button>
+            </Button>
           </div>
         )}
       </fieldset>

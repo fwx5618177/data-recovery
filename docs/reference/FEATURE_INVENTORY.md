@@ -9,6 +9,7 @@
 
 | 功能 | 入口 | 验收重点 |
 | --- | --- | --- |
+| 桌面统一控件 | React 19、`frontend/src/ui`、Minerva Design | 主题切换、表单禁用与键盘操作，旧“专业”配置映射为“明亮” |
 | 原生扫盘、定级、续扫、PDF | 首页“扫盘与定级”、[CLI 与 MCP](../diagnostics/DISK-SURFACE.md) | 任务 ID、原始日志、SMART 与等级，分开核查批次完成和单盘验收 |
 | 专业软件资料 | [指定窗口采集](../diagnostics/DISK-CAPTURE.md)、[导入](../diagnostics/DISK-IMPORT.md) | 不伪造截图，原始导入用 `surface-verify`，原生批次用 [`surface-audit`](../diagnostics/NATIVE-AUDIT.md) |
 | 误删文件复核 | 首页“存储助手”、[正文检索](../recovery/CONTENT-SEARCH.md) | 同名 ID、多种文本及 Office 格式、按已选项恢复 |

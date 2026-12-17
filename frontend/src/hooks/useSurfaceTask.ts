@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { surfaceActive, type SurfaceRequest, type SurfaceTask } from '../surface'
+import { rememberTask } from '../surface-history'
 import type { WailsApp } from '../types/wails'
 
 type ImportRequest = Pick<SurfaceRequest, 'output' | 'pdf'> & { importFiles: true }
@@ -11,6 +12,10 @@ export function useSurfaceTask(app: WailsApp | null) {
   const pending = useRef(false)
   const generation = useRef(0)
   const active = surfaceActive(task)
+
+  useEffect(() => {
+    if (task && !surfaceActive(task)) rememberTask(task)
+  }, [task])
 
   // Keep tracking across page changes, including when the webview reloads.
   // Poll serially so a slow IPC call cannot overwrite a newer final snapshot.

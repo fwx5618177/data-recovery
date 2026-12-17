@@ -53,7 +53,7 @@ data-recovery-cli local backup-plan --source /data/recovered --output /mnt/backu
 | 本机管理 | RequestAdminElevation OpenDiskPermissionSettings | 显式提权和系统权限设置 |
 | 界面 | ConfirmExit MinimizeWindow | 桌面窗口生命周期 |
 | 界面 | SelectDirectory SelectFile SelectImageFile SelectImageSavePath SelectOutputDir SelectAndroidBackup | CLI 使用显式路径参数，不弹出选择框 |
-| 界面 | OpenFolder ShowInFolder OpenSurfaceReport | CLI 返回路径或报告，不启动关联应用 |
+| 界面 | OpenFolder ShowInFolder OpenSurfaceReport OpenArchivedSurfaceImport | CLI 返回路径或报告，不启动关联应用 |
 
 ## 扫盘与定级
 
@@ -64,6 +64,9 @@ data-recovery-cli local backup-plan --source /data/recovered --output /mnt/backu
 | task-pause | PauseSurfaceTask | 恢复用 task-resume |
 | task-cancel | StopSurfaceTask | 后台读测请求取消，前台截图和导入用 Ctrl+C |
 | local surface-result | LoadSurfaceReport | 读取报告，定性另用 grade 和 compare |
+| local surface-history | ListSurfaceHistory | 使用 --dir 查看指定目录中的原生和导入记录 |
+| local surface-locations | SurfaceReportLocations | 查询当前程序可识别的桌面、个人文档及程序目录 |
+| local surface-illustrated | ExportSurfaceScreenshots | 指定单盘结果和截图，在 --dir 下创建带图副本 |
 | local surface-plan | LoadSurfaceBatchPlan | 预览桌面可续扫的批次 |
 | local surface-checkpoint | LoadSurfaceCheckpoint | 预览单盘断点 |
 | surface-report | ExportSurfaceReport | 离线重建 HTML、PDF |

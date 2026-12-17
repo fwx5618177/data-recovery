@@ -1,10 +1,10 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { StagedUpdate, UpdateCheckResult, UpdatePreferences } from '../types/wails'
+import type { StagedUpdate, UpdateCheckResult } from '../types/wails'
 import { initialUpdate, releasePage, trackIdle, updateState, type UpdateState } from '../updates'
 import { pickAssetForPlatform, UpdateBanner } from './AppChrome'
-import { rollbackConfirmation, validPreferences } from './modals/UpdateManagement'
+import { rollbackConfirmation } from './modals/UpdateManagement'
 import { AboutModal } from './modals/AboutModal'
 
 const asset = (name: string) => ({ name, size: 100, downloadUrl: 'https://example.org/' + name })
@@ -174,20 +174,6 @@ describe('update management', () => {
     expect(rollbackConfirmation(true, 'v2.1.0')).toContain(
       'Download v2.1.0 from the signed release repository',
     )
-  })
-  it('validates policy limits locally', () => {
-    const prefs: UpdatePreferences = {
-      channel: 'stable',
-      mode: 'silent',
-      intervalMinutes: 15,
-      telemetry: false,
-    }
-    expect(validPreferences(prefs)).toBe(true)
-    expect(validPreferences({ ...prefs, mode: 'idle', intervalMinutes: 10080 })).toBe(true)
-    for (const intervalMinutes of [14, 10081, 15.1, NaN])
-      expect(validPreferences({ ...prefs, intervalMinutes })).toBe(false)
-    expect(validPreferences({ ...prefs, mode: 'unknown' })).toBe(false)
-    expect(validPreferences({ ...prefs, channel: 'unknown' })).toBe(false)
   })
   it.each(['en', 'zh'] as const)('reports update traffic in %s', (locale) => {
     const output = renderToStaticMarkup(

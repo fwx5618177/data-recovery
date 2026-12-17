@@ -1,8 +1,9 @@
+import { Checkbox, Button, CloseButton } from '../ui'
 import { previewImage, type FilePreview } from '../photo'
 import React, { useEffect, useMemo, useState } from 'react'
 import { formatSize, formatPath } from '../formatters'
 import { getCategoryMeta, getSourceMeta, isHighPriorityRecovery } from '../recovery-helpers'
-import { IconEye, IconForCategory, IconSearch, IconX } from '../icons'
+import { IconEye, IconForCategory, IconSearch } from '../icons'
 import ConfidenceBadge from './ConfidenceBadge'
 
 /**
@@ -140,16 +141,12 @@ export default function FileTable({
           <thead>
             <tr>
               <th className="cell-check">
-                <label className="checkbox" title="当前页全选 / 取消">
-                  <input
-                    type="checkbox"
-                    checked={pageAllSelected}
-                    ref={(el) => {
-                      if (el) el.indeterminate = pagePartSelected
-                    }}
-                    onChange={() => onToggleAll?.(pageSlice, !pageAllSelected)}
-                  />
-                </label>
+                <Checkbox
+                  aria-label="当前页全选或取消"
+                  checked={pageAllSelected}
+                  indeterminate={pagePartSelected}
+                  onChange={() => onToggleAll?.(pageSlice, !pageAllSelected)}
+                />
               </th>
               <th>分类</th>
               <Th k="fileName" sk={sortKey} sd={sortDir} onClick={handleHeaderClick}>
@@ -228,20 +225,22 @@ export default function FileTable({
             {sorted.length.toLocaleString()} 项
           </span>
           <div className="pagination__nav">
-            <button
-              className="btn btn--sm btn--ghost"
+            <Button
+              variant="ghost"
+              size="small"
               onClick={() => setPage(1)}
               disabled={safePage === 1}
             >
               首页
-            </button>
-            <button
-              className="btn btn--sm btn--ghost"
+            </Button>
+            <Button
+              variant="ghost"
+              size="small"
               onClick={() => setPage((p) => Math.max(1, p - 1))}
               disabled={safePage === 1}
             >
               上一页
-            </button>
+            </Button>
             <span className="mono" style={{ fontSize: 12 }}>
               第&nbsp;
               <input
@@ -256,20 +255,22 @@ export default function FileTable({
               />
               &nbsp;/ {totalPages} 页
             </span>
-            <button
-              className="btn btn--sm btn--ghost"
+            <Button
+              variant="ghost"
+              size="small"
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
               disabled={safePage === totalPages}
             >
               下一页
-            </button>
-            <button
-              className="btn btn--sm btn--ghost"
+            </Button>
+            <Button
+              variant="ghost"
+              size="small"
               onClick={() => setPage(totalPages)}
               disabled={safePage === totalPages}
             >
               末页
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -304,9 +305,11 @@ function Row({
       }}
     >
       <td className="cell-check" onClick={(e) => e.stopPropagation()}>
-        <label className="checkbox">
-          <input type="checkbox" checked={selected} onChange={() => onToggle?.(file)} />
-        </label>
+        <Checkbox
+          aria-label={`选择 ${file.fileName}`}
+          checked={selected}
+          onChange={() => onToggle?.(file)}
+        />
       </td>
       <td>
         <span className="flex items-center gap-2 muted">
@@ -326,9 +329,11 @@ function Row({
         )}
         {file.fileName}
         {canPreview && (
-          <button
+          <Button
             type="button"
-            className="btn btn--sm btn--ghost cell-preview"
+            variant="ghost"
+            size="small"
+            className="cell-preview"
             style={{ marginLeft: 8, padding: '2px 6px' }}
             title="预览图片（从源盘直接读取前若干字节）"
             onClick={(e) => {
@@ -337,7 +342,7 @@ function Row({
             }}
           >
             <IconEye size={12} /> 预览
-          </button>
+          </Button>
         )}
       </td>
       <td className="cell-num">{formatSize(file.size)}</td>
@@ -414,9 +419,7 @@ function PreviewModal({
           <div className="preview-modal__title" title={file.fileName}>
             {file.fileName}
           </div>
-          <button className="btn btn--sm btn--ghost" onClick={onClose} title="关闭 (Esc)">
-            <IconX size={14} />
-          </button>
+          <CloseButton onClick={onClose} title="关闭 (Esc)" />
         </div>
         <div className="preview-modal__body">
           {state.loading && <div className="muted">正在读取并生成预览…</div>}

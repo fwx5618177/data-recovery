@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { join, relative, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 function walkFiles(dir: string, exts: string[]): string[] {
@@ -36,6 +36,21 @@ describe('frontend code & UI style guardrails (AGENTS.md + claude.md)', () => {
           violations.push(`${relative(SRC_DIR, file)}:${i + 1}: ${lines[i].trim()}`)
         }
       }
+    }
+    expect(violations).toEqual([])
+  })
+
+  it('keeps Minerva imports in the shared UI layer and prevents retired control styles', () => {
+    const violations: string[] = []
+    for (const file of walkFiles(SRC_DIR, ['.tsx', '.ts', '.css'])) {
+      if (file.includes('.test.') || file.startsWith(join(SRC_DIR, 'ui') + sep)) continue
+      const source = readFileSync(file, 'utf8')
+      if (
+        /['"]minerva-design(?:\/|['"])|className="(?:btn|checkbox)(?: |")|\.(?:btn--|checkbox\b)/.test(
+          source,
+        )
+      )
+        violations.push(relative(SRC_DIR, file))
     }
     expect(violations).toEqual([])
   })

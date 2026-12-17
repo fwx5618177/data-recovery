@@ -1,3 +1,4 @@
+import { Button } from '../../ui'
 import React, { useState } from 'react'
 import { Field, GenericModal, ModalProps, TextInput, getErrorMessage } from './ModalPrimitives'
 
@@ -29,16 +30,17 @@ export function DiskDumpModal({ wailsApp, selectedDrive, onClose, onStarted }: M
       width={560}
       footer={
         <>
-          <button className="btn btn--sm" onClick={onClose}>
+          <Button size="small" onClick={onClose}>
             取消
-          </button>
-          <button
-            className="btn btn--sm btn--primary"
+          </Button>
+          <Button
+            variant="solid"
+            size="small"
             onClick={start}
             disabled={!drivePath || !outImg || phase === 'starting'}
           >
             {phase === 'starting' ? '启动中…' : '开始 dump'}
-          </button>
+          </Button>
         </>
       }
     >
@@ -77,8 +79,8 @@ export function DiskDumpModal({ wailsApp, selectedDrive, onClose, onStarted }: M
                 onChange={setOutImg}
                 placeholder="点右侧按钮打开系统文件保存对话框"
               />
-              <button
-                className="btn btn--sm"
+              <Button
+                size="small"
                 onClick={async () => {
                   try {
                     const picked = await wailsApp?.SelectImageSavePath?.()
@@ -90,7 +92,7 @@ export function DiskDumpModal({ wailsApp, selectedDrive, onClose, onStarted }: M
                 title="选择保存位置"
               >
                 选位置…
-              </button>
+              </Button>
             </div>
           </Field>
           {driveSize > 0 && (

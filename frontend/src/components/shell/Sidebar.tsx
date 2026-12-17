@@ -6,7 +6,7 @@ import {
   Plug,
   Fingerprint,
   Wrench,
-  Monitor,
+  ShieldCheck,
   Globe,
   Bell,
   FileDown,
@@ -64,9 +64,9 @@ const COPY = {
     recovery: '恢复报告',
     tools: '系统工具',
     language: '语言',
-    status: '系统状态',
-    statusReady: '运行中',
-    statusNoAdmin: '未提权',
+    status: '系统授权状态',
+    statusReady: '已授权',
+    statusNoAdmin: '普通权限',
     statusOffline: '离线',
     tasks: '任务队列',
     export: '导出诊断包',
@@ -81,8 +81,8 @@ const COPY = {
     recovery: 'Recovery Report',
     tools: 'Utilities',
     language: 'Language',
-    status: 'Engine Status',
-    statusReady: 'Running',
+    status: 'System permissions',
+    statusReady: 'Granted',
     statusNoAdmin: 'Limited',
     statusOffline: 'Offline',
     tasks: 'Task Queue',
@@ -426,7 +426,7 @@ export function Sidebar({
 
         {/* Status button */}
         <SidebarUtilButton
-          icon={<Monitor size={14} />}
+          icon={<ShieldCheck size={14} />}
           label={tx.status}
           color={utilColor}
           badge={statusMeta.text}

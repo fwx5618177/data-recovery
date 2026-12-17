@@ -1,3 +1,4 @@
+import { Button } from '../../ui'
 import React, { useEffect, useState } from 'react'
 import { toast } from '../../toast'
 import { Field, GenericModal, ModalProps, TextInput, getErrorMessage } from './ModalPrimitives'
@@ -77,22 +78,18 @@ export function AndroidDumpModal({ wailsApp, outputDir, onClose, onStarted }: Mo
       width={620}
       footer={
         <>
-          <button className="btn btn--sm" onClick={onClose}>
+          <Button size="small" onClick={onClose}>
             {phase === 'running' ? '后台继续' : '关闭'}
-          </button>
+          </Button>
           {phase === 'input' && (
-            <button className="btn btn--sm btn--primary" onClick={checkAndList} disabled={!serial}>
+            <Button variant="solid" size="small" onClick={checkAndList} disabled={!serial}>
               检测 + 列分区
-            </button>
+            </Button>
           )}
           {phase === 'ready' && (
-            <button
-              className="btn btn--sm btn--primary"
-              onClick={startDump}
-              disabled={!selPart || !outImg}
-            >
+            <Button variant="solid" size="small" onClick={startDump} disabled={!selPart || !outImg}>
               开始 dump
-            </button>
+            </Button>
           )}
         </>
       }
@@ -278,16 +275,17 @@ export function ADBPullModal({ wailsApp, outputDir, onClose, onStarted }: ModalP
       width={560}
       footer={
         <>
-          <button className="btn btn--sm" onClick={onClose}>
+          <Button size="small" onClick={onClose}>
             取消
-          </button>
-          <button
-            className="btn btn--sm btn--primary"
+          </Button>
+          <Button
+            variant="solid"
+            size="small"
             onClick={start}
             disabled={!serial || !src || !dst || phase === 'starting'}
           >
             {phase === 'starting' ? '启动中…' : '开始 pull + 扫描'}
-          </button>
+          </Button>
         </>
       }
     >
@@ -308,9 +306,10 @@ export function ADBPullModal({ wailsApp, outputDir, onClose, onStarted }: ModalP
                     <b>通过 WinGet 安装 Google.PlatformTools</b>
                     {'\n'}确认后将联网下载并接受软件源和软件包协议。Windows 可能请求管理员授权。
                     {'\n'}
-                    <button
+                    <Button
                       type="button"
-                      className="btn btn--sm btn--primary"
+                      variant="solid"
+                      size="small"
                       style={{ marginTop: 6 }}
                       disabled={installing || !wailsApp?.InstallADBViaWinget}
                       onClick={async () => {
@@ -341,7 +340,7 @@ export function ADBPullModal({ wailsApp, outputDir, onClose, onStarted }: ModalP
                       }}
                     >
                       {installing ? '等待确认或安装完成…' : '确认安装 adb'}
-                    </button>
+                    </Button>
                     {'\n\n'}
                   </>
                 )}
@@ -411,14 +410,15 @@ export function ADBPullModal({ wailsApp, outputDir, onClose, onStarted }: ModalP
                 <TextInput value={src} onChange={setSrc} placeholder="/sdcard/DCIM" />
                 <div style={{ marginTop: 6, display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                   {COMMON_PATHS.map((p: any) => (
-                    <button
+                    <Button
                       key={p}
-                      className="btn btn--sm btn--ghost"
+                      variant="ghost"
+                      size="small"
                       style={{ fontSize: 10, padding: '2px 8px' }}
                       onClick={() => setSrc(p)}
                     >
                       {p}
-                    </button>
+                    </Button>
                   ))}
                 </div>
               </Field>
@@ -428,9 +428,9 @@ export function ADBPullModal({ wailsApp, outputDir, onClose, onStarted }: ModalP
                     <TextInput value={dst} onChange={setDst} placeholder="点右侧浏览选目录" />
                   </div>
                   {/* v2.8.53: 加资源管理器选目录按钮，比手敲路径强 */}
-                  <button
+                  <Button
                     type="button"
-                    className="btn btn--sm"
+                    size="small"
                     onClick={async () => {
                       try {
                         const picked = await wailsApp?.SelectDirectory?.('选 ADB pull 输出目录')
@@ -441,7 +441,7 @@ export function ADBPullModal({ wailsApp, outputDir, onClose, onStarted }: ModalP
                     }}
                   >
                     浏览…
-                  </button>
+                  </Button>
                 </div>
               </Field>
             </>

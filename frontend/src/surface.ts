@@ -34,7 +34,24 @@ export function confirmedTargets(
   return sources.map(({ source, serial }) => ({ source, serial }))
 }
 
+export type SurfaceLocations = Partial<Record<'desktop' | 'documents' | 'install', string>>
+
+export interface SurfaceHistoryItem {
+  directory: string
+  resultPath?: string
+  source: string
+  serial?: string
+  grade?: string
+  status: string
+  modified: number
+  screenshots: boolean
+  external: boolean
+  report?: string
+  pdf?: string
+}
+
 export interface SurfaceRequest {
+  attachScreenshots?: boolean
   resumeBatch?: string
   limitBytes?: number
   targets?: SurfaceTarget[]
@@ -130,6 +147,7 @@ export interface SurfaceEntry {
 }
 
 export interface SurfaceTask {
+  screenshotCount?: number
   captureDirectory?: string
   logCoverage?: 'unknown' | 'incomplete' | 'reported-end' | 'conflict'
   captureSHA256?: string

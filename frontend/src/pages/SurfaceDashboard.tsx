@@ -1,3 +1,4 @@
+import { Button, ErrorAlert } from '../ui'
 import React, { useState } from 'react'
 import type { Locale } from '../catalog'
 import { formatSize } from '../formatters'
@@ -215,9 +216,14 @@ function ResponseMap({ result: r, locale }: Props) {
             {range ? (
               <>
                 {describe(selection)} ·{' '}
-                <button className="sf-link" onClick={() => setSelection(-1)}>
+                <Button
+                  variant="link"
+                  className="sf-link"
+                  size="small"
+                  onClick={() => setSelection(-1)}
+                >
                   {en ? 'All regions' : '查看全部区域'}
-                </button>
+                </Button>
               </>
             ) : en ? (
               'Each cell shows the slowest measured block. Select a cell for offsets.'
@@ -309,11 +315,7 @@ export function SurfaceDashboard({ result: r, locale }: Props) {
             <b>{r.errorBlocks.toLocaleString()}</b>
           </span>
         </div>
-        {r.error && r.status !== 'cancelled' && (
-          <div role="alert" className="sf-alert">
-            {r.error}
-          </div>
-        )}
+        {r.error && r.status !== 'cancelled' && <ErrorAlert>{r.error}</ErrorAlert>}
       </article>
       {g && (
         <article className="sf-card sf-assessment">

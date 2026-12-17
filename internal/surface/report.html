@@ -77,4 +77,10 @@ th{white-space:nowrap;background:#edf3f5;color:#35566b}td:first-child,th:first-c
 <table><thead><tr><th>ID</th><th>属性</th><th>当前</th><th>最差</th><th>阈值</th><th>原始值</th></tr></thead>
 {{range .Attributes}}<tr><td>{{.ID}}</td><td>{{attrName .}}</td><td>{{.Current}}</td><td>{{.Worst}}</td><td>{{if .Threshold}}{{.Threshold}}{{else}}—{{end}}</td><td>{{.Raw}}</td></tr>{{end}}</table>
 <footer><span>读测前后原始数据见 result.json</span><span>DATA RECOVERY　/　SMART</span></footer></section>
-{{end}}{{end}}</html>
+{{end}}{{end}}{{range .Screenshots}}
+<section class="details"><header><span>检测截图 &nbsp; / &nbsp; HD Tune · Victoria</span><span>{{$.ID}}</span></header>
+<h2 style="overflow-wrap:anywhere">{{.Name}}</h2>
+<p class="muted">由用户选取，软件来源、盘号和检测结果未经核实。截图不参与定级。</p>
+<img data-name="{{.Name}}" data-original-sha256="{{.SHA256}}" style="display:block;max-width:100%;max-height:205mm;margin:auto" src="data:image/png;base64,{{.PNGBase64}}" alt="检测截图">
+<p class="muted" style="overflow-wrap:anywhere">原件 SHA-256　{{.SHA256}}</p></section>
+{{end}}</html>

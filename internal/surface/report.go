@@ -2,6 +2,7 @@ package surface
 
 import (
 	_ "embed"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"html/template"
@@ -209,7 +210,21 @@ func (r *Result) Summary() string {
 	}
 }
 
+// ReportScreenshot is kept out of measurement JSON, grading and checkpoint data.
+type ReportScreenshot struct {
+	Name, SHA256 string
+	PNG          []byte
+}
+
+func (s ReportScreenshot) PNGBase64() string {
+	return base64.StdEncoding.EncodeToString(s.PNG)
+}
+
 func (r *Result) HTML(w io.Writer) error {
+	return r.HTMLWithScreenshots(w, nil)
+}
+
+func (r *Result) HTMLWithScreenshots(w io.Writer, shots []ReportScreenshot) error {
 	if err := r.Validate(); err != nil {
 		return err
 	}
@@ -218,7 +233,8 @@ func (r *Result) HTML(w io.Writer) error {
 		Speed, Min, Max float64
 		Heights         []int
 		Health          *disk.SmartHealth
-	}{Result: r, Health: r.After}
+		Screenshots     []ReportScreenshot
+	}{Result: r, Health: r.After, Screenshots: shots}
 	if data.Health == nil || !data.Health.Available || (len(data.Health.Attributes) == 0 && r.Before != nil && len(r.Before.Attributes) > 0) {
 		data.Health = r.Before
 	}

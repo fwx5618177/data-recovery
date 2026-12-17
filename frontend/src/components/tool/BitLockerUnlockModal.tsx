@@ -1,3 +1,4 @@
+import { Button, SegmentedControl } from '../../ui'
 import React, { useEffect, useState } from 'react'
 import { Lock, Check, AlertTriangle } from 'lucide-react'
 
@@ -47,17 +48,6 @@ export function BitLockerUnlockModal({
     }
   }, [volume.drivePath, volume.offset, wailsApp])
 
-  const tabBtn = (active: boolean): React.CSSProperties => ({
-    padding: '6px 12px',
-    border: active ? '1px solid var(--accent)' : '1px solid var(--border)',
-    background: active ? 'var(--accent-soft)' : 'transparent',
-    color: active ? 'var(--accent)' : 'var(--text-muted)',
-    borderRadius: 6,
-    cursor: 'pointer',
-    fontSize: 12,
-    fontWeight: active ? 600 : 400,
-  })
-
   return (
     <div
       className="modal-backdrop"
@@ -99,12 +89,16 @@ export function BitLockerUnlockModal({
         </div>
 
         <div style={{ display: 'flex', gap: 6 }}>
-          <button style={tabBtn(mode === 'recovery')} onClick={() => setMode('recovery')}>
-            48 位恢复密钥 (Recovery Key)
-          </button>
-          <button style={tabBtn(mode === 'memory')} onClick={() => setMode('memory')}>
-            内存镜像 / hiberfil.sys (TPM)
-          </button>
+          <SegmentedControl<typeof mode>
+            aria-label="解锁方式"
+            fullWidth
+            value={mode}
+            onChange={setMode}
+            options={[
+              { value: 'recovery', label: '48 位恢复密钥 (Recovery Key)' },
+              { value: 'memory', label: '内存镜像 / hiberfil.sys (TPM)' },
+            ]}
+          />
         </div>
 
         <div className="muted" style={{ fontSize: 11, wordBreak: 'break-all' }}>
@@ -200,25 +194,25 @@ export function BitLockerUnlockModal({
         )}
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
-          <button className="btn btn--ghost" onClick={onCancel}>
+          <Button variant="ghost" onClick={onCancel}>
             取消
-          </button>
+          </Button>
           {mode === 'recovery' ? (
-            <button
-              className="btn btn--primary"
+            <Button
+              variant="solid"
               disabled={!recoveryValid}
               onClick={() => onSubmit('recovery', key)}
             >
               解锁并扫描
-            </button>
+            </Button>
           ) : (
-            <button
-              className="btn btn--primary"
+            <Button
+              variant="solid"
               disabled={!memoryValid}
               onClick={() => onSubmit('memory', memPath)}
             >
               扫内存找 VMK 并扫描
-            </button>
+            </Button>
           )}
         </div>
       </div>

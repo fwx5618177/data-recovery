@@ -1,3 +1,4 @@
+import { Button } from './ui'
 import { previewImage } from './photo'
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, Shield } from 'lucide-react'
@@ -1176,15 +1177,46 @@ export default function App() {
           onExportDiagnostics={() => openExportDiagnosticsDialog(wailsApp, setToolDialog)}
           onOpenAbout={() => setShowAboutModal(true)}
           onShowStatus={() => {
+            const en = locale === 'en'
+            if (bridgeState !== 'ready') {
+              toast.warning(
+                en
+                  ? 'Cannot check permissions while the engine is offline.'
+                  : '引擎未连接，暂时无法检查系统权限。',
+              )
+              return
+            }
+            const mac = platform === 'darwin'
             toast.info({
-              title: isAdmin ? '引擎运行正常（已提权）' : '引擎运行中（普通权限）',
-              description: `平台：${platform || 'Desktop'} · 版本：${appVersion} · 已探测磁盘：${drives.length}`,
-              action: !isAdmin
+              title: isAdmin
+                ? en
+                  ? 'Administrator privileges granted'
+                  : '已获得管理员权限'
+                : en
+                  ? 'Standard user privileges'
+                  : '当前为普通用户权限',
+              description: mac
+                ? en
+                  ? 'Reading protected data may also require Full Disk Access.'
+                  : '读取受保护的数据还可能需要开启“完全磁盘访问权限”。'
+                : isAdmin
+                  ? en
+                    ? 'Device access also depends on the driver.'
+                    : '能否读取具体硬盘还取决于设备驱动。'
+                  : en
+                    ? 'Reading a physical disk may require administrator privileges.'
+                    : '读取物理磁盘可能需要管理员权限。',
+              action: mac
                 ? {
-                    label: '打开权限授权',
-                    onClick: handleRequestElevation,
+                    label: en ? 'Disk access settings' : '打开磁盘权限设置',
+                    onClick: handleOpenPermissionSettings,
                   }
-                : undefined,
+                : !isAdmin
+                  ? {
+                      label: en ? 'Request admin access' : '申请管理员权限',
+                      onClick: handleRequestElevation,
+                    }
+                  : undefined,
             })
           }}
         />
@@ -1217,12 +1249,9 @@ export default function App() {
                 <h2>无法连接本地恢复引擎</h2>
                 <p>请从桌面应用程序启动本工具，浏览器直接预览无法执行真实磁盘恢复。</p>
                 <pre>{bridgeError}</pre>
-                <button
-                  className="btn btn--primary"
-                  onClick={() => globalThis.location?.reload?.()}
-                >
+                <Button variant="solid" onClick={() => globalThis.location?.reload?.()}>
                   重新连接
-                </button>
+                </Button>
               </div>
             )}
 

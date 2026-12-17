@@ -1,5 +1,6 @@
+import { Button, CloseButton } from '../../ui'
 import React, { useState } from 'react'
-import { X, Database, CheckCircle, RefreshCw } from 'lucide-react'
+import { Database, CheckCircle, RefreshCw } from 'lucide-react'
 import type { Locale } from '../../catalog'
 import { getThemeTokens, type ResolvedTheme } from '../../theme'
 import { toast } from '../../toast'
@@ -154,22 +155,7 @@ export function AboutModal({
           <h2 style={{ fontSize: 14, fontWeight: 600, color: tk.textPrimary, margin: 0 }}>
             {isEn ? 'About Data Recovery Master' : '关于软件'}
           </h2>
-          <button
-            onClick={onClose}
-            aria-label={isEn ? 'Close' : '关闭'}
-            style={{
-              width: 26,
-              height: 26,
-              borderRadius: '50%',
-              background: tk.pillBg,
-              color: tk.textSecondary,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <X size={13} />
-          </button>
+          <CloseButton onClick={onClose} aria-label={locale === 'en' ? 'Close' : '关闭'} />
         </div>
 
         {/* Content */}
@@ -236,31 +222,17 @@ export function AboutModal({
                   : '本机扫盘与解密在本地执行。更新检查、下载以及按需启用的在线服务会访问网络。'}
               </div>
             </div>
-            <button
+            <Button
+              size="small"
+              color="primary"
               onClick={handleCheckUpdate}
               disabled={checking}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 5,
-                fontSize: 11,
-                fontWeight: 500,
-                padding: '5px 10px',
-                borderRadius: 6,
-                background: tk.buttonGhostBg,
-                color: tk.accent,
-                border: `1px solid ${tk.accentBorder}`,
-                flexShrink: 0,
-              }}
+              loading={checking}
+              loadingText={isEn ? 'Checking…' : '检查中…'}
+              startIcon={<RefreshCw size={12} />}
             >
-              <RefreshCw
-                size={11}
-                style={{ animation: checking ? 'drm-spin 1s linear infinite' : 'none' }}
-              />
-              <span>
-                {checking ? (isEn ? 'Checking…' : '检查中…') : isEn ? 'Check Updates' : '检查更新'}
-              </span>
-            </button>
+              {isEn ? 'Check updates' : '检查更新'}
+            </Button>
           </div>
 
           <UpdateManagement app={wailsApp} en={isEn} />

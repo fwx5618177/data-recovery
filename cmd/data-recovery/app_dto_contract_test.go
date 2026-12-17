@@ -17,6 +17,7 @@ func TestMainPackageIPCDTOsHaveJSONTags(t *testing.T) {
 	samples := []sample{
 		{"RecoveryTaskStatus", RecoveryTaskStatus{}},
 		{"SurfaceRequest", SurfaceRequest{}},
+		{"SurfaceHistoryItem", SurfaceHistoryItem{}},
 		{"SurfaceBatchPlan", SurfaceBatchPlan{}},
 		{"SurfaceEntry", SurfaceEntry{}},
 		{"SurfaceTarget", SurfaceTarget{}},

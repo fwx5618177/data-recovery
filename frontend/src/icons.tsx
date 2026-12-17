@@ -4,7 +4,7 @@
  * 颜色通过 currentColor 继承，方便在按钮/徽章里统一染色。
  */
 
-import type { ReactNode, SVGProps } from 'react'
+import type { JSX, ReactNode, SVGProps } from 'react'
 
 export interface IconProps extends Omit<SVGProps<SVGSVGElement>, 'children'> {
   size?: number

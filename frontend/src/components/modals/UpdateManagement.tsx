@@ -1,15 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react'
-import { Copy, RotateCcw } from 'lucide-react'
-import type { UpdateMode, UpdatePreferences, UpdateStatus, WailsApp } from '../../types/wails'
-import { toast } from '../../toast'
-
-const modes: Record<UpdateMode, [string, string]> = {
-  silent: ['下次启动时安装', 'Install at next launch'],
-  idle: ['空闲时安装', 'Install when idle'],
-  download: ['只下载，手动安装', 'Download, then install manually'],
-  notify: ['仅通知', 'Notify only'],
-  off: ['不自动检查', 'Manual checks only'],
-}
+import { Button } from '../../ui'
+import { useEffect, useState } from 'react'
+import { RotateCcw } from 'lucide-react'
+import type { UpdateStatus, WailsApp } from '../../types/wails'
 
 const recent: Record<NonNullable<UpdateStatus['lastInstall']>['status'], [string, string]> = {
   installing: ['正在安装', 'Installing'],
@@ -20,16 +12,6 @@ const recent: Record<NonNullable<UpdateStatus['lastInstall']>['status'], [string
     '自动还原失败，请核查备份并手动安装',
     'Restore failed. Check the backup and reinstall manually.',
   ],
-}
-
-export function validPreferences(p: { mode: string; channel: string; intervalMinutes: number }) {
-  return (
-    Number.isInteger(p.intervalMinutes) &&
-    p.intervalMinutes >= 15 &&
-    p.intervalMinutes <= 10080 &&
-    Object.hasOwn(modes, p.mode) &&
-    ['stable', 'beta', 'canary'].includes(p.channel)
-  )
 }
 
 export function rollbackConfirmation(en: boolean, version?: string) {
@@ -44,10 +26,8 @@ export function rollbackConfirmation(en: boolean, version?: string) {
 
 export function UpdateManagement({ app, en }: { app: WailsApp | null; en: boolean }) {
   const [status, setStatus] = useState<UpdateStatus>()
-  const [draft, setDraft] = useState<UpdatePreferences>()
   const [working, setWorking] = useState(false)
   const [error, setError] = useState('')
-  const [reveal, setReveal] = useState(false)
   const [reload, refresh] = useState(0)
 
   useEffect(() => {
@@ -59,7 +39,6 @@ export function UpdateManagement({ app, en }: { app: WailsApp | null; en: boolea
       .then((value) => {
         if (!active) return
         setStatus(value)
-        setDraft(value.settings)
       })
       .catch((e) => {
         if (active) setError(String(e))
@@ -70,54 +49,28 @@ export function UpdateManagement({ app, en }: { app: WailsApp | null; en: boolea
   }, [app, reload])
 
   if (!app?.GetUpdateStatus) return null
-  if (!status || !draft)
+  if (!status)
     return (
       <div className="update-panel">
         {error ? (
           <>
             <p role="alert">{error}</p>
-            <button className="btn btn--sm" onClick={() => refresh((n) => n + 1)}>
+            <Button size="small" onClick={() => refresh((n) => n + 1)}>
               {en ? 'Retry' : '重试'}
-            </button>
+            </Button>
           </>
         ) : en ? (
-          'Loading update settings…'
+          'Loading update history…'
         ) : (
-          '正在读取更新设置…'
+          '正在读取更新记录…'
         )}
       </div>
     )
 
   const lang = en ? 1 : 0
-  const change = (patch: Partial<UpdatePreferences>) => {
-    setDraft({ ...draft, ...patch })
-    setError('')
-  }
-  const channelChanged = draft.channel !== status.settings.channel
-  const changed =
-    channelChanged ||
-    draft.mode !== status.settings.mode ||
-    draft.telemetry !== status.settings.telemetry ||
-    draft.intervalMinutes !== status.settings.intervalMinutes
   const last = status.lastInstall
-  const save = async (e: FormEvent) => {
-    e.preventDefault()
-    if (working || !validPreferences(draft)) return
-    setError('')
-    setWorking(true)
-    try {
-      await app.SetUpdateSettings(draft)
-      setStatus({ ...status, settings: draft })
-      toast.success(en ? 'Update settings saved' : '已保存更新设置')
-      refresh((n) => n + 1)
-    } catch (e) {
-      setError(String(e))
-    } finally {
-      setWorking(false)
-    }
-  }
   const discardInvalid = async () => {
-    if (working || changed) return
+    if (working) return
     setWorking(true)
     setError('')
     try {
@@ -144,143 +97,11 @@ export function UpdateManagement({ app, en }: { app: WailsApp | null; en: boolea
       setWorking(false)
     }
   }
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(status.deviceId)
-      toast.success(en ? 'Installation ID copied' : '已复制安装 ID')
-    } catch {
-      setReveal(true)
-      setError(en ? 'Select and copy the ID manually.' : '请选中安装 ID 手动复制。')
-    }
-  }
+  if (!last && !status.pendingInvalid && !status.rollbackAvailable && !error) return null
 
   return (
-    <form onSubmit={save} className="update-panel" aria-label={en ? 'Update settings' : '更新管理'}>
-      <div className="update-panel__title">
-        <strong>{en ? 'Update settings' : '更新管理'}</strong>
-        <span>
-          {status.managed
-            ? en
-              ? 'Managed rollout'
-              : '受控发布'
-            : en
-              ? 'GitHub Releases'
-              : 'GitHub 发布页'}
-        </span>
-      </div>
-      {status.disabled && (
-        <p className="update-panel__alert">
-          {en
-            ? 'Automatic updates are disabled in the launch environment.'
-            : '当前启动环境已禁用自动更新。'}
-        </p>
-      )}
-      <div className="update-panel__fields">
-        <label>
-          {en ? 'Mode' : '更新方式'}
-          <select
-            disabled={working}
-            value={draft.mode}
-            onChange={(e) => change({ mode: e.target.value as UpdateMode })}
-          >
-            {Object.entries(modes).map(([key, label]) => (
-              <option key={key} value={key}>
-                {label[lang]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          {en ? 'Channel' : '发布渠道'}
-          <select
-            disabled={working}
-            value={draft.channel}
-            onChange={(e) => change({ channel: e.target.value as UpdatePreferences['channel'] })}
-          >
-            <option value="stable">{en ? 'Stable' : '稳定版'}</option>
-            <option value="beta">{en ? 'Beta' : '测试版'}</option>
-            <option value="canary">{en ? 'Canary' : '先行版'}</option>
-          </select>
-        </label>
-        <label>
-          {en ? 'Interval (min)' : '检查间隔（分钟）'}
-          <input
-            type="number"
-            min={15}
-            max={10080}
-            required
-            step="1"
-            disabled={working}
-            value={Number.isNaN(draft.intervalMinutes) ? '' : draft.intervalMinutes}
-            onChange={(e) => change({ intervalMinutes: e.target.valueAsNumber })}
-          />
-        </label>
-      </div>
-      {draft.mode === 'idle' && (
-        <p>
-          {en
-            ? 'Installs after 15 minutes without input and no active tasks, or at next launch.'
-            : '连续 15 分钟无输入且没有运行中的任务时安装，也可在下次启动时安装。'}
-        </p>
-      )}
-      {draft.mode === 'silent' && (
-        <p>
-          {en
-            ? 'Automatically downloads a verified package for the next launch.'
-            : '自动下载并验证安装包，下次启动时安装。'}
-        </p>
-      )}
-      {channelChanged && (
-        <p className="update-panel__alert">
-          {en
-            ? 'Switching channels clears the pending installation.'
-            : '切换渠道会取消待安装版本。'}
-        </p>
-      )}
-      {!validPreferences(draft) && (
-        <p role="alert">
-          {en ? 'Enter 15 to 10,080 whole minutes.' : '请填写 15 至 10080 之间的整数分钟。'}
-        </p>
-      )}
-      <label className="update-panel__telemetry">
-        <input
-          type="checkbox"
-          disabled={!status.managed || working}
-          checked={draft.telemetry}
-          onChange={(e) => change({ telemetry: e.target.checked })}
-        />
-        {en ? 'Share update outcomes' : '发送更新结果统计'}
-      </label>
-      <p>
-        {status.managed
-          ? en
-            ? 'Optional reports include the version, channel, product and outcome. They exclude file content, paths and installation ID.'
-            : '可选统计包含版本、渠道、产品及更新结果，不含文件内容、路径和安装 ID。'
-          : en
-            ? 'This build has no update statistics service.'
-            : '当前构建未配置更新统计服务。'}
-      </p>
-      <div className="update-panel__id">
-        <span>{en ? 'Installation ID' : '安装 ID'}</span>
-        <code>
-          {reveal ? status.deviceId : status.deviceId.slice(0, 8) + '…' + status.deviceId.slice(-6)}
-        </code>
-        <button
-          type="button"
-          className="btn btn--ghost btn--sm"
-          onClick={() => setReveal((v) => !v)}
-        >
-          {reveal ? (en ? 'Hide' : '隐藏') : en ? 'Show' : '显示'}
-        </button>
-        <button
-          type="button"
-          className="btn btn--ghost btn--sm"
-          onClick={copy}
-          aria-label={en ? 'Copy installation ID' : '复制安装 ID'}
-        >
-          <Copy size={12} />
-        </button>
-      </div>
+    <section className="update-panel" aria-label={en ? 'Update history' : '更新记录'}>
+      <strong>{en ? 'Update history' : '更新记录'}</strong>
       {status.pendingInvalid && (
         <div role="alert">
           <p>
@@ -288,14 +109,9 @@ export function UpdateManagement({ app, en }: { app: WailsApp | null; en: boolea
               ? 'The pending update failed verification. Clear it and check again.'
               : '待安装更新未通过验证。请清除记录后重新检查。'}
           </p>
-          <button
-            type="button"
-            className="btn btn--sm"
-            onClick={discardInvalid}
-            disabled={working || changed}
-          >
+          <Button type="button" size="small" onClick={discardInvalid} disabled={working}>
             {en ? 'Clear invalid update' : '清除无效更新'}
-          </button>
+          </Button>
         </div>
       )}
       {last && (
@@ -305,24 +121,19 @@ export function UpdateManagement({ app, en }: { app: WailsApp | null; en: boolea
         </p>
       )}
       {error && <p role="alert">{error}</p>}
-      <div className="update-panel__actions">
-        <button
-          type="button"
-          className="btn btn--sm"
-          disabled={working || !status.rollbackAvailable || changed}
-          onClick={rollback}
-        >
-          <RotateCcw size={12} />
-          {en ? 'Roll back' : '回退上一版本'}
-        </button>
-        <button
-          type="submit"
-          className="btn btn--primary btn--sm"
-          disabled={working || !changed || !validPreferences(draft)}
-        >
-          {en ? 'Save settings' : '保存设置'}
-        </button>
-      </div>
+      {status.rollbackAvailable && (
+        <div className="update-panel__actions">
+          <Button
+            type="button"
+            size="small"
+            disabled={working || !status.rollbackAvailable}
+            onClick={rollback}
+          >
+            <RotateCcw size={12} />
+            {en ? 'Roll back' : '回退上一版本'}
+          </Button>
+        </div>
+      )}
       {status.rollbackAvailable && status.rollbackDownload && (
         <p>
           {en
@@ -330,13 +141,6 @@ export function UpdateManagement({ app, en }: { app: WailsApp | null; en: boolea
             : `回退需从签名发布仓库下载 ${status.rollbackDownload}。`}
         </p>
       )}
-      {!status.rollbackAvailable && (
-        <p>
-          {en
-            ? 'No earlier signed package is available on this device.'
-            : '本机暂无可用于回退的历史签名包。'}
-        </p>
-      )}
-    </form>
+    </section>
   )
 }

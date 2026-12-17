@@ -1,3 +1,4 @@
+import { Button, CloseButton } from '../ui'
 /**
  * DuplicateImagesModal — v2.8.17
  *
@@ -11,7 +12,7 @@
  */
 
 import React, { useState } from 'react'
-import { IconX, IconTrash, IconFolderOpen } from '../icons'
+import { IconTrash, IconFolderOpen } from '../icons'
 import { toast } from '../toast'
 
 interface DuplicateImagesModalProps {
@@ -30,9 +31,7 @@ export function DuplicateImagesModal({ groups, wailsApp, onClose }: DuplicateIma
         <div className="preview-modal__inner" style={{ maxWidth: 480, width: '92%' }}>
           <div className="preview-modal__header">
             <div className="preview-modal__title">查找重复图片</div>
-            <button className="btn btn--ghost btn--sm" onClick={onClose} aria-label="关闭">
-              <IconX size={14} />
-            </button>
+            <CloseButton onClick={onClose} aria-label="关闭" />
           </div>
           <div className="preview-modal__body" style={{ padding: 24, textAlign: 'center' }}>
             <p className="muted">未找到相似图片组。</p>
@@ -77,14 +76,7 @@ export function DuplicateImagesModal({ groups, wailsApp, onClose }: DuplicateIma
               · {groups.length} 组 · 共 {totalFiles} 个文件 · 已删除 {deletedCount}
             </span>
           </div>
-          <button
-            className="btn btn--ghost btn--sm"
-            onClick={onClose}
-            aria-label="关闭"
-            title="关闭"
-          >
-            <IconX size={14} />
-          </button>
+          <CloseButton onClick={onClose} aria-label="关闭" title="关闭" />
         </div>
 
         <div
@@ -123,9 +115,9 @@ export function DuplicateImagesModal({ groups, wailsApp, onClose }: DuplicateIma
             boxShadow: 'inset 0 1px 0 0 var(--border)',
           }}
         >
-          <button className="btn btn--ghost btn--sm" onClick={onClose}>
+          <Button variant="ghost" size="small" onClick={onClose}>
             关闭
-          </button>
+          </Button>
         </div>
       </div>
     </div>
@@ -211,22 +203,24 @@ function DuplicateGroupCard({
               </span>
               {!isDeleted && (
                 <>
-                  <button
-                    className="btn btn--ghost btn--sm"
+                  <Button
+                    variant="ghost"
+                    size="small"
                     onClick={() => onShow(p)}
                     title="在文件管理器中显示"
                     style={{ padding: '2px 6px' }}
                   >
                     <IconFolderOpen size={12} />
-                  </button>
-                  <button
-                    className="btn btn--ghost btn--sm"
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="small"
                     onClick={() => onDelete(p)}
                     title="删除此文件"
                     style={{ padding: '2px 6px', color: 'var(--danger)' }}
                   >
                     <IconTrash size={12} />
-                  </button>
+                  </Button>
                 </>
               )}
               {isDeleted && (

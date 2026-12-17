@@ -1,3 +1,4 @@
+import { Button, ErrorAlert } from '../ui'
 import React, { useState } from 'react'
 import type { Locale } from '../catalog'
 import { surfaceActive, surfacePercent, type SurfaceTask } from '../surface'
@@ -14,9 +15,10 @@ interface Props {
   locale: Locale
   task: SurfaceTask
   open: (dir: string) => void
+  attach?: (dir: string) => void
 }
 
-export function SurfaceBatch({ locale, task, open }: Props) {
+export function SurfaceBatch({ locale, task, open, attach }: Props) {
   const en = locale === 'en'
   const items = task.entries ?? []
   const [selected, setSelected] = useState(0)
@@ -63,13 +65,15 @@ export function SurfaceBatch({ locale, task, open }: Props) {
                 return (
                   <tr key={item.source} className={selected === i ? 'sf-current' : ''}>
                     <td>
-                      <button
+                      <Button
+                        variant="link"
                         className="sf-link"
+                        size="small"
                         aria-pressed={selected === i}
                         onClick={() => setSelected(i)}
                       >
                         {i + 1} · {task.request.targets?.[i]?.serial || item.source}
-                      </button>
+                      </Button>
                     </td>
                     <td>
                       {status}
@@ -97,10 +101,15 @@ export function SurfaceBatch({ locale, task, open }: Props) {
           <>
             <div className="sf-actions">
               <strong className="sf-path">{current.source}</strong>
+              {current.result && !active && attach && (
+                <Button size="small" onClick={() => attach(current.directory)}>
+                  {en ? 'Attach screenshots to this drive' : '为这块盘附加截图'}
+                </Button>
+              )}
               {current.result && (
-                <button className="btn btn--sm" onClick={() => open(current.directory)}>
+                <Button size="small" onClick={() => open(current.directory)}>
                   {en ? 'Drive records' : '单盘记录'}
-                </button>
+                </Button>
               )}
             </div>
             {current.previousDirectory && (
@@ -114,9 +123,7 @@ export function SurfaceBatch({ locale, task, open }: Props) {
               </p>
             )}
             {current.error && current.error !== current.result?.error && (
-              <div role="alert" className="sf-alert">
-                {current.error}
-              </div>
+              <ErrorAlert>{current.error}</ErrorAlert>
             )}
           </>
         )}

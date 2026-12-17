@@ -1,44 +1,28 @@
-/* ============================================================
-   Data Recovery Master — design system (v2.8 modern refresh)
-   现代化的明 / 暗双主题。token 集中定义；组件只消费 token。
-   原则：
-     - 不用纯黑 / 纯白；轻微色温让画面有"生气"（dark 偏冷蓝、light 偏暖象牙）
-     - 多层阴影叠加（1px 边光 + 中距柔光 + 远距阴影）替代单层重阴影
-     - accent 用更通透的现代电蓝，避免"管理后台"既视感
-   ============================================================ */
-
+/* theme.ts 在 React 挂载前解析系统偏好并写入 data-theme。 */
 :root {
   color-scheme: dark;
+  --bg-base: #0f1117;
+  --bg-surface: #1a1d2e;
+  --bg-surface-2: #1e2340;
+  --bg-elevated: #232844;
+  --bg-inset: #0d1020;
+  --bg-base-gradient: radial-gradient(1100px 520px at 55% -120px, rgba(0, 212, 255, 0.06), transparent 62%), #0f1117;
 
-  /* 背景层：从远到近依次变浅。dark mode 微调蓝色温让画面有空气感，
-     避免"全死黑"那种廉价 OLED 屏感。 */
-  --bg-base: #0a0e15;
-  --bg-surface: #131922;
-  --bg-surface-2: #1b2230;
-  --bg-elevated: #242d3d;
-  --bg-inset: #0d1219;
-  /* 渐变叠加用：app shell 顶部 / 卡片高光 */
-  --bg-base-gradient: radial-gradient(1200px 600px at 50% -100px, rgba(79, 158, 255, 0.06), transparent 60%), var(--bg-base);
+  --border: rgba(0, 212, 255, 0.14);
+  --border-strong: rgba(0, 212, 255, 0.26);
+  --border-accent: rgba(0, 212, 255, 0.5);
 
-  /* 分割线 */
-  --border: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.16);
-  --border-accent: rgba(79, 158, 255, 0.45);
+  --text: #e2e8f0;
+  --text-muted: #9aaac0;
+  --text-subtle: rgba(148, 163, 184, 0.6);
+  --text-inverse: #0f1117;
 
-  /* 文本 —— WCAG AA 复核（>= 4.5:1） */
-  --text: #f0f4fa;
-  --text-muted: #a3afc1;
-  --text-subtle: #6c7989;
-  --text-inverse: #0a0e15;
-
-  /* 强调色 - 现代电蓝（比 #4f9eff 略饱和、夜里更"亮"）*/
-  --accent: #5aa3ff;
-  --accent-hover: #7ab4ff;
-  --accent-active: #438ce8;
-  --accent-soft: rgba(90, 163, 255, 0.14);
-  --accent-border: rgba(90, 163, 255, 0.42);
-  /* gradient 用：primary 按钮 / progress / hero */
-  --accent-gradient: linear-gradient(135deg, #5aa3ff 0%, #4f7eff 100%);
+  --accent: #00d4ff;
+  --accent-hover: #33ddff;
+  --accent-active: #00a8cc;
+  --accent-soft: rgba(0, 212, 255, 0.12);
+  --accent-border: rgba(0, 212, 255, 0.38);
+  --accent-gradient: linear-gradient(90deg, #00d4ff 0%, #0099cc 100%);
 
   /* 状态色 */
   --success: #3ddc84;
@@ -109,38 +93,30 @@
   --transition: 200ms cubic-bezier(.4,0,.2,1);
 }
 
-/* ============================================================
-   Light mode override（v2.8 现代化重做）
-   设计目标：从"Win95 灰底+扁平按钮"翻篇到"现代 SaaS 工具感"。
-     - 背景：温暖象牙白（#fafbfd）替代冷灰（#f5f7fa），加柔和径向高光
-     - 卡片：纯白 + 多层叠加阴影（贴边光 / 中距柔光 / 远距阴影）
-     - accent：从呆板深蓝 #2266dd 换成现代靛蓝 #3563e3，更"年轻"
-     - 边框：稍微透出色温（不是死灰），与卡片有融合感
-   ============================================================ */
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg-base: #f6f8fc;
+  --bg-base: #f0f4f8;
   --bg-surface: #ffffff;
-  --bg-surface-2: #eef2f8;
-  --bg-elevated: #e3e9f2;
-  --bg-inset: #eaeef5;
-  --bg-base-gradient: radial-gradient(1200px 600px at 50% -100px, rgba(53, 99, 227, 0.05), transparent 60%), var(--bg-base);
+  --bg-surface-2: #e8eef5;
+  --bg-elevated: #dde7f3;
+  --bg-inset: #e2eaf4;
+  --bg-base-gradient: radial-gradient(1100px 520px at 55% -120px, rgba(37, 99, 235, 0.05), transparent 62%), #f0f4f8;
 
-  --border: rgba(20, 32, 56, 0.10);
-  --border-strong: rgba(20, 32, 56, 0.20);
-  --border-accent: rgba(53, 99, 227, 0.42);
+  --border: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.16);
+  --border-accent: rgba(37, 99, 235, 0.42);
 
-  --text: #0c1426;
-  --text-muted: #4a5670;
-  --text-subtle: #8390a8;
+  --text: #111827;
+  --text-muted: #4b6280;
+  --text-subtle: #7c8ea6;
   --text-inverse: #ffffff;
 
-  --accent: #3563e3;
-  --accent-hover: #2856d8;
-  --accent-active: #1e48c0;
-  --accent-soft: rgba(53, 99, 227, 0.10);
-  --accent-border: rgba(53, 99, 227, 0.40);
-  --accent-gradient: linear-gradient(135deg, #3563e3 0%, #6a52d9 100%);
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-active: #1e40af;
+  --accent-soft: rgba(37, 99, 235, 0.10);
+  --accent-border: rgba(37, 99, 235, 0.36);
+  --accent-gradient: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
 
   --success: #0f8a4f;
   --success-soft: rgba(15, 138, 79, 0.10);
@@ -166,62 +142,6 @@
     0 4px 12px rgba(20, 32, 56, 0.06),
     0 24px 60px rgba(20, 32, 56, 0.16);
   --shadow-glow: 0 0 0 1px var(--accent-border), 0 8px 32px rgba(53, 99, 227, 0.18);
-}
-
-/* 跟随系统：只有未显式设定 data-theme 时才生效 */
-@media (prefers-color-scheme: light) {
-  :root:not([data-theme]) {
-    color-scheme: light;
-    --bg-base: #f6f8fc;
-    --bg-surface: #ffffff;
-    --bg-surface-2: #eef2f8;
-    --bg-elevated: #e3e9f2;
-    --bg-inset: #eaeef5;
-    --bg-base-gradient: radial-gradient(1200px 600px at 50% -100px, rgba(53, 99, 227, 0.05), transparent 60%), var(--bg-base);
-    --border: rgba(20, 32, 56, 0.10);
-    --border-strong: rgba(20, 32, 56, 0.20);
-    --border-accent: rgba(53, 99, 227, 0.42);
-    --text: #0c1426;
-    --text-muted: #4a5670;
-    --text-subtle: #8390a8;
-    --text-inverse: #ffffff;
-    --accent: #3563e3;
-    --accent-hover: #2856d8;
-    --accent-active: #1e48c0;
-    --accent-soft: rgba(53, 99, 227, 0.10);
-    --accent-border: rgba(53, 99, 227, 0.40);
-    --accent-gradient: linear-gradient(135deg, #3563e3 0%, #6a52d9 100%);
-    --success: #0f8a4f;
-    --success-soft: rgba(15, 138, 79, 0.10);
-    --success-border: rgba(15, 138, 79, 0.32);
-    --warning: #b56b00;
-    --warning-soft: rgba(181, 107, 0, 0.10);
-    --warning-border: rgba(181, 107, 0, 0.32);
-    --danger: #c4243a;
-    --danger-soft: rgba(196, 36, 58, 0.10);
-    --danger-border: rgba(196, 36, 58, 0.38);
-    --info: #2856d8;
-    --shadow-sm:
-      0 1px 0 rgba(255, 255, 255, 0.6) inset,
-      0 1px 2px rgba(20, 32, 56, 0.06);
-    --shadow-md:
-      0 1px 0 rgba(255, 255, 255, 0.8) inset,
-      0 2px 4px rgba(20, 32, 56, 0.04),
-      0 8px 24px rgba(20, 32, 56, 0.08);
-    --shadow-lg:
-      0 1px 0 rgba(255, 255, 255, 0.9) inset,
-      0 4px 12px rgba(20, 32, 56, 0.06),
-      0 24px 60px rgba(20, 32, 56, 0.16);
-    --shadow-glow: 0 0 0 1px var(--accent-border), 0 8px 32px rgba(53, 99, 227, 0.18);
-  }
-}
-
-/* 高 DPI 屏（Retina / 4K+）下边框稍微细一些更精致 */
-@media (min-resolution: 2dppx) {
-  :root {
-    --border: rgba(255, 255, 255, 0.06);
-    --border-strong: rgba(255, 255, 255, 0.12);
-  }
 }
 
 /* ============================================================ reset */
@@ -251,8 +171,8 @@ body {
   text-rendering: optimizeLegibility;
 }
 
-button,
-input,
+button:not([data-minerva]),
+input:not([data-minerva]),
 select,
 textarea {
   font-family: inherit;
@@ -260,7 +180,7 @@ textarea {
   color: inherit;
 }
 
-button {
+button:not([data-minerva]) {
   cursor: pointer;
   border: none;
   background: none;
@@ -494,85 +414,6 @@ kbd,
 }
 
 /* ============================================================ buttons */
-
-.btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 8px 16px;
-  border-radius: var(--radius-md);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 1;
-  color: var(--text);
-  background: var(--bg-surface-2);
-  border: 1px solid var(--border);
-  transition: background var(--transition-fast), border-color var(--transition-fast), transform var(--transition-fast);
-  white-space: nowrap;
-  min-height: 36px;
-}
-
-.btn:hover:not(:disabled) {
-  background: var(--bg-elevated);
-  border-color: var(--border-strong);
-}
-
-.btn:active:not(:disabled) { transform: translateY(1px); }
-
-.btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.btn--primary {
-  background: var(--accent-gradient, var(--accent));
-  color: var(--text-inverse);
-  border-color: transparent;
-  font-weight: 600;
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.18) inset,
-    0 1px 2px rgba(20, 32, 56, 0.18),
-    0 4px 12px rgba(53, 99, 227, 0.28);
-}
-.btn--primary:hover:not(:disabled) {
-  background: var(--accent-hover);
-  border-color: transparent;
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.22) inset,
-    0 2px 4px rgba(20, 32, 56, 0.22),
-    0 8px 20px rgba(53, 99, 227, 0.36);
-  transform: translateY(-1px);
-}
-.btn--primary:active:not(:disabled) {
-  transform: translateY(0);
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.18) inset,
-    0 1px 2px rgba(20, 32, 56, 0.18);
-}
-.btn--primary:disabled { background: var(--accent); color: var(--text-inverse); box-shadow: none; }
-
-.btn--danger {
-  color: var(--danger);
-  border-color: var(--danger-border);
-  background: var(--danger-soft);
-}
-.btn--danger:hover:not(:disabled) {
-  background: rgba(239, 83, 96, 0.22);
-}
-
-.btn--ghost {
-  background: transparent;
-  border-color: transparent;
-  color: var(--text-muted);
-}
-.btn--ghost:hover:not(:disabled) {
-  color: var(--text);
-  background: var(--bg-surface-2);
-}
-
-.btn--lg { padding: 12px 22px; font-size: 14px; min-height: 44px; }
-.btn--sm { padding: 5px 10px; font-size: 12px; min-height: 28px; }
 
 .btn-group {
   display: inline-flex;
@@ -894,55 +735,11 @@ select.select {
   color: var(--text-subtle);
 }
 
-/* checkbox */
-.checkbox {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-  user-select: none;
-  font-size: 13px;
-  color: var(--text);
-}
-.checkbox input {
-  appearance: none;
-  -webkit-appearance: none;
-  width: 16px;
-  height: 16px;
-  border: 1.5px solid var(--border-strong);
-  border-radius: 4px;
-  background: var(--bg-inset);
-  cursor: pointer;
-  display: grid;
-  place-items: center;
-  transition: all var(--transition-fast);
-}
-.checkbox input:checked {
-  background: var(--accent);
-  border-color: var(--accent);
-}
-.checkbox input:checked::after {
-  /* 单边 border 例外：构造 ✓ 形状（旋转 45° 后右下两边变 L 钩），无法用 box-shadow 替代 */
-  content: '';
-  width: 4px;
-  height: 8px;
-  border: 1.5px solid var(--text-inverse);
-  border-top: 0;
-  border-left: 0;
-  transform: rotate(45deg) translate(-1px, -1px);
-}
-.checkbox input:indeterminate {
-  background: var(--accent);
-  border-color: var(--accent);
-}
-.checkbox input:indeterminate::after {
-  /* 单边 border 例外：构造水平短横线（indeterminate 状态），无法用 box-shadow 替代 */
-  content: '';
-  width: 8px;
-  height: 0;
-  border-top: 1.5px solid var(--text-inverse);
-}
-.checkbox input:hover { border-color: var(--accent); }
+.filter-radio { display: inline-flex; align-items: center; gap: 8px; }
+.filter-radio input { accent-color: var(--accent); }
+.multi-disk-option { width: 100%; }
+.multi-disk-option [data-part=label] { min-width: 0; display: flex; gap: 8px; }
+.multi-disk-option .ellipsis { display: block; }
 
 /* ============================================================ surfaces */
 
@@ -1538,7 +1335,7 @@ select.select {
   margin-top: auto;
   padding-top: 4px;
 }
-.bucket-card__actions .btn { flex: 1; }
+.bucket-card__actions button { flex: 1; }
 
 .best-chance__advanced {
   text-align: center;
@@ -1625,6 +1422,9 @@ select.select {
   cursor: pointer;
   transition: background var(--transition-fast);
 }
+.filter-row:has(input:checked) { background: var(--accent-soft); }
+.filter-row [data-part=label] { display: flex; flex: 1; justify-content: space-between; }
+label.filter-row { width: 100%; justify-content: flex-start; }
 .filter-row:hover { background: var(--bg-surface-2); }
 .filter-row__count {
   font-size: 11px;
@@ -2144,50 +1944,11 @@ body { word-break: break-word; overflow-wrap: anywhere; }
   font-size: var(--text-sm);
   color: var(--text);
 }
-.update-panel__title, .update-panel__actions, .update-panel__id, .update-panel__telemetry {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.update-panel__title, .update-panel__actions { justify-content: space-between; }
-.update-panel__title span, .update-panel p, .update-panel__id {
-  color: var(--text-muted);
-  font-size: var(--text-xs);
-}
+.update-panel p { color: var(--text-muted); font-size: var(--text-xs); }
 .update-panel p { margin: 7px 0 0; line-height: 1.55; overflow-wrap: anywhere; }
 .update-panel p[role="alert"], .update-panel .update-panel__alert { color: var(--warning); }
-.update-panel__fields {
-  display: grid;
-  grid-template-columns: 2fr 1fr 1.15fr;
-  gap: 10px;
-  margin-top: 14px;
-}
-.update-panel__fields label { min-width: 0; font-size: var(--text-xs); color: var(--text-muted); }
-.update-panel__fields select, .update-panel__fields input {
-  display: block;
-  margin-top: 5px;
-  width: 100%;
-  min-width: 0;
-  height: 32px;
-  padding: 0 7px;
-  font: inherit;
-  color: var(--text);
-  background: var(--bg-inset);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-}
-.update-panel__telemetry { margin-top: 12px; }
-.update-panel__telemetry input { accent-color: var(--accent); }
-.update-panel__id { margin-top: 8px; white-space: nowrap; }
-.update-panel__id code {
-  user-select: text;
-  font-family: var(--font-mono);
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
 .update-panel__actions { margin-top: 16px; }
 .update-panel :disabled { opacity: .55; cursor: not-allowed; }
 @media (max-width: 550px) {
-  .update-panel__fields { grid-template-columns: 1fr; }
   .update-banner { flex-wrap: wrap; }
 }

@@ -1,3 +1,4 @@
+import { Button, CloseButton } from '../ui'
 /**
  * ToolDialog — v2.8.18 通用工具操作弹窗。
  *
@@ -14,7 +15,7 @@
  */
 
 import React, { useEffect, useState } from 'react'
-import { IconX, IconFolderOpen } from '../icons'
+import { IconFolderOpen } from '../icons'
 import { toast } from '../toast'
 
 export type ToolDialogFieldType = 'text' | 'password' | 'directory' | 'file' | 'number'
@@ -165,15 +166,7 @@ export function ToolDialog({
       <div className="preview-modal__inner" style={{ maxWidth: 540, width: '92%' }}>
         <div className="preview-modal__header">
           <div className="preview-modal__title">{title}</div>
-          <button
-            className="btn btn--ghost btn--sm"
-            onClick={onClose}
-            aria-label="关闭"
-            title="关闭"
-            disabled={submitting}
-          >
-            <IconX size={14} />
-          </button>
+          <CloseButton onClick={onClose} aria-label="关闭" title="关闭" disabled={submitting} />
         </div>
 
         <div className="preview-modal__body" style={{ display: 'block', padding: '16px 20px' }}>
@@ -211,9 +204,9 @@ export function ToolDialog({
                 </div>
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                <button className="btn btn--sm" onClick={onClose}>
+                <Button size="small" onClick={onClose}>
                   立刻关闭
-                </button>
+                </Button>
               </div>
             </div>
           ) : (
@@ -258,14 +251,14 @@ export function ToolDialog({
                         placeholder={f.placeholder || '例：D:\\backup'}
                         disabled={submitting}
                       />
-                      <button
-                        className="btn btn--sm"
+                      <Button
+                        size="small"
                         onClick={() => pickDirectory(f.key, f.pickerTitle || `选择"${f.label}"`)}
                         disabled={submitting}
                         title="选择目录"
                       >
                         <IconFolderOpen size={14} /> 选目录
-                      </button>
+                      </Button>
                     </div>
                   ) : f.type === 'file' ? (
                     <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
@@ -278,8 +271,8 @@ export function ToolDialog({
                         placeholder={f.placeholder || '点右边「选文件」打开系统文件选择器'}
                         disabled={submitting}
                       />
-                      <button
-                        className="btn btn--sm"
+                      <Button
+                        size="small"
                         onClick={() =>
                           pickFile(
                             f.key,
@@ -292,7 +285,7 @@ export function ToolDialog({
                         title="选择文件"
                       >
                         <IconFolderOpen size={14} /> 选文件
-                      </button>
+                      </Button>
                     </div>
                   ) : (
                     <input
@@ -352,16 +345,12 @@ export function ToolDialog({
               boxShadow: 'inset 0 1px 0 0 var(--border)',
             }}
           >
-            <button className="btn btn--ghost btn--sm" onClick={onClose} disabled={submitting}>
+            <Button variant="ghost" size="small" onClick={onClose} disabled={submitting}>
               取消
-            </button>
-            <button
-              className="btn btn--primary btn--sm"
-              onClick={handleSubmit}
-              disabled={submitting}
-            >
+            </Button>
+            <Button variant="solid" size="small" onClick={handleSubmit} disabled={submitting}>
               {submitting ? '执行中...' : submitLabel}
-            </button>
+            </Button>
           </div>
         )}
       </div>

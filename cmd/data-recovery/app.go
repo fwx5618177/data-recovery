@@ -312,11 +312,25 @@ func (a *App) GetAppVersion() string {
 }
 
 // QueryDiskHealth 给前端的"开始扫描前先看盘是不是要崩"的快捷接口。
-// 走 smartctl（用户得装 smartmontools）；没装时返回 Available=false 给 UI 友好提示。
+// 预查与扫盘引擎共用序列号和风险判据。
 func (a *App) QueryDiskHealth(devicePath string) (*disk.SmartHealth, error) {
 	ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
 	defer cancel()
-	return disk.QueryDetailedSmart(ctx, devicePath)
+	h, err := disk.QueryDetailedSmart(ctx, devicePath)
+	if err != nil || h == nil {
+		return h, err
+	}
+	return healthForPreview(*h), nil
+}
+
+func healthForPreview(h disk.SmartHealth) *disk.SmartHealth {
+	if !disk.ValidSerial(h.Serial) {
+		h.Serial = ""
+	}
+	if h.HasCriticalIssue() {
+		h.Healthy = false
+	}
+	return &h
 }
 
 // bindFileDrop 注册 OS-level 文件拖拽 → 前端事件 "files:dropped" 的桥。
@@ -591,8 +605,8 @@ func (a *App) SelectImageFile() (string, error) {
 		Title: "选择磁盘镜像文件",
 		Filters: []wailsRuntime.FileFilter{
 			{
-				DisplayName: "磁盘镜像 (*.img, *.dd, *.raw, *.bin, *.001)",
-				Pattern:     "*.img;*.dd;*.raw;*.bin;*.001",
+				DisplayName: "磁盘镜像 (*.img, *.dd, *.raw, *.bin, *.iso, *.001)",
+				Pattern:     "*.img;*.dd;*.raw;*.bin;*.iso;*.001",
 			},
 			{DisplayName: "全部文件 (*.*)", Pattern: "*.*"},
 		},

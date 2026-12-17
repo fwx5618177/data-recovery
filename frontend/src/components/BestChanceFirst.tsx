@@ -1,3 +1,4 @@
+import { Button } from '../ui'
 import type { FilePreview } from '../photo'
 import React, { useEffect, useMemo, useState } from 'react'
 import { bucketFiles, BUCKETS, confidenceTier } from '../recovery-helpers'
@@ -76,9 +77,9 @@ export default function BestChanceFirst({
 
       {/* 进阶出口 ------------------------------------------- */}
       <div className="best-chance__advanced">
-        <button className="btn btn--ghost" onClick={onSwitchToAdvanced}>
+        <Button variant="ghost" onClick={onSwitchToAdvanced}>
           查看全部 {total.toLocaleString()} 个文件（高级模式 / 手动筛选）
-        </button>
+        </Button>
         <div className="muted" style={{ fontSize: 11, marginTop: 6 }}>
           高级模式提供经典文件表、分类过滤器、搜索语法等。大多数场景不需要用到。
         </div>
@@ -140,22 +141,22 @@ function BucketCard({
       {!empty && bucket.key !== 'photos' && <PeekList files={peek} />}
 
       <div className="bucket-card__actions">
-        <button
-          className="btn btn--primary"
+        <Button
+          variant="solid"
           onClick={onRecover}
           disabled={empty}
           title={empty ? '本桶为空' : `选中本桶全部 ${count} 个文件，进入恢复`}
         >
           <IconDownload size={14} /> 恢复此类全部 {empty ? '' : `(${count.toLocaleString()})`}
-        </button>
-        <button
-          className="btn btn--ghost"
+        </Button>
+        <Button
+          variant="ghost"
           onClick={onDrillIn}
           disabled={empty}
           title="查看本桶的文件列表，可逐个预览 / 选中"
         >
           <IconEye size={14} /> 查看列表
-        </button>
+        </Button>
       </div>
     </div>
   )

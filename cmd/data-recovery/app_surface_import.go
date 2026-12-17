@@ -92,7 +92,15 @@ func (a *App) OpenSurfaceReport(id string, pdf bool) error {
 	if pdf {
 		path = t.PDF
 	}
+	illustrated := t.ScreenshotCount > 0
+	expected := t.illustratedDigests[path]
 	a.mu.Unlock()
+	if illustrated {
+		actual, err := illustratedDigest(path)
+		if err != nil || expected == "" || actual != expected {
+			return errors.New("带图报告与生成时不一致，无法打开")
+		}
+	}
 	if verify {
 		check, err := a.VerifySurfaceImport(id)
 		if err != nil {

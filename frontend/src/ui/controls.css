@@ -1,0 +1,35 @@
+/* 将桌面端的明暗配色与控件密度映射到 Minerva 的公开变量。 */
+:root {
+  --primary-color: var(--accent);
+  --primary-color-hover: var(--accent-hover);
+  --primary-color-active: var(--accent-active);
+  --danger-color: var(--danger);
+  --success-color: var(--success);
+  --warning-color: var(--warning);
+  --info-color: var(--info);
+  --foreground-color: var(--text);
+  --background-color: var(--bg-surface);
+  --text-inverse-color: var(--text-inverse);
+  --text-muted-color: var(--text-muted);
+  --border-color: var(--border);
+  --border-strong-color: var(--border-strong);
+  --input-background: var(--bg-base);
+  --input-border-color: var(--border-strong);
+  --font-family-sans: var(--font-sans);
+  --control-height-sm: 28px;
+  --control-height-md: 36px;
+  --control-height-lg: 44px;
+  --font-size-sm: var(--text-sm);
+  --font-size-md: var(--text-base);
+  --font-size-lg: var(--text-md);
+  --button-gap: 6px;
+}
+[data-minerva=button][data-part=label] {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--button-gap);
+}
+[data-minerva=alert][data-part=root] {
+  overflow-wrap: anywhere;
+  user-select: text;
+}

@@ -210,6 +210,17 @@ func TestStorageIdentity(t *testing.T) {
 	if model, sn := storageIdentity(d); model != "Model A" || sn != "SN0007" {
 		t.Fatal(model, sn)
 	}
+	d[28] = 7
+	if withStorageIdentity(nil, d) != nil {
+		t.Fatal("USB enclosure used as disk identity")
+	}
+	d[28] = 11
+	if h := withStorageIdentity(nil, d); h == nil || h.Serial != "SN0007" || h.Available {
+		t.Fatal("descriptor must not imply SMART availability")
+	}
+	if h := withStorageIdentity(&SmartHealth{Source: "identity-conflict"}, d); h.Serial != "" {
+		t.Fatal("identity conflict suppressed")
+	}
 	if model, sn := storageIdentity(d[:41]); model != "" || sn != "" {
 		t.Fatal("truncated descriptor accepted")
 	}

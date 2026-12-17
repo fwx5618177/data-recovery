@@ -13,3 +13,9 @@ func resolveRealDesktopPath() string {
 	}
 	return dir
 }
+
+// DocumentsDir follows folder redirection, including OneDrive.
+func DocumentsDir() string {
+	dir, _ := windows.KnownFolderPath(windows.FOLDERID_Documents, 0)
+	return dir
+}

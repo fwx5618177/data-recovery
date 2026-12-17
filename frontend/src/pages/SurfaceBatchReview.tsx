@@ -1,3 +1,4 @@
+import { Checkbox } from '../ui'
 import React from 'react'
 import type { SurfaceTarget } from '../surface'
 import type { Locale } from '../catalog'
@@ -37,19 +38,17 @@ export function SurfaceBatchReview({ locale, sources, confirmed, onConfirm }: Pr
                 <td className="sf-review-path">{source}</td>
                 <td>{serial || (en ? 'Image' : '镜像')}</td>
                 <td>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={!!confirmed[i]}
-                      aria-label={(en ? 'Verified ' : '已核对 ') + source}
-                      onChange={(e) => {
-                        const next = [...confirmed]
-                        next[i] = e.target.checked
-                        onConfirm(next)
-                      }}
-                    />
+                  <Checkbox
+                    checked={!!confirmed[i]}
+                    aria-label={(en ? 'Verified ' : '已核对 ') + source}
+                    onChange={(checked) => {
+                      const next = [...confirmed]
+                      next[i] = checked
+                      onConfirm(next)
+                    }}
+                  >
                     {en ? 'Verified' : '已核对'}
-                  </label>
+                  </Checkbox>
                 </td>
               </tr>
             ))}

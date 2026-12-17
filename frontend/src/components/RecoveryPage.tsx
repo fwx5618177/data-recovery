@@ -1,3 +1,4 @@
+import { Button } from '../ui'
 import { imageLabel } from '../photo'
 import type { RecoveryTask, FileRecoveryRecord, RecoveryProgress } from '../types/wails'
 import { useMemo, useState } from 'react'
@@ -124,9 +125,9 @@ export default function RecoveryPage({
               </div>
               {!finalizing && (
                 <div className="btn-group">
-                  <button className="btn btn--danger" onClick={onStopRecovery} disabled={stopping}>
+                  <Button color="danger" onClick={onStopRecovery} disabled={stopping}>
                     <IconStop size={14} /> {stopping ? '停止中…' : '停止'}
-                  </button>
+                  </Button>
                 </div>
               )}
             </div>
@@ -281,35 +282,31 @@ export default function RecoveryPage({
               </div>
             </div>
             <div className="banner__actions">
-              <button className="btn btn--sm" onClick={onRetryFailed}>
+              <Button size="small" onClick={onRetryFailed}>
                 <IconRefresh size={14} /> 只重试失败
-              </button>
+              </Button>
             </div>
           </div>
         )}
 
         <div className="flex items-center gap-3" style={{ flexWrap: 'wrap' }}>
-          <button
-            className="btn"
-            onClick={() => outputDir && onOpenFolder?.(outputDir)}
-            disabled={!outputDir}
-          >
+          <Button onClick={() => outputDir && onOpenFolder?.(outputDir)} disabled={!outputDir}>
             <IconFolderOpen size={14} /> 打开输出目录
-          </button>
+          </Button>
           {evidenceDir && (
-            <button className="btn" onClick={() => onOpenFolder(evidenceDir)} title={evidenceDir}>
+            <Button onClick={() => onOpenFolder(evidenceDir)} title={evidenceDir}>
               <IconFolderOpen size={14} /> 打开取证目录
-            </button>
+            </Button>
           )}
-          <button className="btn" onClick={onExportReport} disabled={!records?.length}>
+          <Button onClick={onExportReport} disabled={!records?.length}>
             <IconDownload size={14} /> 导出恢复报告 (CSV)
-          </button>
-          <button className="btn" onClick={onBackToWorkbench}>
+          </Button>
+          <Button onClick={onBackToWorkbench}>
             <IconArrowLeft size={14} /> 回到工作台继续挑文件
-          </button>
-          <button className="btn btn--ghost" onClick={onNewScan}>
+          </Button>
+          <Button variant="ghost" onClick={onNewScan}>
             换一块盘
-          </button>
+          </Button>
         </div>
 
         {records && records.length > 0 && (

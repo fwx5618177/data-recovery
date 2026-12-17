@@ -4,6 +4,30 @@
 
 `surface` 检测所选来源能否读通。`scan` 搜索可恢复的文件。文件恢复、克隆、BitLocker 和 USN 详见 [CLI-RECOVERY.md](../recovery/CLI-RECOVERY.md)，取证校验见 [RECOVERY-EVIDENCE.md](../recovery/RECOVERY-EVIDENCE.md)。
 
+## 在桌面上检测和查看历史记录
+
+- 选择物理磁盘会检查整块盘，选择盘符只检查该分区。选择镜像会读之前克隆的文件，无法据此评定原盘健康。硬盘反复掉线、有异响或资料待抢救时，先停止检测。
+- 勾选 **批量检测** 后，直接勾选 2–64 个来源。按需添加镜像。程序只对已选设备查询序列号。序列号无法核对、重复或提示严重风险时，先处理对应行的问题。批次默认逐盘运行，可调整并发数。不要同时选择物理盘和它的分区。
+- 默认保存到桌面，找不到桌面时优先使用个人文档。可切换到个人文档、安装目录或其他目录，程序会记住选择。保存位置要可写，并与所有被测实体盘分离。每次任务新建子目录。
+- **查看历史报告** 按保存时间列出指定目录的读测结果、导入报告和带图副本。用 **查找旧目录** 切换到其他保存位置，或直接打开旧的 `result.json`。记录按目录读取，移动文件后请重新选目录。核验外部归档需有导入时留存的摘要。
+- 单盘中断时，选 **载入断点**，打开编号目录中的 `progress.json`，重新选择原盘和保存位置。整批中断时，选 **载入原批次**，选择含 `plan.json` 的目录并逐项核对。
+
+### 让报告包含第三方截图
+
+单盘检测勾选 **附上 HD Tune / Victoria 截图**，点击开始后选择同一块盘的 1–8 张静态 PNG 或 JPEG，取消选择则不启动。截图总计最多 32 Mi 像素，单张不超过 16 MiB 和 16 Mi 像素。完成后打开 `report-with-screenshots.html` 或同名 PDF。内置扫盘不启动第三方工具。已有检测结果可用 **添加截图并另存**，批量结果按盘分别添加，避免错配。图片经解码后重新编码，报告附原件 SHA-256，原始图片请自行保留。附图由用户指定，不参与定级。原生核验检查原版报告和日志，带图副本不在原生核验范围内。
+
+在 **查看历史报告** 中点 **查看详情**，再选 **导出 HTML** 或 **导出 PDF**。请将 `result.json` 和 `report-with-screenshots.html` 保留在同一目录。导出会读取带图 HTML 内的图片，重新解码并核对生成内容。若结果、图片或模板不匹配，导出会提示重新选图。只保留 `result.json` 时无法找回附图。也可用 **选图另存** 指定其他截图，原报告不变。
+
+已有第三方截图或日志可用 **导入 HD Tune / Victoria** 单独出报告。要采集正在运行的 Windows 软件，请用 [连续截图并生成报告](DISK-CAPTURE.md)，先确认窗口和设备。
+
+CLI 也支持离线查找记录和补图。使用绝对路径，`--dir` 指定已存在的父目录。补图命令返回新建的子目录，不重新读盘。
+
+```sh
+data-recovery-cli local surface-locations
+data-recovery-cli local surface-history --dir /reports
+data-recovery-cli local surface-illustrated --source /reports/batch/001/result.json --screenshots '["/exports/hd.png"]' --dir /reports --pdf
+```
+
 ## 给 AI 的一句话
 
 > 使用 $disk-surface，只检测我指定的两份镜像 a.img 和 b.img。保存每块读测数据、异常、SMART 可用性和分级依据，为每份镜像和整批生成 PDF。检查报告是否齐全，导出失败时用已保存的 JSON 离线重建，最后按来源汇总。

@@ -77,3 +77,24 @@ func windowsNVMeResult(b []byte, returned uint32, property bool) *SmartHealth {
 	}
 	return h
 }
+
+// A direct-attached disk can expose its identity even if SMART is blocked.
+// A bridge, RAID controller or removable reader may identify the enclosure.
+func withStorageIdentity(h *SmartHealth, desc []byte) *SmartHealth {
+	model, bus, removable := physicalDriveMetadata(desc)
+	_, serial := storageIdentity(desc)
+	if removable || (bus != "SATA" && bus != "NVMe" && bus != "SAS") || !ValidSerial(serial) {
+		return h
+	}
+	if h == nil {
+		h = &SmartHealth{Source: "storage-descriptor", Notes: "已读取设备序列号，未获取 SMART 健康数据。"}
+	}
+	if h.Source == "identity-conflict" || ValidSerial(h.Serial) {
+		return h
+	}
+	h.Serial = serial
+	if h.Model == "" {
+		h.Model = model
+	}
+	return h
+}

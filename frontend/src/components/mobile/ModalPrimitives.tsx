@@ -1,5 +1,5 @@
+import { Input, CloseButton } from '../../ui'
 import React, { useEffect, useRef } from 'react'
-import { IconX } from '../../icons'
 
 export function getErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
@@ -59,22 +59,7 @@ export function GenericModal({
       <div className="preview-modal__inner" ref={ref} style={{ maxWidth: `min(${width}px, 92vw)` }}>
         <div className="preview-modal__header">
           <div className="preview-modal__title">{title}</div>
-          <button
-            className="btn btn--sm btn--ghost"
-            onClick={onClose}
-            title="关闭 (Esc)"
-            aria-label="关闭对话框"
-            style={{
-              minWidth: 32,
-              minHeight: 32,
-              padding: 0,
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <IconX size={14} />
-          </button>
+          <CloseButton onClick={onClose} title="关闭 (Esc)" aria-label="关闭对话框" />
         </div>
         <div
           className="preview-modal__body"
@@ -128,30 +113,13 @@ export function TextInput({
   disabled,
 }: TextInputProps) {
   return (
-    <input
+    <Input
       type={type}
       value={value}
       onChange={(e) => onChange(e.target.value)}
       placeholder={placeholder}
       disabled={disabled}
-      style={{
-        width: '100%',
-        padding: '6px 10px',
-        border: '1px solid var(--border)',
-        borderRadius: 6,
-        background: disabled ? 'var(--bg-inset)' : 'var(--bg-surface)',
-        color: 'var(--text)',
-        fontSize: 13,
-        boxSizing: 'border-box',
-      }}
+      style={{ width: '100%', minWidth: 0 }}
     />
   )
 }
-
-// =============================================================================
-// 1. CloudBackupsModal —— 云盘扫描结果可点击
-// =============================================================================
-//
-// 旧路径：alert 一段长文本，用户要复制粘贴路径才能扫
-// 新路径：list view，每条 hit 旁边一个 "🔍 扫描" 按钮直接调
-//         StartIOSBackupScan / 触发 Android backup scan

@@ -1,11 +1,10 @@
+import { SourceActions, RefreshDrives } from '../components/DiskActions'
+import { Checkbox, Button } from '../ui'
 import React, { useEffect, useMemo, useState } from 'react'
 import {
   Layers,
-  Link2,
   ArrowLeft,
-  RefreshCw,
   Settings,
-  Disc,
   AlertTriangle,
   Lock,
   Info,
@@ -224,24 +223,10 @@ export function ToolPage({
           </p>
         </div>
 
-        <button
-          onClick={onBackToCategory}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 5,
-            fontSize: 11,
-            fontWeight: 500,
-            padding: '5px 12px',
-            borderRadius: 6,
-            background: tk.buttonGhostBg,
-            color: tk.accent,
-            border: `1px solid ${tk.accentBorder}`,
-          }}
-        >
+        <Button size="small" onClick={onBackToCategory}>
           <ArrowLeft size={12} />
           <span>{isEn ? 'Back to Tools' : '返回工具列表'}</span>
-        </button>
+        </Button>
       </div>
 
       {/* Toolbar */}
@@ -341,75 +326,18 @@ export function ToolPage({
                 ))}
               </div>
 
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 5,
-                  fontSize: 10,
-                  color: tk.textSecondary,
-                  cursor: 'pointer',
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={includeDeleted}
-                  onChange={(e) => setIncludeDeleted(e.target.checked)}
-                />
+              <Checkbox checked={includeDeleted} onChange={(value) => setIncludeDeleted(value)}>
                 <span>{isEn ? 'Deleted Partitions' : '搜寻丢失分区'}</span>
-              </label>
+              </Checkbox>
             </div>
           )}
         </div>
 
         {/* Right toolbar actions */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <button
-            onClick={onOpenImageFile}
-            style={{
-              color: tk.textSecondary,
-              fontSize: 11,
-              display: 'flex',
-              alignItems: 'center',
-              gap: 4,
-            }}
-          >
-            <Disc size={11} />
-            <span>{isEn ? 'Open Image' : '扫描镜像 (.img)'}</span>
-          </button>
+          <SourceActions en={isEn} openImage={onOpenImageFile} openMulti={onOpenMultiDisk} />
 
-          <button
-            onClick={onOpenMultiDisk}
-            style={{
-              color: tk.accent,
-              fontSize: 11,
-              display: 'flex',
-              alignItems: 'center',
-              gap: 4,
-              fontWeight: 500,
-            }}
-          >
-            <Link2 size={11} />
-            <span>{isEn ? 'Multi-Disk Scan' : '同时扫描多个硬盘'}</span>
-          </button>
-
-          <button
-            onClick={onRefreshDrives}
-            disabled={isLoadingDrives}
-            style={{
-              color: tk.textSecondary,
-              fontSize: 11,
-              display: 'flex',
-              alignItems: 'center',
-              gap: 4,
-            }}
-          >
-            <RefreshCw
-              size={11}
-              style={{ animation: isLoadingDrives ? 'drm-spin 1s linear infinite' : 'none' }}
-            />
-            <span>{isEn ? 'Refresh' : '刷新'}</span>
-          </button>
+          <RefreshDrives en={isEn} loading={isLoadingDrives} refresh={onRefreshDrives} />
         </div>
       </div>
 
@@ -425,8 +353,9 @@ export function ToolPage({
               <div className="banner__text">{getElevationHint(platform, locale)}</div>
             </div>
             <div className="banner__actions">
-              <button
-                className="btn btn--primary btn--sm"
+              <Button
+                variant="solid"
+                size="small"
                 onClick={onRequestElevation}
                 disabled={isRequestingElevation}
               >
@@ -440,12 +369,12 @@ export function ToolPage({
                       ? 'Authorize & Relaunch'
                       : '打开权限授权'}
                 </span>
-              </button>
+              </Button>
               {platform === 'darwin' && (
-                <button className="btn btn--sm" onClick={onOpenPermissionSettings}>
+                <Button size="small" onClick={onOpenPermissionSettings}>
                   <Settings size={12} />
                   <span>{isEn ? 'Full Disk Access' : '完全磁盘访问设置'}</span>
-                </button>
+                </Button>
               )}
             </div>
           </div>
@@ -571,17 +500,15 @@ export function ToolPage({
                     </div>
                   </div>
                   {v.kind === 'bitlocker' ? (
-                    <button
-                      className="btn btn--sm btn--primary"
-                      onClick={() => setUnlockingVolume(v)}
-                    >
+                    <Button variant="solid" size="small" onClick={() => setUnlockingVolume(v)}>
                       <Lock size={12} /> 解锁并扫描
-                    </button>
+                    </Button>
                   ) : (
                     v.encrypted &&
                     onOpenEncryptedVolumeModal && (
-                      <button
-                        className="btn btn--sm btn--primary"
+                      <Button
+                        variant="solid"
+                        size="small"
                         onClick={() => {
                           const rawKind = String(v.kind || '').toLowerCase()
                           const modalKind = rawKind.includes('luks')
@@ -597,7 +524,7 @@ export function ToolPage({
                         }}
                       >
                         <Lock size={12} /> 解锁并扫描
-                      </button>
+                      </Button>
                     )
                   )}
                 </div>
@@ -655,13 +582,14 @@ export function ToolPage({
                       {s.originalVolume ? ` · 来源 ${s.originalVolume}` : ''}
                     </div>
                   </div>
-                  <button
-                    className="btn btn--sm btn--primary"
+                  <Button
+                    variant="solid"
+                    size="small"
                     disabled={!isAdmin}
                     onClick={() => onScanShadow(s)}
                   >
                     扫描此快照
-                  </button>
+                  </Button>
                 </div>
               ))}
             </div>
@@ -710,27 +638,13 @@ export function ToolPage({
             )}
           </div>
 
-          <button
+          <Button
+            variant="solid"
             onClick={handlePrimaryAction}
             disabled={!isAdmin && (diskMode === 'scan' || diskMode === 'bitlocker')}
-            style={{
-              padding: '7px 22px',
-              borderRadius: 7,
-              fontSize: 12,
-              fontWeight: 700,
-              background: tk.buttonPrimaryBg,
-              color: tk.buttonPrimaryText,
-              boxShadow: tk.accentGlow,
-              opacity: !isAdmin && (diskMode === 'scan' || diskMode === 'bitlocker') ? 0.5 : 1,
-              cursor:
-                !isAdmin && (diskMode === 'scan' || diskMode === 'bitlocker')
-                  ? 'not-allowed'
-                  : 'pointer',
-              flexShrink: 0,
-            }}
           >
             {primaryActionLabel}
-          </button>
+          </Button>
         </div>
       )}
 

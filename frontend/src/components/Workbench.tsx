@@ -1,3 +1,4 @@
+import { Checkbox, Button } from '../ui'
 import type { FilePreview } from '../photo'
 import type { ScanProgress } from '../types/wails'
 import React, { useEffect, useMemo, useState } from 'react'
@@ -297,13 +298,13 @@ export default function Workbench({
             </div>
             <div className="btn-group">
               {scanActive ? (
-                <button className="btn btn--danger btn--sm" onClick={onStopScan}>
+                <Button color="danger" size="small" onClick={onStopScan}>
                   <IconStop size={14} /> {t('scan.stop')}
-                </button>
+                </Button>
               ) : (
-                <button className="btn btn--ghost btn--sm" onClick={onBackToWelcome}>
+                <Button variant="ghost" size="small" onClick={onBackToWelcome}>
                   <IconRefresh size={14} /> {t('scan.changeDrive')}
-                </button>
+                </Button>
               )}
             </div>
           </div>
@@ -450,12 +451,9 @@ export default function Workbench({
                     <span className="mono">.exe / .dll / .ico / .sys</span> 以及
                     <span className="mono"> Windows/ / Program Files</span> 子目录下的内容）
                   </span>
-                  <button
-                    className="btn btn--sm btn--ghost"
-                    onClick={() => setHideSystemFiles(false)}
-                  >
+                  <Button variant="ghost" size="small" onClick={() => setHideSystemFiles(false)}>
                     显示全部
-                  </button>
+                  </Button>
                 </>
               ) : (
                 <>
@@ -464,9 +462,9 @@ export default function Workbench({
                     当前显示全部文件，其中 <b>{systemFileCount.toLocaleString()}</b> 个是系统文件。
                     被重置的 Windows 盘 MFT 里积累了大量旧系统残留，通常不是你想要的个人数据。
                   </span>
-                  <button className="btn btn--sm" onClick={() => setHideSystemFiles(true)}>
+                  <Button size="small" onClick={() => setHideSystemFiles(true)}>
                     只看我的文件
-                  </button>
+                  </Button>
                 </>
               )}
             </div>
@@ -505,21 +503,15 @@ export default function Workbench({
                 if (count === 0 && !categories.has(key)) return null
                 const active = categories.has(key)
                 return (
-                  <label
+                  <Checkbox
                     key={key}
                     className="filter-row"
-                    style={active ? { background: 'var(--accent-soft)' } : undefined}
+                    checked={active}
+                    onChange={() => toggleCategory(key)}
                   >
-                    <span className="checkbox">
-                      <input
-                        type="checkbox"
-                        checked={active}
-                        onChange={() => toggleCategory(key)}
-                      />
-                      <span>{meta.label}</span>
-                    </span>
+                    <span>{meta.label}</span>
                     <span className="filter-row__count">{count.toLocaleString()}</span>
-                  </label>
+                  </Checkbox>
                 )
               })}
             </div>
@@ -532,17 +524,15 @@ export default function Workbench({
                 const meta = getSourceMeta(key)
                 const active = sources.has(key)
                 return (
-                  <label
+                  <Checkbox
                     key={key}
                     className="filter-row"
-                    style={active ? { background: 'var(--accent-soft)' } : undefined}
+                    checked={active}
+                    onChange={() => toggleSource(key)}
                   >
-                    <span className="checkbox">
-                      <input type="checkbox" checked={active} onChange={() => toggleSource(key)} />
-                      <span>{meta.label}</span>
-                    </span>
+                    <span>{meta.label}</span>
                     <span className="filter-row__count">{count.toLocaleString()}</span>
-                  </label>
+                  </Checkbox>
                 )
               })}
             </div>
@@ -559,7 +549,7 @@ export default function Workbench({
                   className="filter-row"
                   style={validity === opt.v ? { background: 'var(--accent-soft)' } : undefined}
                 >
-                  <span className="checkbox">
+                  <span className="filter-radio">
                     <input
                       type="radio"
                       name="validity"
@@ -574,22 +564,18 @@ export default function Workbench({
 
             <div className="filter-group">
               <div className="filter-group__title">系统文件</div>
-              <label
-                className="filter-row"
-                title=".exe / .dll / .ico / .sys 以及 /Windows、/Program Files 子树下的文件"
-              >
-                <span className="checkbox">
-                  <input
-                    type="checkbox"
-                    checked={hideSystemFiles}
-                    onChange={() => setHideSystemFiles((v) => !v)}
-                  />
+              <div title=".exe / .dll / .ico / .sys 以及 /Windows、/Program Files 子树下的文件">
+                <Checkbox
+                  className="filter-row"
+                  checked={hideSystemFiles}
+                  onChange={setHideSystemFiles}
+                >
                   <span>隐藏系统文件</span>
-                </span>
-                {systemFileCount > 0 && (
-                  <span className="filter-row__count">{systemFileCount.toLocaleString()}</span>
-                )}
-              </label>
+                  {systemFileCount > 0 && (
+                    <span className="filter-row__count">{systemFileCount.toLocaleString()}</span>
+                  )}
+                </Checkbox>
+              </div>
               <div
                 className="muted"
                 style={{ fontSize: 11, padding: '0 8px 4px', lineHeight: 1.5 }}
@@ -601,22 +587,23 @@ export default function Workbench({
 
             <div className="filter-group">
               <div className="filter-group__title">批量选择</div>
-              <button className="btn btn--sm" onClick={selectAllValidVisible}>
+              <Button size="small" onClick={selectAllValidVisible}>
                 选中当前筛选中的有效文件
-              </button>
-              <button
-                className="btn btn--sm btn--ghost"
+              </Button>
+              <Button
+                variant="ghost"
+                size="small"
                 onClick={clearSelection}
                 disabled={selectedIds.size === 0}
               >
                 清空选择
-              </button>
+              </Button>
             </div>
 
             <div className="filter-group">
-              <button className="btn btn--sm btn--ghost" onClick={handleBackToBuckets}>
+              <Button variant="ghost" size="small" onClick={handleBackToBuckets}>
                 ← 返回分类视图
-              </button>
+              </Button>
             </div>
           </div>
         </aside>
@@ -648,13 +635,14 @@ export default function Workbench({
                 {((bucketed as Record<string, any[]>)[bucketFilter] || []).length.toLocaleString()}{' '}
                 个文件
               </span>
-              <button
-                className="btn btn--sm btn--ghost"
+              <Button
+                variant="ghost"
+                size="small"
                 onClick={handleBackToBuckets}
                 style={{ marginLeft: 'auto' }}
               >
                 ← 返回分类视图
-              </button>
+              </Button>
             </div>
           )}
           <FileTable
@@ -667,22 +655,23 @@ export default function Workbench({
             onRequestPreview={onRequestPreview}
             headerRight={
               <div className="btn-group">
-                <button
-                  className="btn btn--sm"
+                <Button
+                  size="small"
                   data-shortcut="select-all-visible"
                   onClick={selectAllValidVisible}
                   disabled={filtered.length === 0}
                   title="Ctrl/Cmd+A"
                 >
                   全选有效
-                </button>
-                <button
-                  className="btn btn--sm btn--ghost"
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="small"
                   onClick={clearSelection}
                   disabled={selectedIds.size === 0}
                 >
                   清空
-                </button>
+                </Button>
               </div>
             }
           />
@@ -697,10 +686,10 @@ export default function Workbench({
         </div>
 
         <div className="output-picker">
-          <button className="btn" onClick={onSelectOutputDir}>
+          <Button onClick={onSelectOutputDir}>
             <IconFolderOpen size={14} />
             {outputDir ? '更换输出目录' : '选择输出目录'}
-          </button>
+          </Button>
           <div
             className={
               outputDir
@@ -715,8 +704,9 @@ export default function Workbench({
           </div>
         </div>
 
-        <button
-          className="btn btn--primary btn--lg"
+        <Button
+          variant="solid"
+          size="large"
           onClick={() =>
             onStartRecovery?.(Array.from(selectedIds), {
               allowSameDisk: isSameDiskBlock && allowSameDisk,
@@ -727,7 +717,7 @@ export default function Workbench({
         >
           <IconDownload size={16} />
           开始恢复 {selectedIds.size > 0 ? `(${selectedIds.size})` : ''}
-        </button>
+        </Button>
 
         {outputValidation && !isSameDiskBlock && (
           <div className="banner banner--danger" style={{ flexBasis: '100%' }}>
@@ -761,26 +751,24 @@ export default function Workbench({
                 <br />
                 如确实没有另一块盘可用，可以勾选下方选项继续——但本工具将对此结果不做数据完整性保证。
               </div>
-              <label className="checkbox" style={{ marginTop: 8 }}>
-                <input
-                  type="checkbox"
-                  checked={allowSameDisk}
-                  onChange={(e) => setAllowSameDisk(e.target.checked)}
-                />
+              <Checkbox
+                style={{ marginTop: 8 }}
+                checked={allowSameDisk}
+                onChange={(value) => setAllowSameDisk(value)}
+              >
                 <span>我已了解风险，仍希望恢复到此目录</span>
-              </label>
+              </Checkbox>
             </div>
           </div>
         )}
         {outputDir && (
-          <label className="checkbox" style={{ flexBasis: '100%', marginTop: 4, fontSize: 12 }}>
-            <input
-              type="checkbox"
-              checked={archiveByExifDate}
-              onChange={(e) => setArchiveByExifDate(e.target.checked)}
-            />
+          <Checkbox
+            style={{ flexBasis: '100%', marginTop: 4, fontSize: 12 }}
+            checked={archiveByExifDate}
+            onChange={(value) => setArchiveByExifDate(value)}
+          >
             <span>📸 图片按 EXIF 拍摄日期（YYYY/MM）分子目录归档</span>
-          </label>
+          </Checkbox>
         )}
         {!outputValidation && outputDir && sufficiency === 'short' && (
           <div className="banner banner--danger" style={{ flexBasis: '100%' }}>

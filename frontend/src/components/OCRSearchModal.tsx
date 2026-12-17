@@ -1,3 +1,4 @@
+import { Checkbox, Button, CloseButton } from '../ui'
 /**
  * <OCRSearchModal> —— OCR 搜图 Modal（v2.8.4）。
  *
@@ -215,14 +216,7 @@ export default function OCRSearchModal({ wailsApp, outputDir, onClose }: Props) 
               )}
             </div>
           </div>
-          <button
-            className="btn btn--ghost btn--sm"
-            onClick={tryClose}
-            aria-label="关闭"
-            title="关闭"
-          >
-            <IconX size={14} />
-          </button>
+          <CloseButton onClick={tryClose} aria-label="关闭" title="关闭" />
         </div>
 
         <div className="preview-modal__body" style={{ display: 'block', padding: '18px 20px' }}>
@@ -254,9 +248,9 @@ export default function OCRSearchModal({ wailsApp, outputDir, onClose }: Props) 
                 placeholder="例：D:\\Recovery\\Pictures"
                 disabled={searching}
               />
-              <button className="btn btn--sm" onClick={pickDir} disabled={searching} title="选目录">
+              <Button size="small" onClick={pickDir} disabled={searching} title="选目录">
                 <IconFolderOpen size={14} /> 选目录
-              </button>
+              </Button>
             </div>
           </div>
 
@@ -281,22 +275,23 @@ export default function OCRSearchModal({ wailsApp, outputDir, onClose }: Props) 
               style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
             >
               <span>识别语言（可多选）</span>
-              <button
-                className="btn btn--ghost btn--sm"
+              <Button
+                variant="ghost"
+                size="small"
                 onClick={() => setShowLangManager((v) => !v)}
                 style={{ fontSize: 'var(--text-xs)' }}
                 disabled={searching}
               >
                 {showLangManager ? '收起语言包管理' : '+ 添加 / 管理语言'}
-              </button>
+              </Button>
             </label>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
               {installedLangs.map((l) => {
                 const checked = selectedLangs.includes(l.code)
                 return (
-                  <label
+                  <Checkbox
                     key={l.code}
-                    className="checkbox"
+
                     style={{
                       padding: '4px 10px',
                       border: `1px solid ${checked ? 'var(--accent-border)' : 'var(--border)'}`,
@@ -304,23 +299,21 @@ export default function OCRSearchModal({ wailsApp, outputDir, onClose }: Props) 
                       borderRadius: 'var(--radius-pill)',
                       fontSize: 'var(--text-sm)',
                     }}
+
+                    checked={checked}
+                    onChange={(value) => {
+                      if (value) setSelectedLangs((s) => [...s, l.code])
+                      else setSelectedLangs((s) => s.filter((c) => c !== l.code))
+                    }}
+                    disabled={searching}
                   >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={(e) => {
-                        if (e.target.checked) setSelectedLangs((s) => [...s, l.code])
-                        else setSelectedLangs((s) => s.filter((c) => c !== l.code))
-                      }}
-                      disabled={searching}
-                    />
                     {l.name}
                     {l.builtin && (
                       <span className="muted" style={{ fontSize: 'var(--text-xs)', marginLeft: 4 }}>
                         · 内置
                       </span>
                     )}
-                  </label>
+                  </Checkbox>
                 )
               })}
             </div>
@@ -346,14 +339,14 @@ export default function OCRSearchModal({ wailsApp, outputDir, onClose }: Props) 
                   >
                     <IconCheck size={11} /> {l.name}
                     {!l.builtin && (
-                      <button
-                        className="btn btn--ghost"
+                      <Button
+                        variant="ghost"
                         style={{ padding: 0, minHeight: 0, marginLeft: 4 }}
                         onClick={() => handleDelete(l.code)}
                         title="删除该语言包"
                       >
                         <IconX size={11} />
-                      </button>
+                      </Button>
                     )}
                   </span>
                 ))}
@@ -377,9 +370,9 @@ export default function OCRSearchModal({ wailsApp, outputDir, onClose }: Props) 
                 {downloadableLangs.map((l) => {
                   const isDownloading = !!downloading[l.code]
                   return (
-                    <button
+                    <Button
                       key={l.code}
-                      className="btn btn--sm"
+                      size="small"
                       onClick={() => handleDownload(l.code)}
                       disabled={isDownloading}
                       style={{ justifyContent: 'flex-start' }}
@@ -395,7 +388,7 @@ export default function OCRSearchModal({ wailsApp, outputDir, onClose }: Props) 
                       <span className="muted" style={{ fontSize: 'var(--text-xs)' }}>
                         {l.code}
                       </span>
-                    </button>
+                    </Button>
                   )
                 })}
               </div>
@@ -488,16 +481,17 @@ export default function OCRSearchModal({ wailsApp, outputDir, onClose }: Props) 
             内嵌 traineddata（fast 模型，eng + chi_sim 开箱）· 其它语言官方仓库按需下载
           </span>
           <div style={{ display: 'flex', gap: 8 }}>
-            <button className="btn btn--ghost btn--sm" onClick={tryClose}>
+            <Button variant="ghost" size="small" onClick={tryClose}>
               关闭
-            </button>
-            <button
-              className="btn btn--primary btn--sm"
+            </Button>
+            <Button
+              variant="solid"
+              size="small"
               onClick={startSearch}
               disabled={searching || !status?.binaryFound}
             >
               <IconSearch size={14} /> {searching ? '搜索中…' : '开始搜索'}
-            </button>
+            </Button>
           </div>
         </div>
       </div>
@@ -550,14 +544,15 @@ function WingetInstallButton({
           ? 'WinGet 已完成。若仍未检测到 Tesseract，请重启本工具后重新检测。'
           : '确认后将通过 WinGet 联网安装 tesseract-ocr.tesseract 并接受软件源和软件包协议。Windows 可能请求管理员授权。'}
       </div>
-      <button
+      <Button
         type="button"
-        className="btn btn--sm btn--primary"
+        variant="solid"
+        size="small"
         onClick={completed ? onInstalled : handleInstall}
         disabled={installing}
       >
         {installing ? '等待确认或安装完成…' : completed ? '重新检测' : '确认安装 Tesseract'}
-      </button>
+      </Button>
       {error && <div role="alert">{error}</div>}
     </div>
   )

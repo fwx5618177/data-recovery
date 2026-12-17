@@ -74,7 +74,7 @@ type storagePredictFailure struct {
 // ATA SMART，NVMe SSD 100% 失败，CrystalDiskInfo 能读但本工具说"硬件限制"。
 //
 // USB 桥接 SATA 盘多数不透传 SMART，会得到失败错误，写入 Notes 让用户知情。
-func querySmartNative(_ context.Context, devicePath string) *SmartHealth {
+func querySmartNative(_ context.Context, devicePath string) (result *SmartHealth) {
 	winPath := resolveToPhysicalDriveWindows(devicePath)
 	if winPath == "" {
 		return nil
@@ -99,6 +99,11 @@ func querySmartNative(_ context.Context, devicePath string) *SmartHealth {
 		return nil
 	}
 	defer func() { _ = windows.CloseHandle(hFile) }()
+	defer func() {
+		if result == nil || !ValidSerial(result.Serial) {
+			result = withStorageIdentity(result, readDeviceDescriptor(hFile))
+		}
+	}()
 
 	// v2.8.39: NVMe 路径
 	if isNVMeDrive(hFile) {
