@@ -28,9 +28,22 @@ type Options struct {
 	Timeout       time.Duration `json:"timeoutNs"`
 	MaxErrors     int64         `json:"maxErrors"`
 	Serial        string        `json:"expectedSerial,omitempty"`
+	DeviceID      string        `json:"expectedDeviceId,omitempty"`
+}
+
+// ExpectedFingerprint distinguishes a Windows hardware ID from a serial.
+// A disk without a serial can be read, but cannot receive a passing grade.
+func (o Options) ExpectedFingerprint() string {
+	if o.Serial == "" && o.DeviceID != "" {
+		return "win:" + o.DeviceID
+	}
+	return o.Serial
 }
 
 func (o Options) Validate() error {
+	if o.DeviceID != "" && !disk.ValidDeviceID(o.DeviceID) {
+		return errors.New("设备硬件标识无效")
+	}
 	switch o.Mode {
 	case "", "full", "quick", "deep", "random":
 	default:
@@ -176,6 +189,9 @@ func (r *Result) run(ctx context.Context, h Hooks) error {
 		return errors.New("授权镜像路径变成了设备")
 	}
 	if !r.IsDevice {
+		if r.Options.DeviceID != "" {
+			return errors.New("镜像不能指定设备硬件标识")
+		}
 		fi, err := os.Stat(r.Source)
 		if err != nil {
 			return err
@@ -209,6 +225,13 @@ func (r *Result) run(ctx context.Context, h Hooks) error {
 	d := r.reader(h)
 	if err := disk.OpenWithTimeout(d, r.Options.Timeout); err != nil {
 		return err
+	}
+	if id := r.Options.DeviceID; id != "" {
+		reader, ok := d.(interface{ MatchesDeviceID(string) bool })
+		if !ok || !reader.MatchesDeviceID(id) {
+			_ = d.Close()
+			return errors.New("无法确认打开的设备与所选硬盘一致，未执行读测。请刷新设备后重试")
+		}
 	}
 	size, err := d.Size()
 	r.Size, r.Sector = max(size, 0), d.SectorSize()

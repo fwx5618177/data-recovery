@@ -55,10 +55,9 @@ func (s *resumeState) prepareSingle(p *Request) error {
 	if err != nil {
 		return err
 	}
-	opt, prev := p.Opt, r.Options
-	opt.Serial = p.serial(0)
+	opt, prev := p.optionsAt(0), r.Options
 	opt.ResumeFrom, prev.ResumeFrom = "", ""
-	if r.Source != p.Paths[0] || opt != prev || r.IsDevice && opt.Serial != "" && r.Fingerprint != opt.Serial {
+	if r.Source != p.Paths[0] || opt != prev || r.IsDevice && opt.ExpectedFingerprint() != "" && r.Fingerprint != opt.ExpectedFingerprint() {
 		return errors.New("断点来源、序列号或检测参数与请求不一致")
 	}
 	// A single checkpoint can originate at any position in a previous batch.
@@ -210,8 +209,7 @@ func (s *resumeState) carryStep(i int, id string, p *Request, st step) (step, er
 }
 
 func classify(st step, p *Request, i int, id string, r *surface.Result) (step, error) {
-	opt, old := p.Opt, r.Options
-	opt.Serial = p.serial(i)
+	opt, old := p.optionsAt(i), r.Options
 	old.ResumeFrom = ""
 	if old != opt || r.Source != p.Paths[i] || r.ID != id || r.Pass < 1 || r.Pass > max(opt.Passes, 1) || len(r.History) != r.Pass-1 {
 		return step{}, errors.New("来源、编号、轮次或检测参数与原计划不匹配")
@@ -228,7 +226,7 @@ func classify(st step, p *Request, i int, id string, r *surface.Result) (step, e
 	if r.Status == "cancelled" && r.Size == 0 && r.Pass == 1 && r.Blocks == 0 {
 		return step{Original: st.Original, Action: "pending"}, nil
 	}
-	if r.Fingerprint == "" || r.IsDevice && r.Fingerprint != opt.Serial {
+	if r.Fingerprint == "" || r.IsDevice && r.Fingerprint != opt.ExpectedFingerprint() {
 		return step{}, errors.New("缺少可核对的来源指纹")
 	}
 	if !r.IsDevice && r.Size > 0 && r.Size != p.images[i].Size {

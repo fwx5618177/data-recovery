@@ -63,7 +63,10 @@
 .sf-modes small { display: block; margin-top: 5px; }
 .sf-fields { grid-template-columns: repeat(5,minmax(0,1fr)); margin-top: 12px; }
 .sf-fields label { font-size: 11px; color: var(--text-muted); }
-.sf-capture-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.sf-capture-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 440px; }
+.sf-capture-window { display: block; margin: 8px 0; overflow-wrap: anywhere; cursor: pointer; }
+.sf-log-options { margin-top: 12px; }
+.sf-log-options .sf-actions { margin-top: 8px; }
 .sf-capture-fields select, .sf-fields input:not([type=checkbox]) { width: 100%; margin-top: 4px; display: block; }
 .sf-submit { justify-content: space-between; color: var(--warning); padding: 2px 0 12px; }
 .surface-pane .sf-alert {

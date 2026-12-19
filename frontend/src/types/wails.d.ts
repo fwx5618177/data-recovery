@@ -344,6 +344,7 @@ export interface WailsApp {
   WishFiles(digest: string, page: number): Promise<ColdFile[]>
   ArchiveWish(plan: string, approval: string, secret: string): Promise<WishArchive>
   StopWish(): Promise<void>
+  CheckSurfaceOutput(paths: string[], output: string): Promise<void>
   AuditSurfaceBatch(
     dir: string,
     digest: string,
@@ -371,6 +372,9 @@ export interface WailsApp {
   OpenArchivedSurfaceImport(dir: string, pin: string, pdf: boolean): Promise<void>
   ExportSurfaceScreenshots(path: string, output: string, pdf: boolean): Promise<string>
   StartSurfaceTask(request: SurfaceRequest): Promise<SurfaceTask | null>
+  ListSurfaceCaptureWindows(): Promise<
+    { tool: 'HDTune' | 'Victoria'; processId: number; title: string; startedUTC: string }[]
+  >
   PreviewSurfaceCapture(
     tool: string,
     pid: number,
@@ -397,6 +401,7 @@ export interface WailsApp {
       fileVersion?: string
       processId: number
       captureCount: number
+      startedUTC: string
       intervalSeconds: number
       pdf: boolean
     }

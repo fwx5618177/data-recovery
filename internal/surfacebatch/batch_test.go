@@ -127,3 +127,41 @@ func TestRejectInvalidRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBatchDeviceIDDoesNotReplaceASerial(t *testing.T) {
+	const id1 = "123456781234123412341234567890ab"
+	const id2 = "123456781234123412341234567890cd"
+	p := batchFixture(t)
+	img := p.Paths[0]
+	p.Paths = []string{`\\.\PhysicalDrive1`, `\\.\D:`, img}
+	p.Serials = []string{"SN-1", "", ""}
+	p.DeviceIDs = []string{id1, id2, ""}
+	if err := checkDeviceIDs(p.Paths, p.DeviceIDs); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range [][]string{{id1, id1, ""}, {id1, id2, id2}, {id1}, {"D:", id2, ""}} {
+		if err := checkDeviceIDs(p.Paths, bad); err == nil {
+			t.Fatal("bad device pins", bad)
+		}
+	}
+	if a, b := p.optionsAt(0), p.optionsAt(1); a.Serial != "SN-1" || a.DeviceID != id1 || b.DeviceID != id2 || b.Serial != "" {
+		t.Fatal("pin mismatch", a, b)
+	}
+	original := batchPlan{Paths: p.Paths, DeviceIDs: p.DeviceIDs}
+	digest, _, err := planDigest(&original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original.DeviceIDs = []string{id2, id1, ""}
+	if changed, _, err := planDigest(&original); err != nil || changed == digest {
+		t.Fatal("plan digest ignored swapped devices", err)
+	}
+	r := &surface.Result{ID: "disk2", IsDevice: true, Source: p.Paths[1], Size: 4096, Options: p.optionsAt(1), Pass: 1, Status: "cancelled", Fingerprint: "win:" + id2}
+	if step, err := classify(step{}, &p, 1, r.ID, r); err != nil || step.Action != "resumed" {
+		t.Fatal(step, err)
+	}
+	r.Fingerprint = "win:" + id1
+	if _, err := classify(step{}, &p, 1, r.ID, r); err == nil {
+		t.Fatal("accepted checkpoint for a different device")
+	}
+}

@@ -63,3 +63,18 @@ func TestLaunchIsSeparateAndPinned(t *testing.T) {
 		t.Fatal("unexpected combined action")
 	}
 }
+
+func TestCaptureDiscoveryIsBounded(t *testing.T) {
+	w := `{"title":"Victoria - SSD","tool":"Victoria","processId":72,"startedUTC":"2026-12-01T00:00:00Z"}`
+	if items, err := decodeWindows([]byte("[" + w + "]")); err != nil || len(items) != 1 || items[0].ProcessID != 72 {
+		t.Fatal(items, err)
+	}
+	if items, err := decodeWindows([]byte("[]")); err != nil || len(items) != 0 {
+		t.Fatal(items, err)
+	}
+	for _, raw := range []string{"null", "[" + w + "," + w + "]", "[" + strings.ReplaceAll(w, "Victoria", "Other") + "]", "[" + strings.ReplaceAll(w, "72", "0") + "]"} {
+		if _, err := decodeWindows([]byte(raw)); err == nil {
+			t.Fatal("accepted", raw)
+		}
+	}
+}

@@ -18,8 +18,8 @@ export function SurfaceBatchReview({ locale, sources, confirmed, onConfirm }: Pr
     <>
       <p>
         {en
-          ? 'Verify each source and device serial. Completed results will be reused. Interrupted reads will continue where safe. Queued sources will start in the new folder.'
-          : '请逐项核对来源和序列号。已完成的结果直接复用，安全断点从上次进度继续，尚未开始的来源在新批次中执行。'}
+          ? 'Verify each source and device identity. Completed results will be reused. Interrupted reads will continue where safe. Queued sources will start in the new folder.'
+          : '请逐项核对来源和设备标识。已完成的结果直接复用，安全断点从上次进度继续，尚未开始的来源在新批次中执行。'}
       </p>
       <div className="sf-scroll">
         <table>
@@ -27,16 +27,16 @@ export function SurfaceBatchReview({ locale, sources, confirmed, onConfirm }: Pr
             <tr>
               <th>#</th>
               <th>{en ? 'Original source' : '原检测源'}</th>
-              <th>{en ? 'Expected serial' : '预期序列号'}</th>
+              <th>{en ? 'Serial or device ID' : '序列号或硬件标识'}</th>
               <th>{en ? 'Confirm' : '确认'}</th>
             </tr>
           </thead>
           <tbody>
-            {sources.map(({ source, serial }, i) => (
+            {sources.map(({ source, serial, deviceId }, i) => (
               <tr key={i} className={confirmed[i] ? 'sf-current' : ''}>
                 <td>{i + 1}</td>
                 <td className="sf-review-path">{source}</td>
-                <td>{serial || (en ? 'Image' : '镜像')}</td>
+                <td>{serial || deviceId || (en ? 'Image' : '镜像')}</td>
                 <td>
                   <Checkbox
                     checked={!!confirmed[i]}

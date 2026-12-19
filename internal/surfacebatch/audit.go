@@ -144,6 +144,9 @@ func (a *nativeAudit) check() error {
 			p.Opt.Validate() != nil || p.Opt.ResumeFrom != "" || p.Jobs < 1 || p.Jobs > 8 {
 			return errors.New("批次计划与任务不一致")
 		}
+		if err = p.normalizeDeviceIDs(); err != nil {
+			return err
+		}
 		p.Serials, err = effectiveSerials(p.Paths, p.Serials, p.Opt.Serial)
 		if err != nil {
 			return err

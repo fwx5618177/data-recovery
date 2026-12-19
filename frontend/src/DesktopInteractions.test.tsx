@@ -45,9 +45,12 @@ function change(input: HTMLInputElement, value: string) {
   })
 }
 
-async function render(windows = false) {
+async function render(windows = false, overrides: Partial<WailsApp> = {}) {
   const start = vi.fn(async () => false)
-  const preview = vi.fn(async () => ({ approval: 'approved', plan: { title: 'HD Tune' } }))
+  const preview = vi.fn(async (tool: string, processId: number) => ({
+    approval: 'approved',
+    plan: { title: tool, processId, startedUTC: '2026-01-01T00:00:00Z' },
+  }))
   const list = vi.fn(async () => [
     {
       source: 'Test disk',
@@ -70,8 +73,12 @@ async function render(windows = false) {
     }),
     IsSystemDrive: async () => false,
     PreviewSurfaceCapture: preview,
+    ListSurfaceCaptureWindows: async () => [
+      { tool: 'HDTune', processId: 42, startedUTC: '2026-01-01T00:00:00Z', title: 'HD Tune Pro' },
+    ],
     ListSurfaceHistory: list,
     SelectImageFile: async () => '/disk.img',
+    ...overrides,
   } as unknown as WailsApp
   await act(async () =>
     root.render(
@@ -133,8 +140,11 @@ describe('扫盘交互', () => {
   it('截图预览使用公共位置和 PDF 设置，更改位置后必须重新预览', async () => {
     const { start, preview } = await render(true)
     const panel = container.querySelector('details')!
-    panel.open = true
-    await change(panel.querySelector<HTMLInputElement>('input[type=number]')!, '42')
+    await act(async () => {
+      panel.open = true
+      panel.dispatchEvent(new Event('toggle'))
+    })
+    expect(panel.textContent).not.toContain('进程 ID')
     await click(button('个人文档'))
     await click(control('label', '同时生成 PDF'))
     await click(button('预览采集计划'))
@@ -146,6 +156,134 @@ describe('扫盘交互', () => {
     await click(button('预览采集计划'))
     await click(button('确认窗口并开始采集'))
     expect(start).toHaveBeenCalledWith({ captureApproval: 'approved' })
+  })
+
+  it('多个窗口必须明确选择，刷新后不能沿用之前的授权', async () => {
+    const { preview, start } = await render(true, {
+      ListSurfaceCaptureWindows: async () => [
+        { tool: 'HDTune', processId: 42, startedUTC: '2026-01-01T00:00:00Z', title: 'HD Tune Pro' },
+        {
+          tool: 'Victoria',
+          processId: 86,
+          startedUTC: '2026-01-01T00:00:00Z',
+          title: 'Victoria - Disk 2',
+        },
+      ],
+    })
+    const panel = container.querySelector('details')!
+    await act(async () => {
+      panel.open = true
+      panel.dispatchEvent(new Event('toggle'))
+    })
+    expect(button('预览采集计划').disabled).toBe(true)
+    await click(control('label', 'Victoria - Disk 2'))
+    await click(button('预览采集计划'))
+    expect(preview).toHaveBeenCalledWith('Victoria', 86, 3, 30, output.desktop, '', 0, false, false)
+    await click(button('刷新窗口'))
+    expect(container.textContent).not.toContain('确认窗口并开始采集')
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it('无 SMART 时说明可继续读测，不显示原始设备路径和空占位符', async () => {
+    const { start } = await render(true, {
+      QueryDiskHealth: async () => ({ available: false, healthy: false, source: 'unavailable' }),
+    })
+    const device = container.querySelector<HTMLSelectElement>('select[aria-label="设备"]')!
+    await act(async () => {
+      device.value = drives[0].path
+      device.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await click(button('预查 SMART'))
+    expect(container.textContent).toContain('仍可只读检测')
+    expect(container.textContent).not.toContain('· --')
+    await click(control('label', '缺少 SMART 时停止'))
+    expect(container.querySelector<HTMLButtonElement>('button[type=submit]')!.disabled).toBe(true)
+    await click(control('label', '缺少 SMART 时停止'))
+    await click(container.querySelector<HTMLButtonElement>('button[type=submit]')!)
+    expect(start).toHaveBeenCalledTimes(1)
+  })
+
+  it('未手动预查的多轮单盘读测在首轮前绑定设备，无标识则建议改为一轮', async () => {
+    const deviceId = '123456781234123412341234567890ab'
+    const { start } = await render(true, {
+      QueryDiskHealth: async (path) => ({
+        available: false,
+        healthy: false,
+        deviceId: path === drives[0].path ? deviceId : undefined,
+      }),
+    })
+    const device = container.querySelector<HTMLSelectElement>('select[aria-label="设备"]')!
+    const select = (i: number) =>
+      act(async () => {
+        device.value = drives[i].path
+        device.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+    await select(0)
+    await change(container.querySelector<HTMLInputElement>('input[type=number][max="5"]')!, '2')
+    await click(container.querySelector<HTMLButtonElement>('button[type=submit]')!)
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ deviceId, passes: 2 }))
+    await select(1)
+    await click(container.querySelector<HTMLButtonElement>('button[type=submit]')!)
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(container.textContent).toContain('改为 1 轮')
+  })
+
+  it('未发现检测工具时提供刷新与导入路径，禁用预览', async () => {
+    const { preview } = await render(true, { ListSurfaceCaptureWindows: async () => [] })
+    const panel = container.querySelector('details')!
+    await act(async () => {
+      panel.open = true
+      panel.dispatchEvent(new Event('toggle'))
+    })
+    expect(panel.textContent).toContain('未找到可采集窗口')
+    expect(panel.textContent).toContain('导入 HD Tune / Victoria')
+    expect(button('预览采集计划').disabled).toBe(true)
+    expect(preview).not.toHaveBeenCalled()
+  })
+
+  it('检测盘与保存位置重叠时先提醒，改选后才能启动', async () => {
+    const { start } = await render(true, {
+      CheckSurfaceOutput: async (sources, dir) => {
+        if (sources.includes(drives[0].path) && dir === output.desktop)
+          throw Error('保存目录位于被测盘')
+      },
+    })
+    const select = container.querySelector<HTMLSelectElement>('select[aria-label="设备"]')!
+    await act(async () => {
+      select.value = drives[0].path
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(container.textContent).toContain('保存目录位于被测盘')
+    const submit = container.querySelector<HTMLButtonElement>('button[type=submit]')!
+    expect(submit.disabled).toBe(true)
+    await click(button('个人文档'))
+    await click(submit)
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ output: output.documents }))
+  })
+
+  it('无序列号时按硬件标识核对分区归属并传给后端', async () => {
+    const ids = ['123456781234123412341234567890ab', '123456781234123412341234567890cd']
+    const { start } = await render(true, {
+      QueryDiskHealth: async (path) => ({
+        available: false,
+        healthy: false,
+        deviceId: path === drives[1].path ? ids[1] : ids[0],
+      }),
+    })
+    await click(control('label', '批量检测'))
+    const boxes = container.querySelectorAll<HTMLInputElement>('.sf-sources input')
+    await click(boxes[0])
+    await click(boxes[2])
+    expect(button('开始批量扫盘').disabled).toBe(true)
+    expect(container.textContent).toContain('同一块盘')
+    await click(boxes[2])
+    await click(boxes[1])
+    await click(button('开始批量扫盘'))
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targets: ids.map((deviceId, i) => ({ source: drives[i].path, serial: '', deviceId })),
+      }),
+    )
   })
 })
 

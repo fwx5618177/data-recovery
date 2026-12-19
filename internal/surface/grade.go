@@ -98,7 +98,7 @@ func (r *Result) Assess() *Assessment {
 	}
 	if r.Before != nil {
 		for _, h := range []*disk.SmartHealth{r.Latest, r.After} {
-			if h != nil && (h.Source == "identity-conflict" || h.Serial != "" && h.Serial != r.Before.Serial) {
+			if h != nil && (h.Source == "identity-conflict" || r.Options.DeviceID != "" && h.DeviceID != r.Options.DeviceID || h.Serial != "" && h.Serial != r.Before.Serial) {
 				return finish("UNKNOWN", "核查设备", "检测期间设备身份不一致")
 			}
 		}

@@ -167,6 +167,10 @@ func (r *Result) Validate() error {
 			return invalid
 		}
 	case "complete", "partial", "read_errors":
+		if r.Options.DeviceID != "" && (!r.IsDevice || !r.matchesDeviceFingerprint() ||
+			r.After == nil || r.After.DeviceID != r.Options.DeviceID || r.Latest != nil && r.Latest.DeviceID != r.Options.DeviceID) {
+			return invalid
+		}
 		if serial := r.Options.Serial; serial != "" && (r.Before == nil || r.Before.Serial != serial) {
 			return invalid
 		}

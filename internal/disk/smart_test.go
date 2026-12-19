@@ -244,3 +244,53 @@ func TestSmartctlNVMe(t *testing.T) {
 		t.Fatalf("%+v", h)
 	}
 }
+
+func TestStorageIdentityWithoutHealth(t *testing.T) {
+	// ATA drives may expose only the storage descriptor to an unprivileged caller.
+	d := make([]byte, 96)
+	d[16], d[24], d[28] = 40, 60, 3
+	copy(d[40:], "ATA sample")
+	copy(d[60:], "DISK123")
+	h := withStorageIdentity(nil, d)
+	if h == nil || h.Serial != "DISK123" || h.Available || h.Healthy {
+		t.Fatalf("missing identity or invented health: %+v", h)
+	}
+}
+
+func TestSupplementIdentityOnly(t *testing.T) {
+	h := combineSmart(&SmartHealth{Available: true, Healthy: false}, &SmartHealth{Serial: "SN-1", Model: "SSD"})
+	if h.Serial != "SN-1" || h.Model != "SSD" || !h.HasCriticalIssue() {
+		t.Fatalf("identity-only data lost or cleared a warning: %+v", h)
+	}
+	h = combineSmart(h, &SmartHealth{Serial: "SN-2"})
+	if h.Source != "identity-conflict" {
+		t.Fatal("conflicting identity accepted")
+	}
+}
+
+func TestStableStorageDeviceID(t *testing.T) {
+	b := make([]byte, 40)
+	b[0], b[4], b[8], b[12], b[16], b[20] = 40, 40, 4, 7, 1, 42
+	if id := storageDeviceID(b, 1); id != "2a000000000000000000000000000000" {
+		t.Fatalf("valid page 83 identifier missing: %q", id)
+	}
+	if storageDeviceID(b, 2) != "" || storageDeviceID(b[:39], 1) != "" {
+		t.Fatal("mismatched or truncated reply")
+	}
+	for _, flag := range []byte{1, 2, 5, 8} {
+		b[8] = flag
+		if storageDeviceID(b, 1) != "" {
+			t.Fatal("random or unknown GUID accepted")
+		}
+	}
+	b[8], b[20] = 0, 0
+	if storageDeviceID(b, 1) != "" {
+		t.Fatal("empty identifier accepted")
+	}
+	if path, ok := windowsSmartctlName(`\\.\PhysicalDrive12`); !ok || path != "/dev/pd12" {
+		t.Fatal(path)
+	}
+	if _, ok := windowsSmartctlName(`\\.\C:`); ok {
+		t.Fatal("volume treated as physical device")
+	}
+}

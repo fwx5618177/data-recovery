@@ -50,6 +50,8 @@ type Props = {
   refresh: () => Promise<void>
   surface: ReturnType<typeof useSurfaceTask>
   busy: boolean
+  requestAdmin?: () => Promise<void>
+  requestingAdmin?: boolean
 }
 
 function importStatus(task: SurfaceTask, en: boolean) {
@@ -76,7 +78,16 @@ function importStatus(task: SurfaceTask, en: boolean) {
   }
 }
 
-export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Props) {
+export function SurfacePage({
+  app,
+  locale,
+  drives,
+  refresh,
+  surface,
+  busy,
+  requestAdmin,
+  requestingAdmin,
+}: Props) {
   const en = locale === 'en'
   const { task, active } = surface
   const [req, setReq] = useState<SurfaceRequest>(() => task?.request ?? newSurfaceRequest())
@@ -109,6 +120,8 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
     null,
   )
   const [auditing, setAuditing] = useState(false)
+  const [outputIssue, setOutputIssue] = useState('')
+  const [refreshCount, setRefreshCount] = useState(0)
 
   const update = (patch: Partial<SurfaceRequest>) => setReq((current) => ({ ...current, ...patch }))
   useEffect(() => {
@@ -132,6 +145,14 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
   useEffect(() => {
     if (error || surface.error) body.current?.scrollTo(0, 0)
   }, [error, surface.error])
+  const reloadDevices = async () => {
+    await refresh()
+    setRefreshCount((n) => n + 1)
+    setHealth(null)
+    if (batch) {
+      for (const item of sources.choices) if (!item.image) sources.check(item.source)
+    }
+  }
   const setOutput = (output: string) => {
     chooseDestination(output, locations)
     update({ output })
@@ -263,7 +284,12 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
     update(
       req.resumeFrom
         ? { source: path }
-        : { source: path, serial: '', requireSmart: batch && req.requireSmart },
+        : {
+            source: path,
+            serial: '',
+            deviceId: undefined,
+            requireSmart: !isImage && req.requireSmart,
+          },
     )
   }
   const pickImage = () =>
@@ -285,15 +311,20 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
     run(async () => {
       const snapshot = await app.QueryDiskHealth(req.source)
       setHealth(snapshot)
-      if (!req.resumeFrom && !req.serial && snapshot.serial) update({ serial: snapshot.serial })
+      if (!req.resumeFrom)
+        update({
+          serial: req.serial || snapshot.serial || '',
+          deviceId: req.deviceId || snapshot.deviceId,
+        })
     })
   const start = (request: SurfaceRequest) =>
     run(async () => {
       for (const item of request.targets ?? [request]) {
-        if (drives.some((d) => d.path === item.source) && (await app.IsSystemDrive(item.source))) {
+        const drive = drives.find((d) => d.path === item.source)
+        if (drive && (await app.IsSystemDrive(item.source))) {
           if (
             !globalThis.confirm(
-              item.source +
+              formatDriveLabel(drive, locale) +
                 (en
                   ? ' is a system drive. Reading it can slow the system. Continue?'
                   : ' 是系统盘，读测可能导致系统变慢。确认继续吗？'),
@@ -301,6 +332,39 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
           )
             return
         }
+      }
+      // A later pass opens the device again. Bind its identity before the
+      // first pass so an unidentifiable disk never wastes a full read.
+      if (
+        disk &&
+        request.passes > 1 &&
+        !request.targets &&
+        !request.resumeFrom &&
+        !request.serial.trim() &&
+        !request.deviceId
+      ) {
+        const snapshot = await app.QueryDiskHealth(request.source)
+        setHealth(snapshot)
+        if (!snapshot.serial && !snapshot.deviceId && snapshot.source !== 'identity-conflict') {
+          setError(
+            en
+              ? 'Multiple passes require a stable device ID or serial number. Set passes to 1.'
+              : '多轮检测需要核对设备标识或序列号。当前无法取得，请将检测轮数改为 1 轮。',
+          )
+          return
+        }
+        const issue = batchIssue(
+          { source: request.source, health: snapshot },
+          [],
+          drives,
+          request.requireSmart,
+          en,
+        )
+        if (issue) {
+          setError(issue)
+          return
+        }
+        request = { ...request, serial: snapshot.serial || '', deviceId: snapshot.deviceId }
       }
       if (await surface.start(request)) {
         setPanel('')
@@ -340,11 +404,35 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
     })
   }, [form, pending, req.resumeFrom, batch, req.requireSmart, review, panel, sources.choices])
 
-  const smart = health && adaptSmartHealth(health, req.source)
+  // Validate only explicitly selected devices. Loading an old batch must
+  // never probe paths from a report or require offline disks to be present.
+  const devicePaths = JSON.stringify(
+    !form || review
+      ? []
+      : batch
+        ? sources.choices.filter((item) => !item.image).map((item) => item.source)
+        : disk
+          ? [disk.path]
+          : [],
+  )
+  useEffect(() => {
+    setOutputIssue('')
+    const paths = JSON.parse(devicePaths) as string[]
+    if (!paths.length || !req.output || !app.CheckSurfaceOutput) return
+    let current = true
+    void app.CheckSurfaceOutput(paths, req.output).catch((e) => {
+      if (current) setOutputIssue(String(e))
+    })
+    return () => {
+      current = false
+    }
+  }, [app, devicePaths, req.output, refreshCount])
+
+  const smart = health && adaptSmartHealth(health, disk ? formatDriveLabel(disk, locale) : '')
   const serialMismatch = !!(
     health &&
-    req.serial.trim() &&
-    health.serial?.trim() !== req.serial.trim()
+    ((req.serial.trim() && health.serial?.trim() !== req.serial.trim()) ||
+      (req.deviceId && health.deviceId !== req.deviceId))
   )
   const missingRequiredSmart = !!(health && req.requireSmart && !health.available)
   const unsafe =
@@ -359,6 +447,7 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
       : sources.choices.map(({ source, health }) => ({
           source,
           serial: health?.serial?.trim() ?? '',
+          ...(health?.deviceId ? { deviceId: health.deviceId } : {}),
         }))
   const switchBatch = (enabled: boolean) => {
     setBatch(enabled)
@@ -369,18 +458,21 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
     }
     setHealth(null)
     setImage('')
-    update({ source: '', serial: '', attachScreenshots: false })
+    update({ source: '', serial: '', deviceId: undefined, attachScreenshots: false })
   }
   const canStart =
     !panel &&
     !pending &&
     !busy &&
     !unsafe &&
+    !outputIssue &&
     !!req.output &&
     (batch ? !!selected && selected.length >= (review ? 1 : 2) && !req.source : !!(disk || image))
   const resuming = !!req.resumeFrom || !!review
   function startHint() {
     if (busy) return en ? 'Wait for the file task to finish' : '请等待文件扫描或恢复任务结束'
+    if (outputIssue)
+      return en ? 'Choose a folder on a different physical disk' : '请改选未参与检测的硬盘保存报告'
     if (!req.output) return en ? 'Choose a report folder' : '请选择报告保存位置'
     if (review && !selected) return en ? 'Confirm all sources' : '请逐项核对原批次来源'
     if (batch && !review && sources.choices.length < 2)
@@ -388,7 +480,7 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
     if (batch && !selected) return en ? 'Check the selected sources' : '请查看所选设备的核对结果'
     if (!batch && !disk && !image) return en ? 'Select a disk or image' : '请选择硬盘、分区或镜像'
     if (unsafe)
-      return en ? 'Check device health and serial number' : '请核对序列号和 SMART 健康状态'
+      return en ? 'Check device health and serial number' : '请核对设备标识和 SMART 健康状态'
     return (en ? 'Save to ' : '保存到 ') + req.output
   }
   const destination = (
@@ -567,8 +659,18 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
             </summary>
             <p>
               {en
-                ? 'Enter a previously saved digest to check for changes. Leave blank for a first consistency check.'
-                : '首次核验可留空，核对内部一致性后请另存摘要。复核时填入先前独立保存的摘要。'}
+                ? 'Check whether a saved report agrees with its results and per-block read logs. This does not rescan the disk or reassess its health.'
+                : '用来检查报告与原始读测结果、逐块日志是否一致，发现文件缺失或记录不符。核验只读取已保存的文件，无需连接原盘，也不会重新扫盘。'}
+            </p>
+            <p>
+              {en
+                ? 'Select the finished batch folder containing task.json, index.json and the numbered subfolders. Keep the original files together. A PDF, the 001 subfolder or a third-party report alone is insufficient.'
+                : '选择本软件检测结束后生成的整批目录，里面应有 task.json、index.json 和 001 等编号子目录。请保留目录结构和原文件。单独的 PDF、001 子目录或第三方截图无法用于此项核验。'}
+            </p>
+            <p>
+              {en
+                ? 'The result shows the file count, warnings and a SHA-256 digest, or explains a mismatch. Leave this field blank the first time and save the digest separately. Supply that copy later to check for changes.'
+                : '核验后会显示检查结果、文件数量、异常提示和 SHA-256 摘要。首次请留空，把生成的摘要另存一份。下次填入这份摘要，才能判断文件与上次相比是否发生变化。'}
             </p>
             <div className="sf-actions">
               <Input
@@ -583,11 +685,13 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
                   setAudit(null)
                 }}
               />
-              {task && !task.importTotal && (
-                <Button size="small" disabled={pending} onClick={() => checkBatch(true)}>
-                  {en ? 'Verify current batch' : '核验本次检测'}
-                </Button>
-              )}
+              {task &&
+                !task.importTotal &&
+                (task.state === 'completed' || task.state === 'failed') && (
+                  <Button size="small" disabled={pending} onClick={() => checkBatch(true)}>
+                    {en ? 'Verify current batch' : '核验本次检测'}
+                  </Button>
+                )}
               <Button size="small" disabled={pending} onClick={() => checkBatch(false)}>
                 {en ? 'Select batch' : '选择历史批次核验'}
               </Button>
@@ -729,7 +833,7 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
                   locale={locale}
                   requireSmart={req.requireSmart}
                   pickImage={pickImage}
-                  refresh={() => run(refresh)}
+                  refresh={() => run(reloadDevices)}
                 />
               ) : (
                 <>
@@ -754,7 +858,11 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
                         </option>
                       ))}
                     </select>
-                    <DeviceActions en={en} refresh={() => run(refresh)} pickImage={pickImage} />
+                    <DeviceActions
+                      en={en}
+                      refresh={() => run(reloadDevices)}
+                      pickImage={pickImage}
+                    />
                   </div>
                   {image && <p className="sf-path">{image}</p>}
                   {disk && (
@@ -786,13 +894,46 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
                       </div>
                       {smart && (
                         <p className={unsafe ? 'sf-alert' : ''}>
-                          {smart.model} · {smart.serial} · {smart.temperatureText} ·{' '}
-                          {smart.healthLabel} {smart.notes}
+                          <strong>
+                            {[
+                              smart.model,
+                              health?.serial,
+                              health?.temperature ? smart.temperatureText : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </strong>
+                          {' · '}
+                          {smart.available ? (
+                            <>
+                              {smart.healthLabel} {smart.notes}
+                            </>
+                          ) : health?.source === 'identity-conflict' ? (
+                            en ? (
+                              'Device identity conflict. Check the drive.'
+                            ) : (
+                              '设备标识冲突，请重新核对硬盘。'
+                            )
+                          ) : (
+                            <>
+                              {en ? 'SMART unavailable. ' : '未读到 SMART。'}
+                              {!en && health?.source !== 'unavailable' && health?.notes}
+                              {!missingRequiredSmart &&
+                                !serialMismatch &&
+                                (en
+                                  ? ' You can still run a read-only test. Read speed and errors alone cannot establish health.'
+                                  : ' 仍可只读检测，查看读取速度和坏块。仅凭读测结果无法判定硬盘健康。')}
+                            </>
+                          )}
+                          {disk.driveType === 'logical' &&
+                            (en
+                              ? ' This test covers this volume only. Select the physical disk for grading.'
+                              : ' 当前只检查该分区。要给整块硬盘定级，请选择物理磁盘。')}
                           {serialMismatch && (
                             <strong role="alert">
                               {en
                                 ? ' Cannot verify the expected serial. Check the selected source.'
-                                : ' 未能核对预期序列号，请确认检测源。'}
+                                : ' 设备标识或序列号与上次核对不符，请重新选择检测源。'}
                             </strong>
                           )}
                           {missingRequiredSmart && (
@@ -814,6 +955,23 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
                     </p>
                   )}
                 </>
+              )}
+              {requestAdmin && devicePaths !== '[]' && (
+                <div className="sf-actions">
+                  <p>
+                    {en
+                      ? 'Windows may require administrator access for raw reads. Reopening closes this window. Select your drives again after authorization.'
+                      : 'Windows 读取物理磁盘或分区可能需要管理员权限。授权后会重新打开软件，请重新选盘。'}
+                  </p>
+                  <Button
+                    size="small"
+                    type="button"
+                    disabled={busy || requestingAdmin}
+                    onClick={requestAdmin}
+                  >
+                    {en ? 'Reopen as administrator' : '以管理员身份重新打开'}
+                  </Button>
+                </div>
               )}
             </fieldset>
             <SurfaceMode req={req} en={en} disabled={resuming || pending} update={update} />
@@ -843,6 +1001,7 @@ export function SurfacePage({ app, locale, drives, refresh, surface, busy }: Pro
                   ? 'Imports use the same folder and PDF setting.'
                   : '导入 HD Tune / Victoria 时沿用此目录和 PDF 设置。'}
               </p>
+              {outputIssue && <ErrorAlert>{outputIssue}</ErrorAlert>}
             </fieldset>
             <div className="sf-actions sf-submit sf-startbar">
               <span className="sf-path" role="status">

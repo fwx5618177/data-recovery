@@ -20,6 +20,10 @@ type CapturePreview struct {
 	Plan     map[string]any `json:"plan"`
 }
 
+func (a *App) ListSurfaceCaptureWindows() ([]windowcapture.Window, error) {
+	return windowcapture.ListWindows(a.ctx)
+}
+
 // The WebView may only request a preview. It cannot pass an executable,
 // child arguments, a previously approved command or an existing output.
 func (a *App) PreviewSurfaceCapture(tool string, pid, count, interval int, output, log string, waitLogSeconds int, finalFrame, pdf bool) (*CapturePreview, error) {

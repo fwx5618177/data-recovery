@@ -64,16 +64,36 @@ export function batchIssue(
     return en ? 'Disconnected. Remove this device.' : '设备已断开，请移除'
   if (item.error) return item.error
   const h = item.health
-  if (!h) return en ? 'Reading serial…' : '正在读取序列号…'
+  if (!h) return en ? 'Checking device…' : '正在读取设备信息…'
   if (h.source === 'identity-conflict')
     return en ? 'Conflicting device identities' : '设备序列号冲突，请核对设备'
   if (adaptSmartHealth(h, item.source).healthSeverity === 'critical')
     return en ? 'SMART warning. Stop and back up first.' : 'SMART 提示高风险，请先抢救数据'
-  if (!h.serial?.trim())
+  if (h.deviceId && all.some((other) => other !== item && other.health?.deviceId === h.deviceId))
     return en
-      ? 'Serial unavailable. Try a direct connection or test individually.'
-      : '无法取得序列号，请直连硬盘后重试，或改用单盘检测'
-  if (all.some((other) => other !== item && other.health?.serial?.trim() === h.serial?.trim()))
+      ? 'Same physical disk. Select only one entry.'
+      : '属于同一块盘，请只保留整盘或一个分区'
+  if (!h.serial?.trim() && !h.deviceId) {
+    if (h.source === 'volume-unresolved')
+      return en
+        ? 'Select the physical disk instead of this volume.'
+        : '无法确认分区归属，请改选物理磁盘'
+    if (h.source === 'metadata-only' || h.source === 'device-open-failed')
+      return en
+        ? 'Check the connection and retry as administrator.'
+        : '请检查连接，以管理员身份打开后重新核对'
+    return en
+      ? 'No stable device ID. Try the physical disk or run a single read test.'
+      : '无法取得序列号或稳定的硬件标识。请改选物理磁盘，或单盘只读检测。'
+  }
+  if (
+    h.serial?.trim() &&
+    all.some(
+      (other) =>
+        other !== item &&
+        other.health?.serial?.trim().toUpperCase() === h.serial?.trim().toUpperCase(),
+    )
+  )
     return en
       ? 'Duplicate serial. Select the disk or one partition.'
       : '序列号重复，同一块盘只选一次'
@@ -123,8 +143,8 @@ export function SurfaceSources({ batch, disks, locale, requireSmart, refresh, pi
     <>
       <p>
         {en
-          ? 'Select 2–64 sources. Serial numbers are checked automatically. Select a physical disk only once, even if it has several volumes.'
-          : '勾选 2–64 个来源，软件会自动核对序列号。同一块硬盘只选一次，不要同时勾选整盘和它的分区。'}
+          ? 'Select 2–64 sources. Serial numbers or hardware IDs are checked automatically. Select a physical disk only once, even if it has several volumes.'
+          : '勾选 2–64 个来源，自动核对序列号，读不到时使用稳定的硬件标识。同一块硬盘只选一次，不要同时勾选整盘和它的分区。'}
       </p>
       <div className="sf-actions">
         <strong>
@@ -154,6 +174,11 @@ export function SurfaceSources({ batch, disks, locale, requireSmart, refresh, pi
                 {exists ? formatDriveLabel(d, locale) + ' · ' + formatDriveCapacity(d) : d.path}
               </Checkbox>
               {item?.health?.serial && <code>{item.health.serial}</code>}
+              {item?.health?.deviceId && !item.health.serial && (
+                <code title={item.health.deviceId}>
+                  {en ? 'Hardware ID' : '硬件标识'} · {item.health.deviceId.slice(0, 8)}…
+                </code>
+              )}
               {item && !item.image && (
                 <>
                   {issue ? (
@@ -168,8 +193,8 @@ export function SurfaceSources({ batch, disks, locale, requireSmart, refresh, pi
                       {item.health?.available
                         ? 'SMART ✓'
                         : en
-                          ? 'SMART unavailable'
-                          : '未获取 SMART'}
+                          ? 'No SMART · read test only'
+                          : '未读到 SMART，可只读检测'}
                     </small>
                   )}
                   {exists && (item.health || item.error) && (

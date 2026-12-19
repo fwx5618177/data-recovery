@@ -43,6 +43,7 @@ func IsDevicePath(path string) bool { return looksLikeDevicePath(path) }
 
 // SmartHealth 是用户视角的健康摘要，避免暴露原始 SMART 属性 ID（用户看不懂）。
 type SmartHealth struct {
+	DeviceID        string  `json:"deviceId,omitempty"`
 	CriticalWarning *uint8  `json:"criticalWarning,omitempty"`
 	PercentageUsed  *uint8  `json:"percentageUsed,omitempty"`
 	AvailableSpare  *uint8  `json:"availableSpare,omitempty"`
@@ -131,6 +132,7 @@ func QuerySmart(ctx context.Context, devicePath string) (*SmartHealth, error) {
 	smartLogger.Debug("QuerySmart 启动", "devicePath", devicePath)
 
 	// 1. OS 原生（platform-specific 文件实现的 querySmartNative）
+	devicePath = ResolveToPhysicalDriveWindows(devicePath)
 	nativeResult := querySmartNative(ctx, devicePath)
 	if nativeResult != nil && nativeResult.Available {
 		writeNotes(nativeResult)
@@ -140,10 +142,19 @@ func QuerySmart(ctx context.Context, devicePath string) (*SmartHealth, error) {
 	}
 
 	// 2. smartctl 退路（如果用户碰巧装了）
-	if h := querySmartViaSmartctl(ctx, devicePath); h != nil && h.Available {
+	if nativeResult != nil && (nativeResult.Source == "identity-conflict" || nativeResult.Source == "volume-unresolved") {
+		return nativeResult, nil
+	}
+	if h := querySmartViaSmartctl(ctx, devicePath); h != nil && (h.Available || ValidSerial(h.Serial)) {
 		h.Source = "smartctl"
-		writeNotes(h)
-		smartLogger.Debug("QuerySmart 成功（smartctl 回退）", "healthy", h.Healthy)
+		if nativeResult != nil {
+			h = combineSmart(h, nativeResult)
+		}
+		if h.Available {
+			writeNotes(h)
+		} else if h.Notes == "" {
+			h.Notes = "已读取设备标识，未获取 SMART 健康数据。"
+		}
 		return h, nil
 	}
 
@@ -165,6 +176,7 @@ func QuerySmart(ctx context.Context, devicePath string) (*SmartHealth, error) {
 // QueryDetailedSmart supplements the requested device only. Keep the fast
 // QuerySmart path for GUI preflight and avoid overriding a native warning.
 func QueryDetailedSmart(ctx context.Context, path string) (*SmartHealth, error) {
+	path = ResolveToPhysicalDriveWindows(path)
 	h, err := QuerySmart(ctx, path)
 	if err != nil || !h.Available || h.Source == "smartctl" || h.Source == "native-nvme" && ValidSerial(h.Serial) {
 		return h, err
@@ -173,10 +185,11 @@ func QueryDetailedSmart(ctx context.Context, path string) (*SmartHealth, error) 
 }
 
 func combineSmart(h, extra *SmartHealth) *SmartHealth {
-	if extra == nil || !extra.Available {
+	if extra == nil || h.Source == "identity-conflict" {
 		return h
 	}
-	if ValidSerial(h.Serial) && ValidSerial(extra.Serial) && h.Serial != extra.Serial {
+	if extra.Source == "identity-conflict" || h.DeviceID != "" && extra.DeviceID != "" && h.DeviceID != extra.DeviceID ||
+		ValidSerial(h.Serial) && ValidSerial(extra.Serial) && h.Serial != extra.Serial {
 		return &SmartHealth{Source: "identity-conflict", Notes: "两种查询得到不同的序列号，无法确认设备身份"}
 	}
 	if !ValidSerial(h.Serial) && ValidSerial(extra.Serial) {
@@ -187,6 +200,12 @@ func combineSmart(h, extra *SmartHealth) *SmartHealth {
 	}
 	if h.Firmware == "" {
 		h.Firmware = extra.Firmware
+	}
+	if h.DeviceID == "" {
+		h.DeviceID = extra.DeviceID
+	}
+	if !extra.Available {
+		return h
 	}
 	if extra.HasCriticalIssue() {
 		h.Healthy = false

@@ -19,6 +19,41 @@ import (
 	"data-recovery/internal/surfaceimport"
 )
 
+// Window is a selection hint only. Preview resolves and verifies the process
+// again before the single-use capture approval can be issued.
+type Window struct {
+	Tool       string `json:"tool"`
+	ProcessID  int    `json:"processId"`
+	Title      string `json:"title"`
+	StartedUTC string `json:"startedUTC"`
+}
+
+func ListWindows(ctx context.Context) ([]Window, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	raw, err := invoke(ctx, []string{"-ListWindows", "-Json", "-PreviewOnly"}, false)
+	if err != nil {
+		return nil, err
+	}
+	return decodeWindows(raw)
+}
+
+func decodeWindows(raw []byte) ([]Window, error) {
+	var result []Window
+	invalid := errors.New("无法识别检测窗口，请刷新后重试")
+	if json.Unmarshal(raw, &result) != nil || result == nil {
+		return nil, invalid
+	}
+	seen := make(map[int]bool)
+	for _, win := range result {
+		if win.Tool != "HDTune" && win.Tool != "Victoria" || win.ProcessID <= 0 || win.ProcessID > 2147483647 || seen[win.ProcessID] || strings.TrimSpace(win.Title) == "" || win.StartedUTC == "" {
+			return nil, invalid
+		}
+		seen[win.ProcessID] = true
+	}
+	return result, nil
+}
+
 type Request struct {
 	Tool         string `json:"tool"`
 	ProcessID    int    `json:"processId"`

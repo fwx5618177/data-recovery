@@ -52,6 +52,9 @@ func (r *Result) checkHealth(h *disk.SmartHealth) error {
 	if h == nil || h.Source == "identity-conflict" {
 		return errors.New("无法核对设备身份")
 	}
+	if id := r.Options.DeviceID; id != "" && h.DeviceID != id {
+		return errors.New("硬盘标识丢失或已更换，请刷新设备并重新选择")
+	}
 	r.PeakTemp = max(r.PeakTemp, h.Temperature)
 	if h.HasCriticalIssue() {
 		return errors.New("SMART 报告风险，已停止读测")
@@ -141,6 +144,16 @@ func Load(path string) (*Result, error) {
 	return r, nil
 }
 
+func (r *Result) matchesDeviceFingerprint() bool {
+	if r.Before == nil || r.Options.DeviceID != "" && r.Options.DeviceID != r.Before.DeviceID {
+		return false
+	}
+	if expected := r.Options.ExpectedFingerprint(); expected != "" {
+		return r.Fingerprint == expected && (r.Options.Serial == "" || r.Before.Serial == r.Options.Serial)
+	}
+	return disk.ValidSerial(r.Before.Serial) && r.Before.Serial == r.Fingerprint
+}
+
 func (r *Result) prepare(d disk.DiskReader) error {
 	if !r.IsDevice {
 		id, err := imageID(r, d)
@@ -151,6 +164,8 @@ func (r *Result) prepare(d disk.DiskReader) error {
 			return errors.New("轮次之间镜像发生变化")
 		}
 		r.Fingerprint = id
+	} else if r.Options.DeviceID != "" && r.Options.Serial == "" {
+		r.Fingerprint = r.Options.ExpectedFingerprint()
 	} else if r.Before != nil && disk.ValidSerial(r.Before.Serial) {
 		r.Fingerprint = r.Before.Serial
 	}
@@ -166,7 +181,7 @@ func (r *Result) prepare(d disk.DiskReader) error {
 	if old != newOpt || prev.Source != r.Source || r.Fingerprint == "" || r.Fingerprint != prev.Fingerprint ||
 		prev.Size != 0 && (prev.Size != r.Size || prev.Sector != r.Sector) ||
 		prev.Blocks > 0 && len(prev.Map) == 0 ||
-		r.IsDevice && prev.Size != 0 && (prev.Before == nil || prev.Before.Serial != r.Fingerprint) {
+		r.IsDevice && prev.Size != 0 && (!prev.matchesDeviceFingerprint()) {
 		return errors.New("断点来源、指纹或检测配置不一致")
 	}
 	// A completed intermediate round is durable even if shutdown occurs before

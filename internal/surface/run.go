@@ -126,7 +126,7 @@ func Run(ctx context.Context, id, path, dir string, opt Options, pdf bool, h Hoo
 				return r, err
 			}
 			opt.ResumeFrom = ""
-			if r.IsDevice {
+			if r.IsDevice && opt.DeviceID == "" {
 				if r.Before == nil || !disk.ValidSerial(r.Before.Serial) {
 					return r, errors.New("多轮检测需要可核对的设备序列号")
 				}

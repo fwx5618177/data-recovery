@@ -134,6 +134,32 @@ func newPlatformReader(devicePath string) DiskReader {
 	}
 }
 
+// MatchesDeviceID checks the actual opened handle before the first read.
+// A drive letter could have been reassigned since the SMART preview.
+func (r *windowsReader) MatchesDeviceID(expected string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !ValidDeviceID(expected) || r.handle == windows.InvalidHandle {
+		return false
+	}
+	if number, ok := parsePhysicalDriveNumber(r.path); ok {
+		return deviceIDFromHandle(r.handle, number) == expected
+	}
+	disks, err := diskNumbersForVolumeHandle(r.handle)
+	if err != nil || len(disks) != 1 {
+		return false
+	}
+	for number := range disks {
+		physical, err := openVolumeHandle(fmt.Sprintf(`\\.\PhysicalDrive%d`, number))
+		if err != nil {
+			return false
+		}
+		defer windows.CloseHandle(physical)
+		return deviceIDFromHandle(physical, number) == expected
+	}
+	return false
+}
+
 // Open 打开磁盘设备
 // 使用直接 I/O 模式（FILE_FLAG_NO_BUFFERING）绕过系统缓存
 func (r *windowsReader) Open() error {

@@ -59,12 +59,15 @@ func parseCapture(args []string) (windowcapture.Request, string, error) {
 }
 
 func captureCommand(args []string) (any, error) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if len(args) == 1 && args[0] == "--list-windows" {
+		return windowcapture.ListWindows(ctx)
+	}
 	r, approval, err := parseCapture(args)
 	if err != nil {
 		return nil, err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	op, err := windowcapture.Run(ctx, r, approval)
 	if err != nil {
 		return nil, err

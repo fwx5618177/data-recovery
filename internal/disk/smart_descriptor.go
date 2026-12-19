@@ -3,6 +3,7 @@ package disk
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
 	"strings"
 )
 
@@ -83,7 +84,7 @@ func windowsNVMeResult(b []byte, returned uint32, property bool) *SmartHealth {
 func withStorageIdentity(h *SmartHealth, desc []byte) *SmartHealth {
 	model, bus, removable := physicalDriveMetadata(desc)
 	_, serial := storageIdentity(desc)
-	if removable || (bus != "SATA" && bus != "NVMe" && bus != "SAS") || !ValidSerial(serial) {
+	if removable || (bus != "ATA" && bus != "SATA" && bus != "NVMe" && bus != "SAS") || !ValidSerial(serial) {
 		return h
 	}
 	if h == nil {
@@ -97,4 +98,30 @@ func withStorageIdentity(h *SmartHealth, desc []byte) *SmartHealth {
 		h.Model = model
 	}
 	return h
+}
+
+// Device IDs are opaque Windows hardware GUIDs, never drive numbers,
+// volume serials, or substitutes for a manufacturer serial in a grade.
+func ValidDeviceID(id string) bool {
+	if len(id) != 32 || strings.Trim(id, "0") == "" || strings.Trim(id, "f") == "" || strings.ToLower(id) != id {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil
+}
+
+// STORAGE_DEVICE_NUMBER_EX (ntddstor.h). Reject random IDs (missing or
+// conflicting hardware IDs), unknown flags, and replies for another disk.
+func storageDeviceID(b []byte, number uint32) string {
+	le := binary.LittleEndian
+	if len(b) < 40 || le.Uint32(b) != 40 || le.Uint32(b[4:]) != 40 ||
+		le.Uint32(b[8:])&^4 != 0 || le.Uint32(b[12:]) != 7 ||
+		number == ^uint32(0) || le.Uint32(b[16:]) != number {
+		return ""
+	}
+	id := hex.EncodeToString(b[20:36])
+	if !ValidDeviceID(id) {
+		return ""
+	}
+	return id
 }

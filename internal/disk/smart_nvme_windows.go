@@ -156,11 +156,15 @@ func buildNVMeGetLogPageBuffer(lid byte, nsid uint32) []byte {
 //   - 0x00000031 (ERROR_NOT_SUPPORTED) → 老 Windows 内核不支持该 IOCTL（< Win 10 1709）
 //   - ReturnStatus != 1 → 驱动转发但 NVMe 控制器拒绝命令
 func querySmartNVMeWindows(hFile windows.Handle) *SmartHealth {
-	q := windowsNVMeQuery()
-	var n uint32
-	if err := windows.DeviceIoControl(hFile, ioctlStorageQueryProperty, &q[0], uint32(len(q)), &q[0], uint32(len(q)), &n, nil); err == nil {
-		if h := windowsNVMeResult(q, n, true); h != nil {
-			return h
+	// Some controllers only expose the log at the adapter level.
+	for _, property := range []uint32{50, 49} {
+		q := windowsNVMeQuery()
+		binary.LittleEndian.PutUint32(q, property)
+		var n uint32
+		if err := windows.DeviceIoControl(hFile, ioctlStorageQueryProperty, &q[0], uint32(len(q)), &q[0], uint32(len(q)), &n, nil); err == nil {
+			if h := windowsNVMeResult(q, n, true); h != nil {
+				return h
+			}
 		}
 	}
 	buf := buildNVMeGetLogPageBuffer(nvmeLIDSmartHealth, nvmeNSIDBroadcast)

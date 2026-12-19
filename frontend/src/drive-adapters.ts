@@ -31,6 +31,7 @@ export function chooseScanMode(
 }
 
 export interface BackendSmartHealth {
+  deviceId?: string
   available: boolean
   healthy: boolean
   model?: string

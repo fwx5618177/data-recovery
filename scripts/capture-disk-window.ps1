@@ -3,7 +3,9 @@
 # foreground-window, clipboard or desktop-capture fallback.
 [CmdletBinding(DefaultParameterSetName='Capture')]
 param(
-    [Parameter(Mandatory)][ValidateSet('HDTune', 'Victoria')][string]$Tool,
+    [Parameter(Mandatory,ParameterSetName='List')][switch]$ListWindows,
+    [Parameter(Mandatory,ParameterSetName='Capture')][Parameter(Mandatory,ParameterSetName='Launch')]
+    [ValidateSet('HDTune', 'Victoria')][string]$Tool,
     [Parameter(Mandatory,ParameterSetName='Capture')][ValidateRange(1, 2147483647)][int]$ProcessId,
     [Parameter(Mandatory,ParameterSetName='Capture')][ValidateNotNullOrEmpty()][string]$Output,
     [Parameter(Mandatory,ParameterSetName='Launch')][switch]$LaunchOnly,
@@ -43,7 +45,9 @@ if ($PSCmdlet.ParameterSetName -eq 'Launch' -and -not $LaunchOnly) { throw 'Miss
 if ($Json) { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) }
 if (-not $IsWindows) { throw 'Window capture requires a Windows desktop and PowerShell 7.2+.' }
 if (-not [Environment]::UserInteractive) { throw 'Use an interactive desktop session.' }
-if ($Tool -eq 'HDTune') { $Tool = 'HDTune' } else { $Tool = 'Victoria' }
+if (-not $ListWindows) {
+    if ($Tool -eq 'HDTune') { $Tool = 'HDTune' } else { $Tool = 'Victoria' }
+}
 
 # Only the exact target HWND is ever passed to PrintWindow. WinVerifyTrust is
 # restricted to the local cache. Do not replace it with an online revocation check.
@@ -178,8 +182,8 @@ function Resolve-LocalEvidencePath([string]$Path, [bool]$New, [switch]$PermitOwn
     return $full
 }
 
-function Assert-TargetIdentity([string]$Name, [string]$Title, [string]$Product, [string]$Description, [bool]$Launching = $false) {
-    if ($Tool -eq 'HDTune') {
+function Assert-TargetIdentity([string]$Name, [string]$Title, [string]$Product, [string]$Description, [bool]$Launching = $false, [string]$CandidateTool = $Tool) {
+    if ($CandidateTool -eq 'HDTune') {
         $filePattern = '^HDTune(?:Pro)?\.exe$'
         $label = '^HD\s*Tune(?:\s*Pro)?(?:\b|$)'
     } else {
@@ -775,6 +779,31 @@ function Start-ReviewedUtility($Plan) {
             return [pscustomobject]@{ processId = $child.Id; executableSHA256 = $Plan.executableSHA256 }
         } finally { $child.Dispose() }
     } finally { $launch.Dispose() }
+}
+
+if ($ListWindows) {
+    if (-not $PreviewOnly -or -not $Json) { throw 'Window discovery is preview-only.' }
+    $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+    $items = @(
+        foreach ($candidate in (Get-Process -Name 'HDTune*','Victoria*' -ErrorAction SilentlyContinue)) {
+            try {
+                if ($candidate.SessionId -ne $session -or $candidate.MainWindowHandle -eq [IntPtr]::Zero) { continue }
+                $kind = if ($candidate.ProcessName -like 'HDTune*') { 'HDTune' } else { 'Victoria' }
+                $caption = $candidate.MainWindowTitle
+                $file = Resolve-LocalEvidencePath $candidate.MainModule.FileName $false
+                $meta = [Diagnostics.FileVersionInfo]::GetVersionInfo($file)
+                Assert-TargetIdentity ([IO.Path]::GetFileName($file)) $caption $meta.ProductName $meta.FileDescription $false $kind
+                $null = Get-TitleObservation $caption
+                $null = [DiskReport.WindowEvidence]::Size($candidate.MainWindowHandle, $candidate.Id)
+                [pscustomobject]@{tool=$kind; processId=$candidate.Id; title=$caption; startedUTC=$candidate.StartTime.ToUniversalTime().ToString('O')}
+            } catch {
+                # Inaccessible, minimized, closed or unverified windows cannot be selected.
+                continue
+            } finally { $candidate.Dispose() }
+        }
+    )
+    [Console]::WriteLine((ConvertTo-Json -InputObject $items -Compress))
+    return
 }
 
 Assert-CaptureOptions

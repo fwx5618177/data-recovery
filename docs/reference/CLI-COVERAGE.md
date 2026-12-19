@@ -59,7 +59,7 @@ data-recovery-cli local backup-plan --source /data/recovered --output /mnt/backu
 
 | CLI 或归属 | 桌面方法 | 操作和适用范围 |
 |---|---|---|
-| surface | StartSurfaceTask | 前台读测、批量、断点和多轮，后台用 task-start |
+| surface | CheckSurfaceOutput StartSurfaceTask | 执行前自动核对源盘和输出位置，支持前台读测、批量、断点和多轮，后台用 task-start |
 | task-status | GetSurfaceTask | 指定原生批次查询进度 |
 | task-pause | PauseSurfaceTask | 恢复用 task-resume |
 | task-cancel | StopSurfaceTask | 后台读测请求取消，前台截图和导入用 Ctrl+C |
@@ -72,7 +72,7 @@ data-recovery-cli local backup-plan --source /data/recovered --output /mnt/backu
 | surface-report | ExportSurfaceReport | 离线重建 HTML、PDF |
 | surface-audit | AuditSurfaceBatch StopSurfaceAudit | 核查原生批次，Ctrl+C 取消 |
 | surface-import | StartSurfaceImport | 导入第三方原件，可用 --attach 明确关联 |
-| surface-capture | PreviewSurfaceCapture StartSurfaceCapture | Windows 先预览再审批，支持等待指定的新导出文件 |
+| surface-capture | ListSurfaceCaptureWindows PreviewSurfaceCapture StartSurfaceCapture | Windows 用 --list-windows 查找窗口，先预览再审批，支持等待指定的新导出文件 |
 | surface-verify | VerifySurfaceImport | 可选 --capture 和 --receipt-sha256 联合核验 |
 
 ## 文件扫描、恢复与取证

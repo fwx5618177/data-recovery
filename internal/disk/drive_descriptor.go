@@ -63,6 +63,8 @@ func physicalDriveMetadata(desc []byte) (string, string, bool) {
 	}
 	var bus string
 	switch binary.LittleEndian.Uint32(desc[28:32]) {
+	case 3:
+		bus = "ATA"
 	case 7:
 		bus = "USB"
 	case 8:

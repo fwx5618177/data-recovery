@@ -17,7 +17,7 @@ import (
 // 支持识别：
 //   - "\\.\C:"        / "C:"        / "C:\\..."        → 系统盘
 //   - "\\.\PhysicalDrive0" → 通过 IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS 解析
-//     （复杂，目前不实现 —— 物理盘路径返回 false，让上层决定要不要警告）
+//     检查系统卷使用的所有物理盘。
 //
 // 用于：扫描启动前提示用户"目标是系统盘，可能导致系统假死"。
 //
@@ -39,8 +39,15 @@ func IsSystemDrive(devicePath string) bool {
 	if strings.HasPrefix(clean, `\\.\`) && len(clean) >= 6 && clean[5] == ':' {
 		return string(clean[4]) == sysLetter
 	}
-	// 形式 3: "\\.\PHYSICALDRIVE0" 等 —— 物理盘需要 IOCTL 才能映射到盘符，暂不支持
-	// 让 caller 自行判断（一般物理盘 0 就是系统所在物理盘，但不绝对）
+	if n, ok := parsePhysicalDriveNumber(devicePath); ok {
+		systemVolume := `\\.\` + sysLetter + ":"
+		numbers, err := diskNumbersForVolumeDevicePath(systemVolume)
+		if err != nil {
+			return lookupPhysicalDriveForVolume(systemVolume) == int(n)
+		}
+		_, contains := numbers[n]
+		return contains
+	}
 	return false
 }
 

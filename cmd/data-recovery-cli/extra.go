@@ -23,6 +23,7 @@ func extraUsage() string {
           [--serial SN ...] [--require-smart] [--smart-interval 1m] [--policy FILE] [--pdf] SOURCE ...
   surface --resume-from PROGRESS_JSON --output NEW_DIR [--pdf] SOURCE
   surface --resume-batch ORIGINAL_DIR --output NEW_DIR [--serial SN ...] [--pdf] SOURCE ...
+  surface-capture --list-windows
   surface-capture --tool HDTune|Victoria --pid PID --output NEW_DIR --import-output NEW_DIR [--count 1..64] [--interval 1..3600] [--log FILE [--wait-log-seconds 2..86400 [--final-frame]]] [--pdf] [--exe-sha256 HEX] [--approve DIGEST]
   surface-capture --tool HDTune|Victoria --launch EXE --exe-sha256 HEX [--approve DIGEST]
   surface-hdtune --exe HDTunePro.exe --exe-sha256 HEX --drive VENDOR_INDEX --physical-drive WINDOWS_INDEX --serial SN --output NEW_DIR [--quick] [--count 1..64] [--interval 1..3600] [--wait-log-seconds 6..86400] [--pdf] [--approve DIGEST]

@@ -1301,6 +1301,10 @@ export default function App() {
                 refresh={loadDrives}
                 surface={surface}
                 busy={scanActive || recoveryActive}
+                requestAdmin={
+                  platform === 'windows' && !isAdmin ? handleRequestElevation : undefined
+                }
+                requestingAdmin={isRequestingElevation}
               />
             )}
 

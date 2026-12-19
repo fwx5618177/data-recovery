@@ -49,16 +49,16 @@ type Batch struct {
 }
 
 type Request struct {
-	Authorization  *Authorization `json:"-"`
-	ResumeBatch    string
-	resume         *resumeState
-	images         []imageStamp
-	Progress       func(index int, r *surface.Result) error
-	Offline, PDF   bool
-	Root, Prefix   string
-	Paths, Serials []string
-	Jobs           int
-	Opt            surface.Options
+	Authorization             *Authorization `json:"-"`
+	ResumeBatch               string
+	resume                    *resumeState
+	images                    []imageStamp
+	Progress                  func(index int, r *surface.Result) error
+	Offline, PDF              bool
+	Root, Prefix              string
+	Paths, Serials, DeviceIDs []string
+	Jobs                      int
+	Opt                       surface.Options
 }
 
 func (req Request) Validate() error {
@@ -77,6 +77,9 @@ func (req *Request) validate() error {
 	if !filepath.IsAbs(root) || strings.TrimSpace(req.Prefix) == "" || len(paths) < 1 || len(paths) > 1024 || req.Jobs < 1 || req.Jobs > 8 || len(serials) != 0 && len(serials) != len(paths) || len(paths) > 1 && (req.Opt.ResumeFrom != "" || req.Opt.Serial != "") {
 		return errors.New("批次目录、编号、来源、序列号或并发参数不正确")
 	}
+	if err := checkDeviceIDs(paths, req.DeviceIDs); err != nil {
+		return err
+	}
 	if !offline {
 		if err := req.Opt.Validate(); err != nil {
 			return err
@@ -89,10 +92,10 @@ func (req *Request) validate() error {
 		if serial == "" {
 			continue
 		}
-		if !disk.ValidSerial(serial) || serialSet[serial] {
+		if !disk.ValidSerial(serial) || serialSet[strings.ToUpper(serial)] {
 			return errors.New("序列号无效或重复")
 		}
-		serialSet[serial] = true
+		serialSet[strings.ToUpper(serial)] = true
 	}
 	for i, p := range paths {
 		if strings.TrimSpace(p) == "" || strings.HasPrefix(p, "-") {
@@ -124,14 +127,14 @@ func (req *Request) validate() error {
 		}
 		seen[key] = true
 		paths[i] = p
-		if len(serials) > 0 && disk.IsDevicePath(p) != (serials[i] != "") {
-			return errors.New("实体盘需要对应的序列号，镜像应留空")
+		if len(serials) > 0 && disk.IsDevicePath(p) != (serials[i] != "" || req.DeviceIDAt(i) != "") {
+			return errors.New("实体盘需要可核对的序列号或硬件标识，镜像应留空")
 		}
 		if offline {
 			if disk.IsDevicePath(p) {
 				return errors.New("离线报告仅接受 result.json 文件")
 			}
-		} else if len(paths) > 1 && disk.IsDevicePath(p) && len(serials) == 0 {
+		} else if len(paths) > 1 && disk.IsDevicePath(p) && len(serials) == 0 && req.DeviceIDAt(i) == "" {
 			return errors.New("批量检测实体盘需逐盘 --serial 校验")
 		} else if err = disk.ValidateOutputPath(p, root); err != nil {
 			return err
@@ -299,10 +302,7 @@ var errUnsafeOutput = errors.New("无法确认输出目录安全")
 
 func (p *Request) one(ctx context.Context, i int, t *tracker) (Item, error) {
 	path := p.Paths[i]
-	opt := p.Opt
-	if len(p.Serials) > 0 {
-		opt.Serial = p.Serials[i]
-	}
+	opt := p.optionsAt(i)
 	id := fmt.Sprintf("%s-%02d", p.Prefix, i+1)
 	dir := filepath.Join(p.Root, fmt.Sprintf("%03d", i+1))
 	it := Item{ID: id, Source: path, Directory: dir, Status: "failed"}

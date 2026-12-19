@@ -19,15 +19,16 @@ import (
 // records every input, including entries still awaiting a worker. Path fields
 // in a loaded plan must never be used to open a source on their own.
 type batchPlan struct {
-	Schema  string          `json:"schema"`
-	Prefix  string          `json:"prefix"`
-	Paths   []string        `json:"paths"`
-	Serials []string        `json:"serials,omitempty"`
-	Images  []imageStamp    `json:"images"`
-	Opt     surface.Options `json:"options"`
-	PDF     bool            `json:"pdf"`
-	Jobs    int             `json:"jobs"`
-	Carry   []step          `json:"carry,omitempty"`
+	Schema    string          `json:"schema"`
+	Prefix    string          `json:"prefix"`
+	Paths     []string        `json:"paths"`
+	Serials   []string        `json:"serials,omitempty"`
+	DeviceIDs []string        `json:"deviceIds,omitempty"`
+	Images    []imageStamp    `json:"images"`
+	Opt       surface.Options `json:"options"`
+	PDF       bool            `json:"pdf"`
+	Jobs      int             `json:"jobs"`
+	Carry     []step          `json:"carry,omitempty"`
 }
 
 const planSchema = "data-recovery.surface-plan/v1"
@@ -159,6 +160,9 @@ func openPlan(dir string) (*resumeState, *batchPlan, error) {
 	}
 	// Single-device requests used to keep the serial only in Options. Verify
 	// the original digest first, then expose one consistent list to all callers.
+	if err = plan.normalizeDeviceIDs(); err != nil {
+		return nil, nil, err
+	}
 	plan.Serials, err = effectiveSerials(plan.Paths, plan.Serials, plan.Opt.Serial)
 	if err != nil {
 		return nil, nil, err
@@ -178,7 +182,53 @@ func LoadPlan(dir string) (Request, error) {
 		return Request{}, err
 	}
 	defer state.close()
-	return Request{Prefix: plan.Prefix, Paths: plan.Paths, Serials: plan.Serials, Opt: plan.Opt, Jobs: plan.Jobs, PDF: plan.PDF}, nil
+	return Request{Prefix: plan.Prefix, Paths: plan.Paths, Serials: plan.Serials, DeviceIDs: plan.DeviceIDs, Opt: plan.Opt, Jobs: plan.Jobs, PDF: plan.PDF}, nil
+}
+
+func checkDeviceIDs(paths, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if len(ids) != len(paths) {
+		return errors.New("设备标识与来源数量不一致")
+	}
+	seen := make(map[string]bool)
+	for i, id := range ids {
+		if id == "" {
+			continue
+		}
+		if !disk.IsDevicePath(paths[i]) || !disk.ValidDeviceID(id) || seen[id] {
+			return fmt.Errorf("第 %d 项硬件标识无效或重复，同一块硬盘只能选择一次", i+1)
+		}
+		seen[id] = true
+	}
+	return nil
+}
+
+func (p *batchPlan) normalizeDeviceIDs() error {
+	ids, err := effectiveSerials(p.Paths, p.DeviceIDs, p.Opt.DeviceID)
+	if err != nil {
+		return err
+	}
+	if err = checkDeviceIDs(p.Paths, ids); err != nil {
+		return err
+	}
+	p.DeviceIDs = ids
+	return nil
+}
+
+// DeviceIDAt returns the independently pinned hardware GUID, if available.
+func (p *Request) DeviceIDAt(i int) string {
+	if len(p.DeviceIDs) > 0 {
+		return p.DeviceIDs[i]
+	}
+	return p.Opt.DeviceID
+}
+
+func (p *Request) optionsAt(i int) surface.Options {
+	opt := p.Opt
+	opt.Serial, opt.DeviceID = p.serial(i), p.DeviceIDAt(i)
+	return opt
 }
 
 func (p *Request) serial(i int) string {
@@ -199,7 +249,7 @@ func effectiveSerials(paths, serials []string, single string) ([]string, error) 
 }
 
 func (p *Request) preflight() (*batchPlan, error) {
-	p.Paths, p.Serials = slices.Clone(p.Paths), slices.Clone(p.Serials)
+	p.Paths, p.Serials, p.DeviceIDs = slices.Clone(p.Paths), slices.Clone(p.Serials), slices.Clone(p.DeviceIDs)
 	var old *batchPlan
 	if p.ResumeBatch != "" {
 		if p.Offline || p.Opt.ResumeFrom != "" {
@@ -217,15 +267,19 @@ func (p *Request) preflight() (*batchPlan, error) {
 			return nil, errors.New("需逐一重新指定原批次的全部来源")
 		}
 		p.Prefix = plan.Prefix
-		serial := p.Opt.Serial
+		serial, id := p.Opt.Serial, p.Opt.DeviceID
 		p.Opt = plan.Opt
-		p.Opt.Serial = serial
+		p.Opt.Serial, p.Opt.DeviceID = serial, id
 	}
 	serials, err := effectiveSerials(p.Paths, p.Serials, p.Opt.Serial)
 	if err != nil {
 		return nil, err
 	}
 	p.Serials = serials
+	p.DeviceIDs, err = effectiveSerials(p.Paths, p.DeviceIDs, p.Opt.DeviceID)
+	if err != nil {
+		return nil, err
+	}
 	if err := p.validate(); err != nil {
 		return nil, err
 	}
@@ -239,8 +293,12 @@ func (p *Request) preflight() (*batchPlan, error) {
 			if len(old.Serials) > 0 {
 				serial = old.Serials[i]
 			}
-			if old.Paths[i] != path || serial != p.serial(i) || disk.IsDevicePath(path) && serial == "" {
-				return nil, fmt.Errorf("第 %d 项的来源、顺序或序列号与原计划不一致，实体盘需要原始序列号", i+1)
+			var id string
+			if len(old.DeviceIDs) > 0 {
+				id = old.DeviceIDs[i]
+			}
+			if old.Paths[i] != path || serial != p.serial(i) || id != p.DeviceIDAt(i) || disk.IsDevicePath(path) && serial == "" && id == "" {
+				return nil, fmt.Errorf("第 %d 项的来源、顺序或设备标识与原计划不一致", i+1)
 			}
 		}
 		p.images = old.Images
@@ -260,7 +318,7 @@ func (p *Request) preflight() (*batchPlan, error) {
 			}
 		}
 	}
-	plan := &batchPlan{Schema: planSchema, Paths: p.Paths, Prefix: p.Prefix, Serials: p.Serials, Images: p.images, Opt: p.Opt, Jobs: p.Jobs, PDF: p.PDF}
+	plan := &batchPlan{Schema: planSchema, Paths: p.Paths, Prefix: p.Prefix, Serials: p.Serials, DeviceIDs: p.DeviceIDs, Images: p.images, Opt: p.Opt, Jobs: p.Jobs, PDF: p.PDF}
 	// A checkpoint path supplied to an earlier run is provenance only. A later
 	// batch may consume only its own local snapshots.
 	plan.Opt.ResumeFrom = ""

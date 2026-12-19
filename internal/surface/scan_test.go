@@ -3,6 +3,7 @@ package surface
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -131,5 +132,29 @@ func TestSmartReport(t *testing.T) {
 	r.Options.Serial = "OTHER"
 	if err := r.Validate(); err == nil {
 		t.Fatal("wrong serial accepted")
+	}
+}
+
+func TestReadOnlyDevicePin(t *testing.T) {
+	const id = "123456781234123412341234567890ab"
+	r := &Result{IsDevice: true, Before: &disk.SmartHealth{}}
+	if err := json.Unmarshal([]byte(`{"expectedDeviceId":"`+id+`"}`), &r.Options); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.checkHealth(&disk.SmartHealth{}); err == nil {
+		t.Fatal("missing physical identity accepted")
+	}
+	if err := json.Unmarshal([]byte(`{"deviceId":"`+id+`"}`), r.Before); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.checkHealth(r.Before); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.prepare(nil); err != nil || r.Fingerprint != "win:"+id {
+		t.Fatal(err, r.Fingerprint)
+	}
+	r.Options.RequireSmart = true
+	if r.checkHealth(r.Before) == nil {
+		t.Fatal("hardware ID used as SMART")
 	}
 }

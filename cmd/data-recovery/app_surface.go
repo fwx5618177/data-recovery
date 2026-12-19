@@ -19,8 +19,9 @@ import (
 )
 
 type SurfaceTarget struct {
-	Source string `json:"source"`
-	Serial string `json:"serial"`
+	Source   string `json:"source"`
+	Serial   string `json:"serial"`
+	DeviceID string `json:"deviceId,omitempty"`
 }
 
 // Keep imported source names separate from the request submitted for scanning.
@@ -56,6 +57,7 @@ type SurfaceRequest struct {
 	Mode              string          `json:"mode"`
 	Passes            int             `json:"passes"`
 	Serial            string          `json:"serial"`
+	DeviceID          string          `json:"deviceId,omitempty"`
 	BlockKiB          int64           `json:"blockKiB"`
 	TimeoutSec        float64         `json:"timeoutSec"`
 	MaxErrors         int64           `json:"maxErrors"`
@@ -189,6 +191,23 @@ func surfaceDestination(parent, prefix string) (string, error) {
 	return filepath.Join(parent, id), nil
 }
 
+// CheckSurfaceOutput performs the same physical-disk check as the runner
+// without creating any files. Only explicitly selected devices may be probed.
+func (a *App) CheckSurfaceOutput(paths []string, output string) error {
+	if len(paths) < 1 || len(paths) > 64 || !filepath.IsAbs(output) || disk.IsDevicePath(output) {
+		return errors.New("请选择设备和报告保存目录")
+	}
+	for _, path := range paths {
+		if !disk.IsDevicePath(path) {
+			return errors.New("请从设备列表选择检测源")
+		}
+		if err := disk.ValidateOutputPath(path, output); err != nil {
+			return fmt.Errorf("报告保存位置不可用，请改选未参与检测的物理盘。%w", err)
+		}
+	}
+	return nil
+}
+
 func (a *App) StartSurfaceTask(req SurfaceRequest) (*SurfaceStatus, error) {
 	var shots []surface.ReportScreenshot
 	if req.AttachScreenshots {
@@ -222,13 +241,19 @@ func (a *App) startSurfaceTask(req SurfaceRequest, shots []surface.ReportScreens
 	var entries []SurfaceEntry
 	dir := root
 	if len(req.Targets) != 0 {
-		if req.Source != "" || req.Serial != "" || req.ResumeFrom != "" || (len(req.Targets) < 2 && req.ResumeBatch == "") || len(req.Targets) > 64 {
+		if req.Source != "" || req.Serial != "" || req.DeviceID != "" || req.ResumeFrom != "" || (len(req.Targets) < 2 && req.ResumeBatch == "") || len(req.Targets) > 64 {
 			return nil, errors.New("批次需明确选择 2–64 个来源，单盘断点不能用于整批续扫")
 		}
 		plan.Jobs = req.Jobs
 		for i, target := range req.Targets {
 			plan.Paths = append(plan.Paths, target.Source)
 			plan.Serials = append(plan.Serials, strings.TrimSpace(target.Serial))
+			if target.DeviceID != "" {
+				if plan.DeviceIDs == nil {
+					plan.DeviceIDs = make([]string, len(req.Targets))
+				}
+				plan.DeviceIDs[i] = target.DeviceID
+			}
 			entries = append(entries, SurfaceEntry{Source: target.Source, Directory: filepath.Join(root, fmt.Sprintf("%03d", i+1))})
 		}
 	} else {
@@ -329,6 +354,7 @@ func (req SurfaceRequest) options() (surface.Options, error) {
 		Mode:          req.Mode,
 		Passes:        req.Passes,
 		Serial:        strings.TrimSpace(req.Serial),
+		DeviceID:      req.DeviceID,
 		BlockBytes:    req.BlockKiB * 1024,
 		Timeout:       time.Duration(req.TimeoutSec * float64(time.Second)),
 		MaxErrors:     req.MaxErrors,
@@ -459,7 +485,7 @@ func surfaceResumeConfig(o surface.Options) SurfaceRequest {
 	}
 	return SurfaceRequest{
 		Policy: o.Policy.Effective(), Mode: mode, Passes: max(1, o.Passes),
-		Serial: o.Serial, BlockKiB: o.BlockBytes / 1024, TimeoutSec: o.Timeout.Seconds(), LimitBytes: o.LimitBytes,
+		Serial: o.Serial, DeviceID: o.DeviceID, BlockKiB: o.BlockBytes / 1024, TimeoutSec: o.Timeout.Seconds(), LimitBytes: o.LimitBytes,
 		MaxErrors: o.MaxErrors, SmartIntervalSec: o.SmartInterval.Seconds(), RequireSmart: o.RequireSmart,
 	}
 }
@@ -483,16 +509,18 @@ func (a *App) LoadSurfaceBatchPlan(dir string) (*SurfaceBatchPlan, error) {
 	}
 	req := surfaceResumeConfig(plan.Opt)
 	req.ResumeBatch, req.Jobs, req.PDF = dir, plan.Jobs, plan.PDF
+	req.Serial, req.DeviceID = "", ""
 	preview := SurfaceBatchPlan{Request: req}
 	for i, path := range plan.Paths {
 		var serial string
 		if len(plan.Serials) > 0 {
 			serial = plan.Serials[i]
 		}
-		if disk.IsDevicePath(path) != (serial != "") {
-			return nil, errors.New("批次缺少可核对的设备序列号")
+		deviceID := plan.DeviceIDAt(i)
+		if disk.IsDevicePath(path) != (serial != "" || deviceID != "") {
+			return nil, errors.New("批次缺少可核对的设备标识")
 		}
-		preview.Sources = append(preview.Sources, SurfaceTarget{Source: path, Serial: serial})
+		preview.Sources = append(preview.Sources, SurfaceTarget{Source: path, Serial: serial, DeviceID: deviceID})
 	}
 	return &preview, nil
 }
@@ -501,7 +529,7 @@ func (a *App) LoadSurfaceBatchPlan(dir string) (*SurfaceBatchPlan, error) {
 // nanosecond durations must not be rounded through the JS number format.
 func (req SurfaceRequest) scanOptions() (surface.Options, error) {
 	if req.ResumeBatch != "" {
-		if req.ResumeFrom != "" || req.Source != "" || req.Serial != "" || len(req.Targets) < 1 || len(req.Targets) > 64 || !filepath.IsAbs(req.ResumeBatch) || disk.IsDevicePath(req.ResumeBatch) {
+		if req.ResumeFrom != "" || req.Source != "" || req.Serial != "" || req.DeviceID != "" || len(req.Targets) < 1 || len(req.Targets) > 64 || !filepath.IsAbs(req.ResumeBatch) || disk.IsDevicePath(req.ResumeBatch) {
 			return surface.Options{}, errors.New("请逐项确认原批次的全部来源")
 		}
 		prior, err := surfacebatch.LoadPlan(req.ResumeBatch)
@@ -516,8 +544,8 @@ func (req SurfaceRequest) scanOptions() (surface.Options, error) {
 			if len(prior.Serials) > i {
 				serial = prior.Serials[i]
 			}
-			if t.Source != prior.Paths[i] || t.Serial != serial {
-				return surface.Options{}, fmt.Errorf("第 %d 项的来源或序列号与原批次不符", i+1)
+			if t.Source != prior.Paths[i] || t.Serial != serial || t.DeviceID != prior.DeviceIDAt(i) {
+				return surface.Options{}, fmt.Errorf("第 %d 项的来源或设备标识与原批次不符", i+1)
 			}
 		}
 		return prior.Opt, nil
@@ -531,6 +559,9 @@ func (req SurfaceRequest) scanOptions() (surface.Options, error) {
 	prev, err := surface.LoadCheckpoint(req.ResumeFrom)
 	if err != nil {
 		return surface.Options{}, err
+	}
+	if req.DeviceID != "" && req.DeviceID != prev.Options.DeviceID {
+		return surface.Options{}, errors.New("与断点的设备标识不符")
 	}
 	if prev.IsDevice && prev.Before != nil && req.Serial != "" && req.Serial != prev.Before.Serial {
 		return surface.Options{}, errors.New("与断点的设备序列号不符")

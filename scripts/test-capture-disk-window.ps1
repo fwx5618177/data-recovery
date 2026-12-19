@@ -379,6 +379,8 @@ try {
         throw 'Malformed JSON preview response.'
     }
     $lines.Dispose()
+    Assert-TargetIdentity 'Victoria_x64.exe' 'Victoria - SSD' 'Victoria' '' $false 'Victoria'
+    Assert-Rejected { Assert-TargetIdentity 'Victoria_x64.exe' 'HD Tune Pro' 'Victoria' '' $false 'Victoria' } 'does not match'
     Assert-TargetIdentity 'HDTunePro.exe' 'HD Tune Pro - Example' 'HD Tune Pro' ''
     Assert-TargetIdentity 'HDTunePro.exe' '[23%] HD Tune Pro - Example' 'HD Tune Pro' ''
     Assert-Rejected { Assert-TargetIdentity 'HDTunePro.exe' '[22%] Other' 'HD Tune Pro' '' } 'does not match'

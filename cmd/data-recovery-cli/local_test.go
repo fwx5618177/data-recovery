@@ -154,6 +154,18 @@ func TestLocalParallelAndVirtualImages(t *testing.T) {
 }
 
 func TestCaptureOptionsStrict(t *testing.T) {
+	help, ok := commandHelp("surface-capture", []string{"--help"})
+	if !ok || !strings.Contains(help, "surface-capture --list-windows\n") {
+		t.Error("window discovery missing from capture help")
+	}
+	if runtime.GOOS != "windows" {
+		if _, err := captureCommand([]string{"--list-windows"}); err == nil || !strings.Contains(err.Error(), "Windows") {
+			t.Errorf("expected platform guidance for window discovery, got %v", err)
+		}
+	}
+	if _, err := captureCommand([]string{"--list-windows", "--pdf"}); err == nil || !strings.Contains(err.Error(), "未知选项") {
+		t.Errorf("window discovery must run alone, got %v", err)
+	}
 	args := []string{"--tool", "HDTune", "--pid", "42", "--output", "originals", "--import-output", "archive", "--pdf", "--log", "export.log", "--wait-log-seconds", "12"}
 	r, approval, err := parseCapture(args)
 	if err != nil || r.ProcessID != 42 || r.WaitLog != 12 || r.Count != 1 || r.Interval != 30 || !r.PDF || approval != "" {

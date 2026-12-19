@@ -119,6 +119,10 @@ func diskNumbersForVolumeDevicePath(volumePath string) (map[uint32]struct{}, err
 	}
 	defer func() { _ = windows.CloseHandle(handle) }()
 
+	return diskNumbersForVolumeHandle(handle)
+}
+
+func diskNumbersForVolumeHandle(handle windows.Handle) (map[uint32]struct{}, error) {
 	const maxExtents = 32
 	extentSize := unsafe.Sizeof(diskExtent{})
 	headerSize := unsafe.Sizeof(volumeDiskExtents{})
@@ -126,7 +130,7 @@ func diskNumbersForVolumeDevicePath(volumePath string) (map[uint32]struct{}, err
 	buf := make([]byte, bufSize)
 	var bytesReturned uint32
 
-	err = windows.DeviceIoControl(
+	err := windows.DeviceIoControl(
 		handle,
 		ioctlVolumeGetVolumeDiskExtents,
 		nil,

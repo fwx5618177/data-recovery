@@ -134,7 +134,10 @@ func (a *nativeAudit) checkItem(i int, dir string, it Item) error {
 		if len(plan.Serials) > 0 {
 			opts.Serial = plan.Serials[i]
 		}
-		if pass > 1 && r.IsDevice && opts.Serial == "" {
+		if len(plan.DeviceIDs) > 0 {
+			opts.DeviceID = plan.DeviceIDs[i]
+		}
+		if pass > 1 && r.IsDevice && opts.Serial == "" && opts.DeviceID == "" {
 			opts.Serial = r.Fingerprint
 		}
 		actual := r.Options

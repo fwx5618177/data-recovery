@@ -58,6 +58,14 @@ func resolveToPhysicalDriveWindows(devicePath string) string {
 	}
 	// 逻辑卷 \\.\X: → 查 device number
 	if strings.HasPrefix(low, `\\.\`) && len(low) >= 6 && low[5] == ':' {
+		if disks, err := diskNumbersForVolumeDevicePath(devicePath); err == nil {
+			if len(disks) != 1 {
+				return devicePath
+			}
+			for n := range disks {
+				return `\\.\PhysicalDrive` + strconv.FormatUint(uint64(n), 10)
+			}
+		}
 		if n := lookupPhysicalDriveForVolume(devicePath); n >= 0 {
 			return `\\.\PhysicalDrive` + strconv.Itoa(n)
 		}
@@ -100,5 +108,8 @@ func lookupPhysicalDriveForVolume(volumePath string) int {
 		return -1
 	}
 	// PartitionNumber 是逻辑卷在该物理盘上的分区号（1-based）；DeviceNumber 是物理盘索引（0-based）
+	if bytesReturned < uint32(unsafe.Sizeof(sdn)) || sdn.DeviceType != 7 || sdn.DeviceNumber == ^uint32(0) {
+		return -1
+	}
 	return int(sdn.DeviceNumber)
 }

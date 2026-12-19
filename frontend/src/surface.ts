@@ -12,6 +12,7 @@ export interface GradePolicy {
 }
 
 export interface SurfaceTarget {
+  deviceId?: string
   source: string
   serial: string
 }
@@ -31,7 +32,7 @@ export function confirmedTargets(
     sources.some((s, i) => !s.source || confirmed[i] !== true)
   )
     return null
-  return sources.map(({ source, serial }) => ({ source, serial }))
+  return sources.map((item) => ({ ...item }))
 }
 
 export type SurfaceLocations = Partial<Record<'desktop' | 'documents' | 'install', string>>
@@ -51,6 +52,7 @@ export interface SurfaceHistoryItem {
 }
 
 export interface SurfaceRequest {
+  deviceId?: string
   attachScreenshots?: boolean
   resumeBatch?: string
   limitBytes?: number

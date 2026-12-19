@@ -18,6 +18,11 @@ func querySmartViaSmartctl(ctx context.Context, devicePath string) *SmartHealth 
 		return nil // 没装就直接 nil，让 QuerySmart 知道 fallback 也没货
 	}
 
+	if runtime.GOOS == "windows" {
+		if number, ok := windowsSmartctlName(devicePath); ok {
+			devicePath = number
+		}
+	}
 	subCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	// Older smartctl builds may not implement JSON. Give both formats a
@@ -30,7 +35,7 @@ func querySmartViaSmartctl(ctx context.Context, devicePath string) *SmartHealth 
 			return nil
 		}
 		if len(format) > 0 {
-			if h := parseSmartJSON(data); h != nil && h.Available {
+			if h := parseSmartJSON(data); h != nil && (h.Available || ValidSerial(h.Serial)) {
 				return h
 			}
 			continue
@@ -45,6 +50,18 @@ func querySmartViaSmartctl(ctx context.Context, devicePath string) *SmartHealth 
 		return h
 	}
 	return nil
+}
+
+func windowsSmartctlName(path string) (string, bool) {
+	raw, ok := strings.CutPrefix(strings.ToLower(path), `\\.\physicaldrive`)
+	if !ok {
+		return "", false
+	}
+	n, err := strconv.ParseUint(raw, 10, 32)
+	if err != nil || strconv.FormatUint(n, 10) != raw {
+		return "", false
+	}
+	return "/dev/pd" + raw, true
 }
 
 // findSmartctl 找 smartctl 二进制路径
